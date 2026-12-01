@@ -1,11 +1,11 @@
 <svg xmlns="http://www.w3.org/2000/svg" width="400" height="188" viewBox="0 0 400 188" role="img" aria-labelledby="title desc">
   <title id="title">From the whole bench sketch to a saved hinge detail</title>
-  <desc id="desc">Two successive views, not two pages. In Overview the hinge is marked near the right leg of a bench. Choosing Hinge restores a close-up of that joint.</desc>
+  <desc id="desc">Two successive views, not two pages. The top row shows Overview and Hinge. Choosing Hinge restores the close-up at right; Overview stays in place. Everything below that row is drawing space.</desc>
   <rect width="400" height="188" fill="#fff"/>
   <g fill="none" stroke="#202020" stroke-width="2">
     <rect x="6" y="9" width="174" height="170" rx="3"/>
     <rect x="220" y="9" width="174" height="170" rx="3"/>
-    <path d="M6 42H180 M220 42H394 M6 147H180 M220 147H394"/>
+    <path d="M6 42H180 M220 42H394"/>
     <!-- Whole bench, with the saved view marked on the right. -->
     <path d="M25 83l131 -3 2 9 -132 3z M48 91l-9 34 7 0 10-34 M127 89l10 35 7 0 -10-35 M54 100l76-2"/>
     <rect x="119" y="76" width="25" height="26" stroke-dasharray="3 3"/>
@@ -17,8 +17,13 @@
     <circle cx="301" cy="74" r="3.5"/>
     <circle cx="311" cy="89" r="2"/>
   </g>
-  <g font-family="sans-serif" fill="#171717">
-    <g font-size="19" font-weight="bold"><text x="17" y="33">Overview</text><text x="231" y="33">Hinge</text></g>
-    <g font-size="15"><text x="17" y="168">Saved view: Hinge</text><text x="231" y="168">‹  Overview</text></g>
+  <!-- Only the navigation controls are shown; the active view is outlined. -->
+  <g fill="none" stroke="#202020" stroke-width="2">
+    <rect x="13" y="14" width="84" height="23" rx="3"/>
+    <rect x="322" y="14" width="64" height="23" rx="3"/>
+  </g>
+  <g font-family="sans-serif" font-size="16" fill="#171717">
+    <text x="19" y="31" font-weight="bold">Overview</text><text x="113" y="31">Hinge</text>
+    <text x="233" y="31">Overview</text><text x="330" y="31" font-weight="bold">Hinge</text>
   </g>
 </svg>

@@ -1,0 +1,22 @@
+#!/usr/bin/env bash
+# Run only the build in the container. USB/adb stays on the host.
+set -euo pipefail
+root="$(cd "$(dirname "$0")/.." && pwd -P)"
+cache="${XDG_CACHE_HOME:-$HOME/.cache}/sketchfield-lab"
+image='ghcr.io/cirruslabs/android-sdk@sha256:54e4ef10f19c211052851736dfb783ee26935a089b06bb1f9019a311cdc38af0'
+# Published at https://gradle.org/release-checksums/#v8.9
+(cd "$root" && printf '%s  %s\n' \
+    498495120a03b9a6ab5d155f5de3c8f0d986a449153702fb80fc80e134484f17 \
+    gradle/wrapper/gradle-wrapper.jar | sha256sum --check) || exit 1
+mkdir -p -m 700 "$cache"
+if (($# == 0)); then set -- :probe:testDebugUnitTest :probe:lintDebug :probe:assembleDebug; fi
+identity=(--userns=host --user "$(id -u):$(id -g)")
+if [[ $(docker info --format '{{json .SecurityOptions}}') == *name=rootless* ]]; then
+    identity=(--user 0:0)  # container root maps to the invoking user
+fi
+exec docker run --rm --platform linux/amd64 "${identity[@]}" \
+    --cap-drop=ALL --security-opt=no-new-privileges \
+    -v "$root:/work" -v "$cache:/cache" -w /work \
+    -e HOME=/cache -e JAVA_TOOL_OPTIONS=-Duser.home=/cache \
+    -e GRADLE_USER_HOME=/cache/gradle -e ANDROID_USER_HOME=/cache/android \
+    "$image" ./gradlew --no-daemon "$@"

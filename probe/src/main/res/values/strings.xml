@@ -1,0 +1,5 @@
+<resources>
+    <string name="app_name">Sketchfield Probe</string>
+    <string name="instructions">Probe A · Pen: draw · Two fingers: pan/zoom\nTemporary ink — not saved</string>
+    <string name="sheet">Temporary drawing surface</string>
+</resources>

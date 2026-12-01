@@ -1,0 +1,35 @@
+# Build tools and local IDE state (keep the Gradle wrapper and its JAR).
+.gradle/
+.kotlin/
+build/
+.cxx/
+.externalNativeBuild/
+local.properties
+.android/
+/android-sdk/
+/sdk/
+.idea/
+*.iml
+.DS_Store
+*~
+
+# Packages, profiles and raw device evidence. Logs/recordings may contain personal data.
+*.apk
+*.aab
+*.apks
+*.hprof
+*.log
+captures/
+
+# Local configuration, debug/release signing material and adb credentials.
+.env
+.env.*
+!.env.example
+*.jks
+*.keystore
+*.p12
+key.properties
+keystore.properties
+signing.properties
+adbkey
+adbkey.pub

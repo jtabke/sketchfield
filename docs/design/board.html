@@ -1,0 +1,94 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Sketchfield · Interaction clippings</title>
+<style>
+:root {
+  --ink: var(--foreground, CanvasText);
+  --note: var(--muted-foreground, CanvasText);
+  --line: var(--border, GrayText);
+}
+* { box-sizing: border-box; }
+body { margin: 0; color: var(--ink); font: 1rem/1.45 var(--font-sans, system-ui, sans-serif); }
+main { max-width: 56rem; margin: 0 auto; display: grid; gap: 1rem; grid-template-columns: repeat(2, minmax(0, 1fr)); }
+article { min-width: 0; padding: 16px; background: var(--card, Canvas); border: 1px solid var(--line); border-radius: var(--radius, 8px); }
+h1 { position: absolute; width: 1px; height: 1px; clip-path: inset(50%); overflow: hidden; }
+.kicker { font: 600 .76rem/1.35 var(--font-mono, monospace); letter-spacing: .05em; color: var(--note); }
+h2 { margin: .3rem 0 .65rem; font-size: 1.3rem; line-height: 1.2; }
+figure { margin: 0 0 .75rem; }
+.plate { display: grid; place-items: center; height: 152px; padding: 16px; background: var(--secondary, ButtonFace); border-radius: var(--radius, 8px); }
+img { width: 100%; height: 120px; object-fit: contain; }
+.pens { align-content: center; gap: .8rem; }
+.pens img { height: auto; max-height: 65px; }
+.preset-study { display: flex; gap: .5rem; align-items: center; font-size: .81rem; }
+.preset-study span { display: inline-flex; gap: .3rem; align-items: center; padding: .25rem .45rem; border: 1px solid currentColor; }
+.preset-study .active { outline: 2px solid currentColor; font-weight: bold; }
+.sample { width: 1em; border-top: 1px solid currentColor; }
+.sample.heavy { border-width: 3px; }
+figcaption { margin-top: .4rem; font-size: .78rem; color: var(--note); }
+p { margin: .55rem 0 0; font-size: .94rem; }
+.check { padding-top: .55rem; border-top: 1px solid var(--line); }
+a { color: inherit; text-decoration: underline; text-underline-offset: .13em; }
+@media (max-width: 38rem) { main { grid-template-columns: minmax(0, 1fr); } }
+@media print { article { break-inside: avoid; } }
+</style>
+</head>
+<body>
+<main aria-label="Sketchfield interaction reference board">
+<h1>Sketchfield: four interactions to test on E Ink</h1>
+
+<article id="first-mark">
+  <div class="kicker">01 / FIRST MARK</div>
+  <h2>Start beside any mark</h2>
+  <figure>
+    <div class="plate"><img src="clips/01-notebook.png" alt="A branching sketch with labels between branches and a note written sideways in the margin."></div>
+    <figcaption><a href="https://commons.wikimedia.org/wiki/File:Darwins_first_tree.jpg">Charles Darwin, Notebook B</a> · 1837 · public-domain crop</figcaption>
+  </figure>
+  <p>On paper a label can start right beside a line. Compare the edge rail and the navigator covering part of the drawing in the <a href="https://cdn.shopify.com/s/files/1/0604/6410/3654/files/04_af4c394e-4881-40a5-8467-6a0758967c7c.jpg?v=1756095930">BOOX Notes still</a>.</p>
+  <p><b>Try:</b> Open pen-ready. Let the writer put the tool rail on either edge, <em>outside</em> the writable area. Keep the navigator closed until asked.</p>
+  <p class="check"><b>Check:</b> Draw a dot beside the rail, then tap the rail. Only one dot should survive a pan. Repeat with each hand.</p>
+</article>
+
+<article id="pen-choice">
+  <div class="kicker">02 / TOOL CHOICE</div>
+  <h2>Know the pen before drawing</h2>
+  <figure>
+    <div class="plate pens">
+      <img src="clips/02-pen-options.png" alt="Xournal++ size dots and color swatches, repeated in grayscale. Size still differs by shape; several swatches now look alike.">
+      <div class="preset-study"><b>Our study</b><span class="active"><i class="sample"></i>1 pt ✓</span><span><i class="sample heavy"></i>3 pt</span></div>
+    </div>
+    <figcaption>Swatch strip: <a href="https://commons.wikimedia.org/wiki/File:Note_taking_example_xournal%2B%2B.png">Roland Lötscher, Xournal++</a> · crop + grayscale copy · <a href="https://creativecommons.org/licenses/by-sa/4.0/">CC BY-SA 4.0</a></figcaption>
+  </figure>
+  <p>The three size dots survive grayscale better than the row of hues. The <a href="https://cdn.tophatch.com/cms/uploads/image266_1776182238565.png">Concepts wheel</a> pairs a stroke sample with a width.</p>
+  <p><b>Try:</b> Put a sample line and width on a fixed pen preset. Outline the active preset. Keep Undo visible; don't require a color swatch or a gesture to tell what is active.</p>
+  <p class="check"><b>Check:</b> Without making a test mark, can a new user identify the active width and choose a heavier pen in grayscale?</p>
+</article>
+
+<article id="selection">
+  <div class="kicker">03 / OBJECT EDITING</div>
+  <h2>Show exactly what will move</h2>
+  <figure>
+    <div class="plate"><img src="clips/03-selection.png" alt="An ellipse and a tilted square each have a dotted box; one outer frame encloses both."></div>
+    <figcaption><a href="https://inkscape-manuals.readthedocs.io/en/latest/selector-tool.html#id3">Inkscape Documentation Authors, Selector Tool</a> · crop · <a href="https://creativecommons.org/licenses/by-sa/4.0/">CC BY-SA 4.0</a></figcaption>
+  </figure>
+  <p>Inkscape distinguishes each selected object from the set. <a href="https://github.com/excalidraw/excalidraw/pull/9169">Excalidraw's lasso</a> lets a user define that set without a rectangle.</p>
+  <p><b>Try:</b> Trace a plain lasso; at lift show fixed corner marks and “2 selected” on the rail. Leave the drawing uncovered. No moving dashes or tool palette following the nib.</p>
+  <p class="check"><b>Check:</b> Lasso two of three nearby marks, move them, then undo once. The third mark must stay put throughout.</p>
+</article>
+
+<article id="return-view">
+  <div class="kicker">04 / WAYFINDING</div>
+  <h2>Get back to a detail</h2>
+  <figure>
+    <div class="plate"><img src="clips/04-return-view.svg" alt="Two successive views of a folding bench: the whole sketch, then the saved Hinge close-up."></div>
+    <figcaption>Sketchfield study · two camera positions, not pages or a vendor screenshot</figcaption>
+  </figure>
+  <p><a href="https://support.apple.com/guide/ipad/ipad9c7aadac/ipados">Freeform's Scene Navigator</a> names views. <a href="https://shop.boox.com/blogs/news/boox-firmware-v4-1-overview-of-new-features-and-upgrades">BOOX Infinite Notes</a> describes anchors.</p>
+  <p><b>Try:</b> Keep Overview one tap away. Fit all content in one step; later, let a name restore position <em>and</em> zoom. No always-on minimap or animated flight.</p>
+  <p class="check"><b>Check:</b> Pan until the drawing is off-screen. Can a new user find it in 10 seconds, without coaching?</p>
+</article>
+</main>
+</body>
+</html>

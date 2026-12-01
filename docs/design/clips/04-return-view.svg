@@ -1,0 +1,24 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="400" height="188" viewBox="0 0 400 188" role="img" aria-labelledby="title desc">
+  <title id="title">From the whole bench sketch to a saved hinge detail</title>
+  <desc id="desc">Two successive views, not two pages. In Overview the hinge is marked near the right leg of a bench. Choosing Hinge restores a close-up of that joint.</desc>
+  <rect width="400" height="188" fill="#fff"/>
+  <g fill="none" stroke="#202020" stroke-width="2">
+    <rect x="6" y="9" width="174" height="170" rx="3"/>
+    <rect x="220" y="9" width="174" height="170" rx="3"/>
+    <path d="M6 42H180 M220 42H394 M6 147H180 M220 147H394"/>
+    <!-- Whole bench, with the saved view marked on the right. -->
+    <path d="M25 83l131 -3 2 9 -132 3z M48 91l-9 34 7 0 10-34 M127 89l10 35 7 0 -10-35 M54 100l76-2"/>
+    <rect x="119" y="76" width="25" height="26" stroke-dasharray="3 3"/>
+    <circle cx="131" cy="88" r="2.5" fill="#202020"/>
+    <path d="M188 90h24m-8-8 8 8-8 8"/>
+    <!-- Same top and folding leg, magnified. -->
+    <path d="M227 66l159-3 0 14-159 4 M301 79l16 57 12-1 -16-56 M236 102l67-2"/>
+    <path d="M273 68l31-1 13 23 -9 5 -13-18 -22 1z" fill="#fff"/>
+    <circle cx="301" cy="74" r="3.5"/>
+    <circle cx="311" cy="89" r="2"/>
+  </g>
+  <g font-family="sans-serif" fill="#171717">
+    <g font-size="19" font-weight="bold"><text x="17" y="33">Overview</text><text x="231" y="33">Hinge</text></g>
+    <g font-size="15"><text x="17" y="168">Saved view: Hinge</text><text x="231" y="168">‹  Overview</text></g>
+  </g>
+</svg>

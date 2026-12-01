@@ -4,6 +4,8 @@
 
 ## What is worth borrowing
 
+The [interaction clippings](design/README.md) pair specific source figures with proposed Sketchfield interactions and device checks.
+
 - **BOOX Notes** is the pen-feel control, not just a feature checklist. Do not assume it is strictly page-bound: BOOX's [firmware 4.1 announcement](https://shop.boox.com/blogs/news/boox-firmware-v4-1-overview-of-new-features-and-upgrades) describes Infinite Notes expanding right and down, with anchors. Check which note types exist on the *installed* firmware. Test the difference that matters: can someone draw left of the starting point, get lost, and return to a known detail without waiting for a page redraw?
 - [Concepts](https://concepts.app/en/features) keeps a stroke editable after drawing it. Borrow that property, not a dense tool wheel. [Excalidraw](https://github.com/excalidraw/excalidraw) makes moving a few related objects easy; keep manipulation distinct from ordinary pen-down. Neither an infinite scene nor a good selection model tells us how to drive an E Ink panel.
 - [Freeform](https://support.apple.com/guide/freeform/welcome/mac) shows the value of putting different kinds of material beside each other. Reserve object IDs, transforms and asset references; do not start with attachments or collaboration. A paper sketchbook sets a more useful first-session goal: open it and make the first mark without configuration.

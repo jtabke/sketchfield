@@ -34,6 +34,7 @@ Draw with the **pen**; drag or pinch with **two fingers**. A finger never deposi
 | Path | Use it for |
 | --- | --- |
 | [Technical landscape](docs/research.md) | Product references, source and license review, rendering alternatives |
+| [UI/UX clippings](docs/design/README.md) | Offline visual board: first mark, pen choice, selection and finding a detail again |
 | [Architecture](docs/architecture.md) | Input ownership, live-to-final handoff, coordinates, editing, storage |
 | [Hardware validation](docs/validation.md) | A/B experiments, workloads, acceptance criteria and stop conditions |
 | [Run record](docs/run-record.md) | Repeating an experiment on the same firmware; raw captures stay local |

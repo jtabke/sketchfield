@@ -1,8 +1,11 @@
 package org.sketchfield.prototype.editor
 
+import android.accessibilityservice.AccessibilityServiceInfo
 import android.app.Activity
 import android.graphics.Point
 import android.graphics.Rect
+import android.graphics.Region
+import android.graphics.RegionIterator
 import android.os.Bundle
 import android.os.SystemClock
 import android.view.InputDevice
@@ -67,6 +70,10 @@ class BooxEditorCheck : RedrawCheck() {
     }
 
     private fun <T> main(action: () -> T): T = FutureTask(action).also(::runOnMainSync).get()
+
+    private fun report(message: String) = sendStatus(0, Bundle().apply {
+        putString(REPORT_KEY_STREAMRESULT, "\n$message\n")
+    })
 
     private fun checkStream() {
         val app = targetContext.applicationContext as UiCheckApplication
@@ -242,6 +249,39 @@ class BooxEditorCheck : RedrawCheck() {
         val before = stored()
         check(before.strokeCount == 1 && before[0].samples == expected)
 
+        val ui = EditorUi(this)
+        uiAutomation.serviceInfo = uiAutomation.serviceInfo.apply {
+            flags = flags or AccessibilityServiceInfo.FLAG_RETRIEVE_INTERACTIVE_WINDOWS
+        }
+        val restore = targetContext.getString(R.string.restore_copy)
+        fun dismissMore(editor: Activity, revision: Long, reader: String) {
+            val item = ui.await("focused More popup") {
+                it.text?.toString() == restore && it.isVisibleToUser && it.window?.isFocused == true
+            }
+            // The label identifies the menu, not its hit target. Subtract the entire window in
+            // screen coordinates; a sheet grid point can be inside the menu at higher density.
+            val popup = Rect().also(checkNotNull(item.window)::getBoundsInScreen)
+            val page = bounds(editor, R.id.sheet)
+            val parts = RegionIterator(Region(page).apply { op(popup, Region.Op.DIFFERENCE) })
+            val part = Rect()
+            val clear = Rect()
+            while (parts.next(part)) {
+                if (part.width() * part.height() > clear.width() * clear.height()) clear.set(part)
+            }
+            check(!popup.isEmpty && !clear.isEmpty) { "No verified outside tap: sheet=$page More=$popup" }
+            check(field("reader") == "suspended" && field("editable") == "false" &&
+                main { sheet.page.document?.revision == revision }) { "More open at r$revision: ${diag()}" }
+
+            val outside = Point(clear.centerX(), clear.centerY())
+            report("Focused More=$popup over sheet=$page: suspended at r$revision; tapping $outside")
+            contact(MotionEvent.TOOL_TYPE_FINGER, outside)
+            awaitReader(reader)
+            check(field("editable") == "true" && main {
+                sheet.hasWindowFocus() && sheet.isAttachedToWindow && sheet.page.document?.revision == revision
+            }) { "After outside tap at r$revision: ${diag()}" }
+            report("After outside tap: sheet focused and attached, editable $reader, r$revision unchanged")
+        }
+
         // Pause/focus/menu paths retire the receiver. A failed replacement must close its partial
         // helper, never let a synchronous or late eraser callback mutate the recovered document.
         val old = pen
@@ -252,24 +292,40 @@ class BooxEditorCheck : RedrawCheck() {
             old.events.begin(true, eraser); old.events.end(true, eraser)
             failOpen = true
         }
-        val restore = targetContext.getString(R.string.restore_copy)
-        EditorUi(this).await("open popup") { it.text?.toString() == restore && it.isVisibleToUser }
-        contact(MotionEvent.TOOL_TYPE_FINGER, at(1,10)) // dismiss outside, not Back into the editor
-        awaitReader("android")
-        check(pen.closed && field("fallback").startsWith("attach-"))
-        check(main { sheet.page.document!!.revision == before.revision })
+        dismissMore(activity, before.revision, "android")
+        check(pen !== old && pen.closed && field("fallback").startsWith("attach-"))
         editAndSave(activity) { contact(MotionEvent.TOOL_TYPE_ERASER, at(5,4)) }
         check(stored().let { it.strokeCount == 0 && it.revision == before.revision + 1 })
         history(R.id.undo)
         expect("portable eraser undone, SDK ink intact", listOf(at(5,4)), listOf(at(4,3)))
 
-        // A framework-only flipped tip may race the SDK. Drop this whole gesture and retire its
-        // receiver. A second CLEAN eraser contact on the original vector is portable and editable.
+        // With a healthy replacement, one clean nib contact after dismissal must save exactly
+        // one SDK stroke. Start on the original line so the later clean eraser hits both.
         main { failOpen = false }
         val reopened = freshSheet()
         sheet = reopened.findViewById(R.id.sheet)
         awaitReader("sdk")
-        val rev = stored().revision
+        val priorRevision = stored().revision
+        val priorPen = pen
+        main { reopened.findViewById<View>(R.id.more).performClick(); check(priorPen.closed) }
+        dismissMore(reopened, priorRevision, "sdk")
+        val fresh = pen
+        check(fresh !== priorPen && !fresh.closed)
+        val start = b.copy(timeMs = 60)
+        val end = stray.copy(timeMs = 61)
+        editAndSave(reopened) {
+            contact(MotionEvent.TOOL_TYPE_STYLUS, at(4,3), at(4,6)) { main {
+                fresh.events.begin(false, start); fresh.events.end(false, end)
+            } }
+        }
+        val saved = stored()
+        check(saved.revision == priorRevision + 1 && saved.strokeCount == 2 &&
+            saved[0].samples == expected && saved[1].samples == listOf(sample(start), sample(end)))
+        expect("one fresh SDK stroke after outside tap, saved r${saved.revision}", listOf(at(4,6)), emptyList())
+
+        // A framework-only flipped tip may race the SDK. Drop this whole gesture and retire its
+        // receiver. A second CLEAN eraser contact on the original vector is portable and editable.
+        val rev = saved.revision
         val connection = pen
         contact(MotionEvent.TOOL_TYPE_ERASER, at(4,3))
         check(field("fallback") == "framework-eraser" && connection.closed)

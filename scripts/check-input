@@ -1,0 +1,39 @@
+#!/usr/bin/env bash
+# Opt-in API 31 test. Only the disposable container gets adb and the APKs; no host USB or ports.
+set -euo pipefail
+root="$(cd "$(dirname "$0")/.." && pwd -P)"
+[[ -c /dev/kvm ]] || { echo 'The input check needs Linux x86-64 and /dev/kvm.' >&2; exit 1; }
+"$root/scripts/lab-build" :probe:assembleDebug :probe:assembleDebugAndroidTest
+
+# Cache the SDK download, not a used emulator's data. Use the same SDK base as lab-build.
+echo 'Preparing the API 31 emulator image (several GB on first run)...'
+image=$(docker build --platform linux/amd64 -q - <<'DOCKERFILE'
+FROM ghcr.io/cirruslabs/android-sdk@sha256:54e4ef10f19c211052851736dfb783ee26935a089b06bb1f9019a311cdc38af0
+RUN sdkmanager "emulator" "system-images;android-31;default;x86_64" </dev/null && \
+    avdmanager create avd -n input-api31 -k "system-images;android-31;default;x86_64" -d pixel_2 </dev/null
+DOCKERFILE
+)
+echo "Emulator test image: $image"
+exec docker run --rm --platform linux/amd64 --network=none --device /dev/kvm \
+    --cap-drop=ALL --security-opt=no-new-privileges \
+    -v "$root/probe/build/outputs/apk:/apks:ro" "$image" timeout 240 bash -euo pipefail -c '
+emulator -avd input-api31 -port 5554 -accel on -cores 2 -memory 1536 -no-window -no-audio \
+    -no-boot-anim -no-snapshot -gpu swiftshader_indirect >/tmp/emulator.log 2>&1 &
+pid=$!
+a=(adb -s emulator-5554)
+until [[ $("${a[@]}" shell getprop sys.boot_completed 2>/dev/null) == 1 ]]; do
+    if ! kill -0 "$pid" || (( SECONDS > 180 )); then tail -40 /tmp/emulator.log; exit 1; fi
+    sleep 1
+done
+"${a[@]}" shell getprop ro.build.fingerprint
+[[ $("${a[@]}" shell getprop ro.build.version.sdk) == 31 ]]
+installed=$("${a[@]}" shell pm list packages org.sketchfield.probe)
+[[ -z $installed ]] || { echo "Refusing to replace an existing probe." >&2; exit 1; }
+"${a[@]}" install /apks/debug/probe-debug.apk
+"${a[@]}" install /apks/androidTest/debug/probe-debug-androidTest.apk
+result=$("${a[@]}" shell am instrument -w -r org.sketchfield.probe.test/.InputIntegrityCheck)
+printf "%s\n" "$result"
+# The shell exit status from am instrument alone does not mean the assertions passed.
+grep -Fxq "INSTRUMENTATION_RESULT: input_integrity=PASS" <<<"$result"
+grep -Fxq "INSTRUMENTATION_CODE: -1" <<<"$result"
+'

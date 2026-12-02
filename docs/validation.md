@@ -4,6 +4,20 @@
 
 **Host check (2026-12-01):** built the tracked source tree in the pinned Linux image with an empty Gradle cache and dependency verification enabled. Three JVM tests passed; lint reported no errors (target SDK, plugin version and backup-rule advisories); the debug APK assembled. A clean rebuild from a warm cache also ran with Gradle offline. No device was attached via adb. This tests the development workflow, not the stylus or display.
 
+## Unattended portable input check (no tablet)
+
+Run `./scripts/check-input` on x86-64 Linux with the [build prerequisites](../CONTRIBUTING.md#reference-build-linux-x86-64) and usable `/dev/kvm`. The first run downloads the Android Emulator and API 31 AOSP x86-64 system image into Docker's build cache. Each run boots a fresh AVD in a network-isolated container with its own adb server, installs the control and a separate test APK, then discards the container. No host adb, USB or existing app installation is used. Without KVM, `./scripts/lab-build :probe:assembleDebugAndroidTest` checks compilation only.
+
+The test sends synthetic view-local `MotionEvent`s to the attached drawing view in `ProbeActivity` and checks pixels from its software redraw:
+
+- **Pen first:** the pen leaves a line, not the palm. After pen-up a surviving palm plus a second moving finger leaves the sheet unchanged. After both lift, a fresh two-finger pinch moves and scales that line about the moving centroid; its inverse restores the original pixels.
+- **Fingers first:** the pen takes over an active pan. The camera stays put while fingers move. As fingers lift, the pen index changes 2 → 1 → 0. A batched MOVE has an off-axis historical point: skipping it draws a diagonal instead of the expected U.
+- **Interruption:** a live line must be present before `ACTION_CANCEL` or the activity's pause/resume callbacks. Each interruption must restore exactly the previously committed pixels. A fresh pen tap then survives a new finger contact.
+
+**Result on control `e359761`:** passed on Android 12 AOSP emulator build `SE1A.220826.006.A1/10064458`. The control APK matched a fresh baseline build byte for byte with the same debug signer. As a negative check, skipping the first historical sample in a throwaway build produced white instead of ink at (20,110) and the script exited 1.
+
+**Limits:** success requires the instrumentation's `input_integrity=PASS`, not just a clean shell exit. The pixel checks cover a 200 × 180 px region at fixed pressure, not model counts or identical overdraw. Direct view dispatch and explicit redraw do **not** test digitizer or OS event delivery, real background/surface recreation, frame scheduling, BOOX raw ink, or pen-to-panel latency. The moving-pen question still needs the filmed comparison below.
+
 ## Smallest useful experiment
 
 | Run | What changes | What stays fixed |

@@ -26,6 +26,7 @@ import kotlin.math.min
 /** Test APK only. Drive the displayed Activity, then sample the composed screen (not model counts). */
 class RedrawCheck : Instrumentation() {
     private var mode = "redraw"
+    private var size = 0
 
     override fun newApplication(cl: ClassLoader, className: String, context: Context): Application =
         if (className == EditorApplication::class.java.name) newApplication(UiCheckApplication::class.java, context)
@@ -34,6 +35,7 @@ class RedrawCheck : Instrumentation() {
     override fun onCreate(arguments: Bundle?) {
         super.onCreate(arguments)
         mode = arguments?.getString("check") ?: "redraw"
+        size = arguments?.getString("size")?.toIntOrNull() ?: 0
         start()
     }
 
@@ -64,6 +66,7 @@ class RedrawCheck : Instrumentation() {
                     "pen erase, undo/redo, pan and return to nib"
                 }
                 "checkpoint-draw", "checkpoint-edit", "checkpoint-reopen" -> checkCheckpoint(mode, scratch())
+                "cost-seed", "cost-save", "cost-cold" -> checkCheckpointCost(mode, size) { sendStatus(0, message(it)) }
                 else -> error("Unknown editor check")
             }
             finish(Activity.RESULT_OK, message("PASS: $pass"))
@@ -218,10 +221,11 @@ class RedrawCheck : Instrumentation() {
     }
 
     internal fun contact(tool: Int, from: Point, to: Point = from, via: Point? = null,
-                        downButtons: Int = 0, afterButtons: Int = downButtons) {
+                        downButtons: Int = 0, afterButtons: Int = downButtons, beforeLift: () -> Unit = {}) {
         val down = SystemClock.uptimeMillis()
         send(down, MotionEvent.ACTION_DOWN, tool, from, buttons = downButtons)
         if (via != null) send(down, MotionEvent.ACTION_MOVE, tool, via, buttons = afterButtons)
+        beforeLift()
         send(down, MotionEvent.ACTION_UP, tool, to, buttons = afterButtons)
     }
 

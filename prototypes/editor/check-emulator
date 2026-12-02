@@ -2,8 +2,8 @@
 # Install only on an explicitly selected disposable AVD. Never pick the first adb device.
 set -euo pipefail
 check=${3:-redraw}
-if [[ ($# != 2 && $# != 3) || ! $1 =~ ^emulator-[0-9]+$ || -z $2 || ! $check =~ ^(redraw|replay|checkpoint)$ ]]; then
-    echo "Usage: $0 emulator-PORT your-disposable-avd-name [redraw|replay|checkpoint]" >&2
+if [[ ($# != 2 && $# != 3) || ! $1 =~ ^emulator-[0-9]+$ || -z $2 || ! $check =~ ^(redraw|replay|checkpoint|checkpoint-cost)$ ]]; then
+    echo "Usage: $0 emulator-PORT your-disposable-avd-name [redraw|replay|checkpoint|checkpoint-cost]" >&2
     exit 2
 fi
 device=(adb -s "$1")
@@ -17,14 +17,37 @@ cd "$(dirname "$0")/build/outputs/apk"
 "${device[@]}" install -r debug/editor-debug.apk
 "${device[@]}" install -t -r androidTest/debug/editor-debug-androidTest.apk
 app=org.sketchfield.prototype.editor
+run() {
+    result=$(timeout 120 "${device[@]}" shell am instrument -w -e check "$@" "$app.test/$app.RedrawCheck")
+    printf '%s\n' "$result"
+    # am instrument can exit zero even if the check failed. Stop on the first failure/timeout.
+    grep -q '^PASS: ' <<< "$result"
+}
+if [[ $check == checkpoint-cost ]]; then
+    for size in 1000 10000; do
+        run cost-seed -e size "$size"
+        run cost-save -e size "$size"
+    done
+    cold=()
+    for ((i=0; i<20; i++)); do
+        "${device[@]}" shell am force-stop "$app"
+        if "${device[@]}" shell pidof "$app"; then echo 'Target process still alive' >&2; exit 1; fi
+        run cost-cold -e size 10000
+        cold+=("$(grep '^COLD ' <<< "$result")")
+    done
+    # Fields: COLD pid= startMs= viewport= readyMs= usableMs=. Check independent process starts.
+    [[ $(printf '%s\n' "${cold[@]}" | awk '{print $2,$3}' | sort -u | wc -l) -eq 20 ]]
+    for column in 5 6; do
+        printf '%s\n' "${cold[@]}" | cut -d' ' -f"$column" | cut -d= -f2 | sort -n | \
+            awk -v col="$column" 'NR==10 {p50=$1} NR==19 {p95=$1} END {print "COLD W2 n=20", (col==5 ? "ready" : "usable"), "p50/p95 ms:", p50 "/" p95}'
+    done
+    exit 0
+fi
 checks=("$check")
 if [[ $check == checkpoint ]]; then
     # Each invocation starts a fresh target process. Reopen the test-owned file, not a live document.
     checks=(checkpoint-draw checkpoint-edit checkpoint-reopen)
 fi
 for phase in "${checks[@]}"; do
-    result=$("${device[@]}" shell am instrument -w -e check "$phase" "$app.test/$app.RedrawCheck")
-    printf '%s\n' "$result"
-    # am instrument can exit zero even if the check failed.
-    grep -q '^PASS: ' <<< "$result"
+    run "$phase"
 done

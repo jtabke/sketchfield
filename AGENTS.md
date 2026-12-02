@@ -6,6 +6,8 @@
 
 Use the [roadmap](docs/roadmap.md) to choose work for the current decision gate and the [contributor guide](CONTRIBUTING.md) for build and review checks.
 
+Before adding a vendor wrapper or gesture handler, consult the [pen-path reuse record](docs/research.md#boox-pen-path-baseline-and-reuse) and the actual upstream implementation or a suitable library. Establish a baseline, prefer the compatible sequence through the existing adapter, and give each intentional difference a reason and a test.
+
 ## Target layout: where new work belongs
 
 These are logical homes, not required Gradle projects. **Platform adapters depend on the product core, not the reverse.** Keep the core, including persistence data and contracts, free of Android and vendor dependencies.

@@ -7,7 +7,7 @@ Work on the [current decision gate](docs/roadmap.md), not the entire product bac
 Prerequisites: Bash, Git, GNU coreutils, a working **local** Docker Engine (test with `docker info`), several GB of free disk and network access on the first build. Only USB deployment needs host platform-tools. Use the SDK and build image subject to their upstream licenses. Android Studio is optional.
 
 ```sh
-./scripts/lab-build                         # JVM tests + Android lint + debug APK
+./scripts/lab-build                           # measured control only: JVM tests + lint + debug APK
 ./scripts/lab-build :probe:testDebugUnitTest  # pass individual Gradle tasks
 ./scripts/lab-build --offline :probe:assembleDebug   # after warming these inputs
 ```
@@ -26,7 +26,19 @@ The pins make comparisons repeatable; they are not a recommendation to use these
 - **Outputs:** APK under `probe/build/outputs/apk/debug/`; unit-test report under `probe/build/reports/tests/testDebugUnitTest/`; lint report at `probe/build/reports/lint-results-debug.html`. Lint errors fail the check. Inspect warnings; tool-version and release-readiness suggestions are not performance results.
 - **Cache:** `${XDG_CACHE_HOME:-$HOME/.cache}/sketchfield-lab/` holds Gradle inputs and a *debug* keystore. `./scripts/lab-build :probe:clean` removes build outputs, not the cache. Rebuilding with another keystore can produce a different APK hash and Android will refuse an in-place update over a differently signed APK. This is a repeatable toolchain, **not** a claim of bit-identical debug packages.
 - **Offline:** after a successful build, Gradle can repeat those tasks with `--offline`. A new host needs the image and dependencies first. None of this is an app runtime network requirement.
-- **CI:** [the optional GitHub Actions check](.github/workflows/check.yml) runs the same local build script and the host latency-tool tests (`python3 -m unittest discover -s scripts -p 'test_*.py'`) with read-only repository permissions; it neither publishes an APK nor deploys to a tablet. No external CI service is required to develop here.
+
+### Portable regression check
+
+From the root of a clean checkout, run the host tests with Python 3 and the Gradle tasks in the pinned build image, just as [CI](.github/workflows/check.yml) does:
+
+```sh
+python3 -m unittest discover -s scripts -p 'test_*.py' && \
+  ./scripts/lab-build :probe:testDebugUnitTest :probe:lintDebug :probe:assembleDebug \
+    :core:test :prototypes:editor:lintDebug :prototypes:editor:assembleDebug \
+    :prototypes:editor:assembleDebugAndroidTest
+```
+
+`:core:test` runs the editor’s [checkpoint and recovery tests](prototypes/editor/checkpoint/) and [backup fixture tests](prototypes/editor/backup/PortableBackupTest.kt) on the JVM. The build packages the generic editor and its instrumentation APK; it does **not** run instrumentation. No BOOX SDK, credentials, device or emulator is required. Emulator benchmarks and BOOX trials are opt-in. CI has read-only repository permissions and does not publish or deploy.
 
 ## Native Linux / Android Studio alternative
 
@@ -53,7 +65,7 @@ If `adb devices -l` is empty/unauthorized, stop at the host checks. Do not repor
 
 ## Change and review checklist
 
-- Base an experiment on `main`, or on the specific local control revision it needs. Use [Conventional Commits](https://www.conventionalcommits.org/): for example, `feat(probe): add a raw-off comparison` or `fix(input): discard a canceled stroke`. Keep each commit scoped to one change and explain why it is needed. Add JVM tests for coordinate, geometry or command invariants; use device trials for panel behavior. Run `./scripts/lab-build` before proposing a change.
+- Base an experiment on `main`, or on the specific local control revision it needs. Use [Conventional Commits](https://www.conventionalcommits.org/): for example, `feat(probe): add a raw-off comparison` or `fix(input): discard a canceled stroke`. Keep each commit scoped to one change and explain why it is needed. Add JVM tests for coordinate, geometry or command invariants; use device trials for panel behavior. Run the [portable regression check](#portable-regression-check) before proposing a change.
 - Keep raw SDK types and renderer state out of the document core. Keep original samples; do not put predictions, touch UI state or tiles into the file format. Prefer system APIs to adding a new runtime dependency.
 - Use exact dependency versions and HTTPS sources. The wrapper is from [Gradle v8.9.0](https://github.com/gradle/gradle/tree/v8.9.0); verify wrapper JAR and distribution SHA-256 against [Gradle's published checksums](https://gradle.org/release-checksums/). Its [license and notices](third_party/gradle/) apply only to that third-party material.
 - [Gradle dependency verification](https://docs.gradle.org/8.9/userguide/dependency_verification.html) pins resolved artifacts and metadata in `gradle/verification-metadata.xml`. Initial hashes record inputs fetched from upstream, not a third-party security audit. For an intentional update, verify provenance and licensing first, run `./scripts/lab-build --write-verification-metadata sha256 :probe:testDebugUnitTest :probe:lintDebug :probe:assembleDebug`, review the changed coordinates and hashes against upstream, then rerun **without** that flag. Do not disable verification to get a green build.

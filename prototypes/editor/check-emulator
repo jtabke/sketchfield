@@ -17,8 +17,13 @@ cd "$(dirname "$0")/build/outputs/apk"
 "${device[@]}" install -r debug/editor-debug.apk
 "${device[@]}" install -t -r androidTest/debug/editor-debug-androidTest.apk
 app=org.sketchfield.prototype.editor
+launch=("${device[@]}")
+if [[ $check == checkpoint-cost ]]; then launch=(timeout 120 "${device[@]}"); fi
 run() {
-    result=$(timeout 120 "${device[@]}" shell am instrument -w -e check "$@" "$app.test/$app.RedrawCheck")
+    if ! result=$("${launch[@]}" shell am instrument -w -e check "$@" "$app.test/$app.RedrawCheck"); then
+        printf '%s\nFailed or timed out: %s\n' "$result" "$*" >&2
+        return 1
+    fi
     printf '%s\n' "$result"
     # am instrument can exit zero even if the check failed. Stop on the first failure/timeout.
     grep -q '^PASS: ' <<< "$result"

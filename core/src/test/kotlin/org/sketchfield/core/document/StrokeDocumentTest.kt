@@ -1,0 +1,97 @@
+package org.sketchfield.core.document
+
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotEquals
+import org.junit.Assert.assertSame
+import org.junit.Assert.assertThrows
+import org.junit.Assert.assertTrue
+import org.junit.Test
+import org.sketchfield.core.ink.BasicPen
+import org.sketchfield.core.ink.StrokeSample
+
+class StrokeDocumentTest {
+    @Test fun committedStrokeSurvivesClearingAndReusingTheInputBuffer() {
+        val doc = StrokeDocument()
+        val a = StrokeSample(12.75, 3.0, 41L, 0.3f)
+        val b = StrokeSample(13.25, 5.5, 41L, 1.2f) // Same timestamp, distinct point.
+        val input = arrayListOf(a, b)
+        val first = doc.addStroke(input)
+        input.clear()
+        input.add(StrokeSample(-4.25, 1.0, 95L, 0f))
+        val second = doc.addStroke(input)
+        input[0] = a
+
+        assertEquals(listOf(a, b), first.samples)
+        assertEquals(listOf(StrokeSample(-4.25, 1.0, 95L, 0f)), second.samples)
+        assertNotEquals(first.id, second.id)
+    }
+
+    @Test fun pressureRampReplaysInOrderAtFarOriginsWithoutQuantizingTheSource() {
+        val dx = listOf(0.0, 0.125, 0.25, 0.375, 0.5)
+        val pressure = listOf(-0.25f, 0.25f, 0.5f, 0.75f, 1.25f)
+        for (origin in listOf(-1e9, 1e9)) {
+            val input = dx.mapIndexed { i, delta ->
+                StrokeSample(origin + delta, -origin - delta, 8_000_000_000L + i, pressure[i])
+            }
+            val stroke = StrokeDocument().addStroke(input)
+            repeat(2) {
+                val ends = mutableListOf<StrokeSample>()
+                val widths = mutableListOf<Float>()
+                BasicPen.replay(stroke.samples, dot = { p, width ->
+                    assertTrue(ends.isEmpty())
+                    ends.add(p)
+                    widths.add(width)
+                }, segment = { from, to, width ->
+                    assertEquals(ends.last(), from)
+                    ends.add(to)
+                    widths.add(width)
+                })
+                assertEquals(input, ends) // Includes the original times and unclamped pressure.
+                assertEquals(dx, ends.map { it.x - origin })
+                assertEquals(dx, ends.map { -origin - it.y })
+                assertEquals(listOf(2f, 3f, 4f, 5f, 6f), widths)
+            }
+        }
+    }
+
+    @Test fun undoRedoRestoreTheSameStrokesAndNewInkReplacesOnlyTheRedoBranch() {
+        val doc = StrokeDocument()
+        doc.undo()
+        doc.redo()
+        assertFalse(doc.canUndo)
+        assertFalse(doc.canRedo)
+        val a = listOf(StrokeSample(0.0, 0.0, 10L, 0.1f))
+        val b = listOf(StrokeSample(2.0, 3.25, 20L, 0.6f), StrokeSample(6.0, 4.5, 28L, 0.9f))
+        val first = doc.addStroke(a)
+        val second = doc.addStroke(b)
+        doc.undo()
+        assertEquals(1, doc.strokeCount)
+        assertSame(first, doc[0])
+        assertThrows(IndexOutOfBoundsException::class.java) { doc[1] }
+        assertTrue(doc.canRedo)
+        doc.redo()
+        assertEquals(2, doc.strokeCount)
+        assertSame(first, doc[0])
+        assertSame(second, doc[1])
+        assertEquals(a, doc[0].samples)
+        assertEquals(b, doc[1].samples)
+
+        doc.undo()
+        val c = listOf(StrokeSample(-0.75, 6.0, 40L, 0.5f))
+        val third = doc.addStroke(c)
+        assertNotEquals(second.id, third.id)
+        assertFalse(doc.canRedo)
+        doc.redo()
+        assertEquals(2, doc.strokeCount)
+        assertSame(first, doc[0])
+        assertSame(third, doc[1])
+        doc.undo()
+        doc.undo()
+        assertEquals(0, doc.strokeCount)
+        doc.redo()
+        doc.redo()
+        assertEquals(a, doc[0].samples)
+        assertEquals(c, doc[1].samples)
+    }
+}

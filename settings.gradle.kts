@@ -22,4 +22,4 @@ dependencyResolutionManagement {
     }
 }
 rootProject.name = "sketchfield-lab"
-include(":probe")
+include(":probe", ":core")

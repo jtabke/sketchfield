@@ -71,6 +71,19 @@ class RawPenCallbackTest {
         assertEquals(1, ink.count); assertEquals(listOf(true), frameRequests)
     }
 
+    @Test fun reproduceTwoContactsWithTheFirstSdkEndMissing() {
+        val (pen, callback) = attach(ink.newSession())
+        lift.androidDown(); pen.feed(event()); callback.onBeginRawDrawing(false, a)
+        lift.androidUp(); pen.feed(event()) // no SDK END for this contact
+        assertTrue(ink.down); assertEquals(0, ink.count)
+        lift.androidDown(); pen.feed(event()); callback.onBeginRawDrawing(false, b)
+        callback.onRawDrawingTouchPointListReceived(TouchPointList(listOf(b)))
+        lift.androidUp(); pen.feed(event()); callback.onEndRawDrawing(false, b)
+        assertReported("fed=4", "sdkBegin=2", "sdkEnd=1", "sdkListPoints=1")
+        assertEquals(1, ink.count); assertEquals(1, ink.listCount); assertEquals(0L, ink.discardedDrafts)
+        assertEquals("second one-point list should be its own dot", 1, ink.takeFrame(true)!!.strokes.single().points.size)
+    }
+
     @Test fun earlierVectorIsStillAvailableAfterAnEmptyRecontact() {
         val (_, callback) = attach(ink.newSession())
         callback.onBeginRawDrawing(false, a); callback.onEndRawDrawing(false, a)

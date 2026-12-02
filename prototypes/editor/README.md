@@ -44,6 +44,17 @@ The [test APK](src/androidTest/java/org/sketchfield/prototype/editor/ReplayCheck
 | W1 | `6e6d7228941b05eee74cf09ab796d645a0221a11a8c3bb9f1ad38e52b28896de` |
 | W2 | `01f2e692533ac91c58cb6e97704ff88dc9305a1bbe3c2ce8bb910b6308eb4a5a` |
 
-A separate counting Canvas identifies each submitted stroke by its first dot and counts actual `drawLine` calls. For timing, the UI thread draws the real, detached `EditorSheet` into a `RenderNode` at each stop. The clock covers `beginRecording` through `endRecording`, including the document walk, camera subtraction, brush replay and Canvas calls. It excludes fixture setup, audits, touch dispatch and list disposal. After 8 warm-up pan/return loops, the check reports nearest-rank p50/p95 UI-thread CPU and elapsed ms for 30 **return** draws per scene, alternating which scene goes first. An unculled W2 submits 10,000 dots and 630,000 segments even at the empty stop; allow several minutes for a baseline run.
+A separate counting Canvas identifies each submitted stroke by its first dot and counts actual `drawLine` calls. For timing, the UI thread draws the real, detached `EditorSheet` into a reusable 512 × 512 bitmap Canvas at each stop. The clock covers `sheet.draw(canvas)`: the document walk, camera subtraction, brush replay, Canvas calls **and synchronous software rasterization**. Fixture setup, audits, touch dispatch and bitmap allocation are outside the clock. After 8 warm-up pan/return loops, the check reports nearest-rank p50/p95 UI-thread CPU and elapsed ms for 30 **return** draws per scene, alternating which scene goes first. It reports the empty stop separately.
 
-This measures app draw submission, not GPU completion, panel latency, or PSS. There is no CI time threshold. Neither emulator check selects a shipping renderer or tests the physical [Phase 0b gate](../../docs/roadmap.md).
+Why a bitmap? On the API 31 x86_64 emulator, an initial `RenderNode` recording trial (`489f925`) submitted 10,000 dots and 630,000 segments even at the empty stop. Its repeated baseline did not finish in 33 minutes; there is no recording percentile from that trial. Bitmap draws exercise the same editor traversal through actual Android draw calls with bounded output memory. They do **not** measure HWUI display-list cost, GPU completion, panel latency, or PSS. There is no CI time threshold. Neither emulator check selects a shipping renderer or tests the physical [Phase 0b gate](../../docs/roadmap.md).
+
+### Emulator results: same 100 strokes after return
+
+Debug APK, Android 12 API 31 x86_64 (`SE1A.220826.006.A1`), Emulator 37.3.10, KVM, two guest cores, Ryzen 9 7900X host. Times below are **one app bitmap draw in ms, p50 / p95**, not a frame budget.
+
+| Replay / scene | Document entries visited | Dots / line segments submitted | UI-thread CPU | Elapsed |
+| --- | ---: | ---: | ---: | ---: |
+| Full / W1 | 1,000 | 1,000 / 63,000 | 12.203 / 12.472 | 12.215 / 12.488 |
+| Full / W2 | 10,000 | 10,000 / 630,000 | 57.234 / 58.859 | 57.281 / 58.920 |
+
+The full walk submitted IDs 1 through the scene size in order. Off-screen growth alone made return-draw CPU p95 4.72× larger. At the empty stop, where the visible work was zero in both scenes, it still submitted the same counts (CPU p50/p95 W1 5.063/5.221 ms; W2 50.182/52.087 ms).

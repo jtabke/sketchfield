@@ -4,7 +4,6 @@ import android.content.Context
 import android.graphics.Bitmap
 import android.graphics.Canvas
 import android.graphics.Paint
-import android.graphics.RenderNode
 import android.os.Debug
 import android.os.SystemClock
 import android.view.InputDevice
@@ -51,8 +50,9 @@ private data class Time(val cpu: Long, val elapsed: Long)
 
 private class Scene(context: Context, val size: Int) {
     val sheet = replaySheet(context)
-    val times = ArrayList<Time>()
-    private val node = RenderNode("editor replay").apply { setPosition(0, 0, SIDE, SIDE) }
+    val returnTimes = ArrayList<Time>()
+    val emptyTimes = ArrayList<Time>()
+    private val canvas = Canvas(Bitmap.createBitmap(SIDE, SIDE, Bitmap.Config.ARGB_8888))
     private val starts = HashMap<Pair<Float, Float>, Long>()
     val hash: String
 
@@ -103,16 +103,18 @@ private class Scene(context: Context, val size: Int) {
             "visibleIDs=${if (visible.isEmpty()) "none" else "1..991 step 10 (100)"}")
     }
 
-    fun record(): Time {
+    fun draw(): Time {
         val start = System.nanoTime()
         val cpu = Debug.threadCpuTimeNanos()
-        val canvas = node.beginRecording(SIDE, SIDE)
         sheet.draw(canvas)
-        node.endRecording()
-        val time = Time(Debug.threadCpuTimeNanos() - cpu, System.nanoTime() - start)
-        node.discardDisplayList()
-        return time
+        return Time(Debug.threadCpuTimeNanos() - cpu, System.nanoTime() - start)
     }
+}
+
+private fun List<Time>.percentiles(select: (Time) -> Long): String {
+    val sorted = map(select).sorted()
+    fun ms(fraction: Double) = sorted[ceil(sorted.size * fraction).toInt() - 1] / 1e6
+    return String.format(Locale.ROOT, "%.3f/%.3f", ms(0.5), ms(0.95))
 }
 
 /** Opt-in instrumentation only. Report nearest ranks, not a time threshold or a panel result. */
@@ -129,19 +131,20 @@ internal fun checkReplay(context: Context, report: (String) -> Unit) {
     repeat(WARMUPS + RUNS) { i ->
         for (scene in if (i % 2 == 0) scenes else scenes.asReversed()) {
             panHorizontally(scene.sheet, 384f, 128f)
-            scene.record()
+            val empty = scene.draw()
             panHorizontally(scene.sheet, 128f, 384f)
-            val returned = scene.record()
-            if (i >= WARMUPS) scene.times.add(returned)
+            val returned = scene.draw()
+            if (i >= WARMUPS) {
+                scene.emptyTimes.add(empty)
+                scene.returnTimes.add(returned)
+            }
         }
     }
     for (scene in scenes) {
-        fun summary(select: (Time) -> Long): String {
-            val sorted = scene.times.map(select).sorted()
-            fun ms(fraction: Double) = sorted[ceil(sorted.size * fraction).toInt() - 1] / 1e6
-            return String.format(Locale.ROOT, "%.3f/%.3f", ms(0.5), ms(0.95))
-        }
-        report("size=${scene.size} returned visible=100 warmups=$WARMUPS runs=$RUNS p50/p95 ms: " +
-            "UI-thread CPU=${summary { it.cpu }} elapsed=${summary { it.elapsed }}")
+        fun reportTimes(stop: String, times: List<Time>) =
+            report("size=${scene.size} $stop warmups=$WARMUPS runs=$RUNS p50/p95 ms: " +
+                "UI-thread CPU=${times.percentiles { it.cpu }} elapsed=${times.percentiles { it.elapsed }}")
+        reportTimes("returned visible=100", scene.returnTimes)
+        reportTimes("away visible=0", scene.emptyTimes)
     }
 }

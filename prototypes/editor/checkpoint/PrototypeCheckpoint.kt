@@ -47,12 +47,19 @@ internal object PrototypeCheckpoint {
         }
     }
 
+    enum class MoveFence { BEFORE, AFTER }
+
     /** Synchronous, off the input path. Pass the revision recovered/acknowledged (null for no file).
      * Check that base under the writer lock: an old handoff must not replace a newer commit.
      * Return the new revision only after the closed candidate has atomically replaced the file.
      */
     @Synchronized
-    fun save(directory: Path, base: Long?, snapshot: StrokeDocument.Snapshot): Long {
+    fun save(
+        directory: Path, base: Long?, snapshot: StrokeDocument.Snapshot,
+        // Host fault injection: interrupt the stream or stop on either side of the real move.
+        openStage: (Path) -> OutputStream = { Files.newOutputStream(it) },
+        atMove: (MoveFence, Path) -> Unit = { _, _ -> },
+    ): Long {
         // Do not lock the file we rename. Serialize same-JVM calls; tryLock fences another process.
         FileChannel.open(directory.resolve("writer.sf-lock"), CREATE, WRITE).use { channel ->
             val lock = channel.tryLock() ?: throw IOException("Prototype writer busy; retry")
@@ -64,9 +71,12 @@ internal object PrototypeCheckpoint {
                 val stage = Files.createTempFile(directory, "pending-", ".sf-stage")
                 var replaced = false
                 try {
-                    Files.newOutputStream(stage).use { encode(snapshot, it) }
-                    Files.move(stage, directory.resolve(NAME), ATOMIC_MOVE, REPLACE_EXISTING)
+                    val seal = openStage(stage).use { encode(snapshot, it) }
+                    verifyStage(stage, seal)
+                    atMove(MoveFence.BEFORE, stage)
+                    val target = Files.move(stage, directory.resolve(NAME), ATOMIC_MOVE, REPLACE_EXISTING)
                     replaced = true
+                    atMove(MoveFence.AFTER, target)
                 } finally {
                     if (!replaced) Files.deleteIfExists(stage) // Only this attempt's private stage.
                 }
@@ -75,7 +85,9 @@ internal object PrototypeCheckpoint {
         }
     }
 
-    private fun encode(snapshot: StrokeDocument.Snapshot, raw: OutputStream) {
+    private data class Seal(val bytes: Int, val crc: Long)
+
+    private fun encode(snapshot: StrokeDocument.Snapshot, raw: OutputStream): Seal {
         val crc = CRC32()
         val out = DataOutputStream(CheckedOutputStream(raw, crc).buffered())
         out.writeInt(MAGIC)
@@ -100,7 +112,20 @@ internal object PrototypeCheckpoint {
             }
         }
         out.flush()
-        DataOutputStream(raw).writeInt(crc.value.toInt())
+        out.writeInt(crc.value.toInt()) // Payload CRC for the independent reader.
+        out.flush()
+        return Seal(out.size(), crc.value) // Expected bytes/CRC of the complete file, including footer.
+    }
+
+    /** Read back the closed stage before risking the previous file. No second document allocation. */
+    private fun verifyStage(stage: Path, expected: Seal) {
+        val crc = CRC32()
+        val bytes = CheckedInputStream(Files.newInputStream(stage), crc).use {
+            it.transferTo(OutputStream.nullOutputStream())
+        }
+        if (bytes != expected.bytes.toLong() || crc.value != expected.crc) {
+            throw IOException("Prototype stage differs from encoded checkpoint")
+        }
     }
 
     private fun decode(raw: InputStream): StrokeDocument {

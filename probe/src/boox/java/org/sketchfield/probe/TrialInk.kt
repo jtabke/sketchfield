@@ -31,7 +31,7 @@ internal class TrialStroke(val points: List<Sample>) {
     }
 }
 
-internal data class SheetFrame(val pose: Pose, val strokes: List<TrialStroke>, val damage: Box?)
+internal data class SheetFrame(val pose: Pose, val strokes: List<TrialStroke>, val damage: Box?, val committed: Int)
 
 /** One small W0 page. Vendor callbacks can arrive off the UI thread. Never retain a vendor
  * point, hold the monitor across a surface post, or schedule UI work per raw-on MOVE. */
@@ -55,9 +55,20 @@ internal class TrialInk {
         private set
     val pose: Pose @Synchronized get() = Pose(camera.left, camera.top, camera.scale)
 
+    @get:Synchronized var discardedDrafts = 0L
+        private set
+
+    @Synchronized fun discardDraft(id: Long): Boolean {
+        if (id != epoch || draft == null) return false
+        draft = null
+        discardedDrafts++
+        full = true
+        return true
+    }
+
     // Old callbacks cannot commit into a new viewport, even if the SDK delivers a late END.
     @Synchronized fun newSession(): Long {
-        draft = null
+        discardDraft(epoch)
         full = true
         dirty = null
         return ++epoch
@@ -129,6 +140,6 @@ internal class TrialInk {
         if ((!full && dirty == null) || (hardwarePreview && draft != null)) return null
         val strokes = finished.toMutableList()
         draft?.stream?.takeIf { it.isNotEmpty() }?.let { strokes.add(TrialStroke(it.toList())) }
-        return SheetFrame(pose, strokes, if (full) null else dirty).also { full = false; dirty = null }
+        return SheetFrame(pose, strokes, if (full) null else dirty, finished.size).also { full = false; dirty = null }
     }
 }

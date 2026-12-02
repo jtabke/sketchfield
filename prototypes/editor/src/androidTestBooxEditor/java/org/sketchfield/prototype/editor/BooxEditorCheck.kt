@@ -82,6 +82,7 @@ class BooxEditorCheck : RedrawCheck() {
         val a = point(at(2,3), 1024f, 9); val b = point(at(4,3), 2048f, 10); val c = point(at(6,3), 3072f, 10)
         val dot = point(at(9,6), 4096f, 12)
         val stray = point(at(4,6), 4096f, 10)
+        fun sample(p: PenPoint) = StrokeSample(p.x.toDouble(), p.y.toDouble(), p.timeMs, p.force / 4096f)
         fun stored() = checkNotNull(PrototypeCheckpoint.recover(dir))
         fun diag() = main { sheet.penDiagnostics() }
         fun field(key: String) = diag().substringAfter("$key=").substringBefore(' ')
@@ -118,7 +119,7 @@ class BooxEditorCheck : RedrawCheck() {
         } }
         waitForIdleSync()
         check(field("rawAdds") == "1" && field("surfacePosts") == posts)
-        val expected = listOf(a,b,c).map { StrokeSample(it.x.toDouble(), it.y.toDouble(), it.timeMs, it.force / 4096f) }
+        val expected = listOf(a,b,c).map(::sample)
         check(stored()[0].samples == expected)
 
         editAndSave(activity) { main {
@@ -168,10 +169,60 @@ class BooxEditorCheck : RedrawCheck() {
         check(stored().revision == base + 3)
         history(R.id.undo)
         check(savedStrokes() == original && stored().revision == base + 4)
-        val justNext = StrokeSample(next.x.toDouble(), next.y.toDouble(), next.timeMs, next.force / 4096f)
+        val justNext = sample(next)
         check(added.last().second == listOf(justNext) && survivors == original.take(1)) {
             "Expected SDK dot $justNext and surviving line ${original.first().first}; " +
                 "saved ink=${added.last().second}, survivors=${survivors.map { it.first }}"
+        }
+
+        // END(A) arrives after DOWN(B) but before BEGIN(B). The line between the contacts is
+        // an unrelated guard; in erase mode only the original dot is under B's sweep.
+        val first = listOf(point(at(1,1), 512f, 40), point(at(2,1), 1536f, 41), point(at(3,1), 2560f, 42))
+        val second = listOf(point(at(8,6), 3072f, 50), dot.copy(timeMs = 51), point(at(10,6), 2048f, 52))
+        for (eraseB in listOf(false, true)) {
+            awaitReader("sdk"); waitForIdleSync()
+            val before = stored().snapshot()
+            val postsBefore = field("surfacePosts").toLong()
+            val sdk = pen.events
+            fun beginB() = main { sdk.begin(eraseB, second.first()); sdk.list(eraseB, second) }
+            contact(MotionEvent.TOOL_TYPE_STYLUS, at(3,9)) { main { sdk.begin(false, first.first()); sdk.list(false, first) } }
+            var revisionAtEndA = -1L
+            contact(MotionEvent.TOOL_TYPE_STYLUS, at(7,9)) {
+                revisionAtEndA = main {
+                    check(sheet.page.document!!.revision == before.revision)
+                    sdk.end(false, first.last())
+                    sheet.page.document!!.revision
+                }
+                waitForIdleSync()
+                check(field("surfacePosts").toLong() == postsBefore) { "END(A) posted over DOWN(B)" }
+                if (!eraseB) beginB()
+            }
+            if (eraseB) {
+                // B's Android UP precedes its SDK callbacks. Do not strand A's deferred post.
+                waitForIdleSync()
+                check(field("surfacePosts").toLong() == postsBefore + 1) { "UP(B) did not release A's post" }
+                beginB()
+            }
+            main { sdk.end(eraseB, second.last()) }
+            StatusChanges(this, activity).use { it.await(R.string.saved) }
+            waitForIdleSync()
+            val both = savedStrokes() // Reopen the checkpoint, not the live document.
+            val revision = stored().revision
+            val expectedPosts = if (eraseB) 2 else 1 // A already posted at Android UP in the erase case.
+            check(field("surfacePosts").toLong() == postsBefore + expectedPosts)
+            history(R.id.undo)
+            val afterUndo = savedStrokes()
+            val withA = original + (before.nextId to first.map(::sample))
+            val wanted = if (eraseB) withA - original.last() else withA + (before.nextId + 1 to second.map(::sample))
+            check(revisionAtEndA == before.revision + 1 && revision == before.revision + 2 &&
+                both == wanted && afterUndo == withA) {
+                "Late END (eraseB=$eraseB), r${before.revision} -> r$revisionAtEndA -> r$revision; " +
+                    "reopened=$both, after Undo=$afterUndo"
+            }
+            expect("ordered ENDs (eraseB=$eraseB): Undo B leaves A, guard and dot",
+                listOf(at(2,1), at(4,3), at(9,6)), listOf(at(8,6), at(10,6)))
+            history(R.id.undo)
+            check(savedStrokes() == original && stored().revision == before.revision + 4)
         }
 
         val prePinch = pen
@@ -186,7 +237,7 @@ class BooxEditorCheck : RedrawCheck() {
         check(stored()[0].samples == expected)
         val eraser = point(at(5,4), 1024f, 22)
         editAndSave(activity) { main { pen.events.begin(true, eraser); pen.events.end(true, eraser) } }
-        check(field("rawErases") == "2" && stored().strokeCount == 0)
+        check(field("rawErases") == "3" && stored().strokeCount == 0)
         history(R.id.undo)
         val before = stored()
         check(before.strokeCount == 1 && before[0].samples == expected)

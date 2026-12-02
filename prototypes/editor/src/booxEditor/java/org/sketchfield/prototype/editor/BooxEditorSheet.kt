@@ -36,6 +36,7 @@ internal class BooxEditorSheet @JvmOverloads constructor(
     private var listContacts = 0L
     private var requests = 0L
     private var posts = 0L
+    private var replayPending = false
     private var queued = false
     private val frame = Runnable { queued = false; presentAndArm() }
 
@@ -49,13 +50,19 @@ internal class BooxEditorSheet @JvmOverloads constructor(
     private fun visible() = ready && hasWindowFocus() && isShown && !menu && stopped == null
     private fun requestReplay() {
         requests++
-        if (visible() && !queued) { queued = true; post(frame) }
+        replayPending = true
+        queueReplayIfIdle()
+    }
+
+    private fun queueReplayIfIdle() {
+        if (replayPending && visible() && !queued && input?.holdsPost != true) { queued = true; post(frame) }
     }
 
     /** A complete W0 sheet post repairs even a firmware trail outside the corrected vector bounds.
-     * No post during recontact: the next END queues the combined replay. No settle timer. */
+     * Recheck at execution: another DOWN can beat the queued task. No settle timer. */
     private fun presentAndArm() {
-        if (!visible() || input?.down == true) return
+        if (!visible() || input?.holdsPost == true) return
+        replayPending = false
         val p = preview
         guarded({
             val c = checkNotNull(holder.lockCanvas()) { "no canvas" }
@@ -202,7 +209,7 @@ internal class BooxEditorSheet @JvmOverloads constructor(
             suppressFingers = true
             if (isPen(idx)) {
                 if (down) input?.contactDown()
-                if (up) input?.contactUp()
+                if (up) { input?.contactUp(); queueReplayIfIdle() } // B may have no SDK callbacks.
             }
             frameworkPen = !(up && isPen(idx))
             if (down && isPen(idx) && (e.getToolType(idx) == MotionEvent.TOOL_TYPE_ERASER ||

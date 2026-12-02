@@ -38,7 +38,9 @@ class RawContactTest {
         input.begin(false, a); input.begin(false, a); input.end(false, a)
         input.begin(false, a); input.move(false, a.copy(force = 300f)); input.list(false, emptyList())
         input.end(false, null)
-        input.begin(true, a); input.retire(); input.list(true, listOf(c)); input.end(true, c)
+        input.contactDown(); input.begin(true, a); input.contactUp(); input.contactDown()
+        input.retire() // Even the retained A can no longer finish.
+        input.list(true, listOf(c)); input.end(true, c)
         input.begin(false, b); input.end(false, b)
         assertEquals(listOf(1, 2), ended.map { it.size })
         assertEquals(listOf(0.025f, 0.075f), ended.last().map { it.pressure })
@@ -58,7 +60,9 @@ class RawContactTest {
         input.arm()
         input.contactDown(); input.begin(true, a); input.list(true, listOf(a)); input.contactUp()
         input.begin(false, b); input.move(false, c)
-        input.contactDown(); input.end(false, null); input.contactUp()
+        input.contactDown(); input.end(false, null)
+        assertFalse(input.holdsPost) // B's own END need not wait for its delayed Android UP.
+        input.contactUp()
         assertEquals(samples(b, c), ended.single())
     }
 
@@ -70,14 +74,25 @@ class RawContactTest {
         assertEquals(samples(b), ended.single())
     }
 
-    @Test fun confirmedRecontactWithoutFreshSdkBeginCannotFinishTheOldDraft() {
+    @Test fun androidRecontactOnEitherSideOfEachReaderCallbackPreservesSdkBoundaries() {
+        val (x, y, z) = listOf(a, b, c).map { it.copy(x = it.x + 50, timeMs = it.timeMs + 20) }
         input.arm()
-        input.contactDown(); input.begin(true, a); input.contactUp()
-        assertTrue(input.down) // still eligible for the normal delayed SDK END
-        input.contactDown()
-        assertFalse(input.down)
-        input.list(true, listOf(b)); input.end(true, c); input.contactUp()
-        assertTrue(ended.isEmpty())
+        // The nine ordered histories from the standalone reference (48f009c). Only DOWN(B)
+        // moves through the SDK stream; the middle point of each stroke comes only from LIST.
+        for (endA in listOf(true, false)) for (edge in listOf("A list", "A end", "B begin", "B list", "B end")) {
+            if (!endA && edge == "A end") continue
+            fun downBefore(callback: String) { if (edge == callback) input.contactDown() }
+            ended.clear()
+            input.contactDown(); input.begin(false, a); input.contactUp()
+            downBefore("A list"); input.list(false, listOf(a, b))
+            assertTrue(ended.isEmpty())
+            if (endA) { downBefore("A end"); input.end(false, c) }
+            downBefore("B begin"); input.begin(false, x)
+            downBefore("B list"); input.list(false, listOf(x, y))
+            downBefore("B end"); input.contactUp(); input.end(false, z)
+            val expected = if (endA) listOf(samples(a, b, c), samples(x, y, z)) else listOf(samples(x, y, z))
+            assertEquals("END(A)=$endA, DOWN(B) before $edge", expected, ended)
+        }
     }
 
     @Test fun crossedLimitMalformedOrMixedToolCannotEdit() {

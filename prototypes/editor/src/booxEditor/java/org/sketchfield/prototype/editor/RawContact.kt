@@ -23,6 +23,7 @@ internal class RawContact(
         var invalid = false
         var sawContactUp = false
         var afterUpBegin: Draft? = null
+        var recontactBeforeBegin = false
 
         inline fun includingPossibleNext(record: (Draft) -> Unit) {
             record(this)
@@ -32,23 +33,30 @@ internal class RawContact(
 
     private var accepting = false
     private var draft: Draft? = null
-    val down get() = draft != null
+    private val liveDraft get() = draft?.takeUnless { it.recontactBeforeBegin }
+    private var contactHoldsPost = false
+    val down get() = liveDraft != null
+    val holdsPost get() = contactHoldsPost || down
 
     fun arm() { accepting = true } // Only after open and SDK flag checks succeed.
-    fun retire() { accepting = false; draft = null } // Before close(), including a partially opened helper.
+    fun retire() { accepting = false; draft = null; contactHoldsPost = false } // Before close(), even on a partial open.
 
-    // Android edges confirm recontact, never supply geometry or finish an edit. The SDK END
-    // can legitimately follow UP. DOWN alone can accompany an SDK stroke that just began.
-    fun contactUp() { draft?.sawContactUp = true }
+    fun contactUp() { contactHoldsPost = false; draft?.sawContactUp = true }
     fun contactDown() {
+        if (!accepting) return
+        contactHoldsPost = true
         val old = draft ?: return
-        if (old.sawContactUp) draft = old.afterUpBegin
+        if (!old.sawContactUp) return
+        // DOWN(B) can precede LIST/END(A). Keep A eligible, but not live. Only replace A
+        // when both the Android recontact and the next SDK BEGIN have arrived, in either order.
+        val next = old.afterUpBegin
+        if (next == null) old.recontactBeforeBegin = true else draft = next
     }
 
     fun begin(erase: Boolean, p: PenPoint?) {
         if (!accepting) return
         fun fresh() = Draft(erase, camera.worldX(0.0), camera.worldY(0.0), camera.scale, p)
-        val d = draft ?: fresh().also { draft = it; began() }
+        val d = liveDraft ?: fresh().also { draft = it; began() }
         // Like the standalone reference: keep a repeated BEGIN in this stroke unless Android
         // confirms a second contact. Then only the SDK suffix since that BEGIN belongs to it.
         if (d.sawContactUp && d.afterUpBegin == null) d.afterUpBegin = fresh()
@@ -78,6 +86,7 @@ internal class RawContact(
     fun end(erase: Boolean, p: PenPoint?, outside: Boolean = false) {
         val d = draft ?: return
         draft = null // duplicate END cannot add another command
+        if (!d.recontactBeforeBegin) contactHoldsPost = false // END can release its own contact, not B's.
         val list = d.list
         val samples = ArrayList<StrokeSample>()
         if (!d.invalid && !outside && erase == d.erase && (p == null || valid(p))) {

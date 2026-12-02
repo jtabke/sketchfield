@@ -15,6 +15,9 @@ class RawPenCallbackTest {
     private val counts = SdkCounts()
     private val frameRequests = mutableListOf<Boolean>()
     private val lift = ReferenceLift()
+    private val frames = mutableListOf<SheetFrame>() // accepted at the handoff, not window posts
+    private fun submitLiftIfIdle() { if (lift.takeIfIdle(ink.down)) frames += ink.takeFrame(true)!! }
+    private fun settle() { lift.refreshOrTimeout(); submitLiftIfIdle() }
     private val a = TouchPoint(1f, 2f, 3f, 0f, 10L)
     private val b = TouchPoint(4f, 5f, 6f, 0f, 20L)
 
@@ -24,7 +27,7 @@ class RawPenCallbackTest {
         val view = View(Application())
         val pen = RawPen(view, ink, epoch, TrialMode.Reference, counts, {}, {
             frameRequests += it; lift.committed()
-        }, lift::refreshOrTimeout)
+        }, ::submitLiftIfIdle, ::settle)
         val callback = RawPen::class.java.getDeclaredField("callback").apply { isAccessible = true }
             .get(pen) as RawInputCallback
         RawPen::class.java.getDeclaredField("helper").apply { isAccessible = true }
@@ -84,16 +87,28 @@ class RawPenCallbackTest {
         assertEquals("second one-point list should be its own dot", 1, ink.takeFrame(true)!!.strokes.single().points.size)
     }
 
-    @Test fun earlierVectorIsStillAvailableAfterAnEmptyRecontact() {
+    @Test fun emptyEndReleasesAnAlreadyReadyFrameOnce() {
         val (_, callback) = attach(ink.newSession())
         callback.onBeginRawDrawing(false, a); callback.onEndRawDrawing(false, a)
         lift.androidDown(); callback.onBeginRawDrawing(false, null)
-        lift.refreshOrTimeout(); assertFalse(lift.takeIfIdle(ink.down)) // A's timer fires during B
-        lift.androidUp(); assertFalse(lift.takeIfIdle(ink.down)) // Android B UP precedes SDK B END
+        settle() // A's one-shot timeout fires during B
+        lift.androidUp(); submitLiftIfIdle() // B's SDK draft is still open
+        assertTrue(lift.pending); assertTrue(frames.isEmpty())
         callback.onEndRawDrawing(false, null)
-        assertReported("sdkBegin=2", "sdkEnd=2", "penUpRefresh=0"); assertFalse(ink.down)
-        // Inspect the retained vector; this is not a window post. Both wakeups ran before B ended.
-        assertEquals(1, ink.takeFrame(true)!!.strokes.single().points.size)
+        assertFalse(ink.down); assertFalse("empty END left A's ready frame pending", lift.pending)
+        callback.onEndRawDrawing(false, null); callback.onPenUpRefresh(null)
+        assertReported("sdkBegin=2", "sdkEnd=3", "penUpRefresh=1")
+        assertEquals(listOf(true), frameRequests) // only A committed / armed a timeout
+        assertEquals(1, frames.single().strokes.single().points.size)
+    }
+
+    @Test fun emptyEndBeforeALiftSignalDoesNotPublishEarly() {
+        val (_, callback) = attach(ink.newSession())
+        callback.onBeginRawDrawing(false, a); callback.onEndRawDrawing(false, a)
+        callback.onBeginRawDrawing(false, null); callback.onEndRawDrawing(false, null)
+        assertTrue(lift.pending); assertTrue(frames.isEmpty()); assertEquals(listOf(true), frameRequests)
+        callback.onPenUpRefresh(null)
+        assertFalse(lift.pending); assertEquals(1, frames.single().committed)
     }
 
     @Test fun aCommittedStrokeSurvivesCallbackSilentRecontactAndLateRefresh() {

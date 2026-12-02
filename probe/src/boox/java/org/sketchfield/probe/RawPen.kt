@@ -33,6 +33,7 @@ internal class RawPen(
     private val counts: SdkCounts,
     private val penBegan: () -> Unit,
     private val requestFrame: (immediate: Boolean) -> Unit,
+    private val retryPendingLift: () -> Unit,
     private val penUpRefresh: () -> Unit,
 ) {
     private var helper: TouchHelper? = null
@@ -70,6 +71,8 @@ internal class RawPen(
         override fun onEndRawDrawing(flag: Boolean, pt: TouchPoint?) = attached {
             counts.ends++
             if (ink.end(epoch, pt?.nib(), softwarePreview)) requestFrame(true)
+            // An empty END can unblock an older, ready frame. Don't signal a lift or arm a timer.
+            else if (mode == TrialMode.Reference) retryPendingLift()
         }
 
         override fun onPenUpRefresh(rect: RectF?) = attached { counts.refreshes++; penUpRefresh() }

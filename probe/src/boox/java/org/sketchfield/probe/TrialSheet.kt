@@ -118,7 +118,7 @@ internal class TrialSheet(context: Context, private val mode: TrialMode, private
         }
         if (!boox) { unavailable("not-BOOX"); return }
         guarded({
-            val session = RawPen(view, ink, epoch, mode, counts, { suppressFingers = true }, ::sdkFrame) {
+            val session = RawPen(view, ink, epoch, mode, counts, { suppressFingers = true }, ::sdkFrame, ::submitLiftIfIdle) {
                 if (reference && lift.pending) { view.removeCallbacks(settle); settle.run() }
             }
             raw = session // also owns cleanup if open() only partly succeeds

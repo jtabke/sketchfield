@@ -11,7 +11,7 @@ java {
 kotlin.compilerOptions { jvmTarget.set(JvmTarget.JVM_17) }
 kotlin.sourceSets.test {
     kotlin.srcDir(rootProject.file("tests/fixtures/kotlin"))
-    // Host-only recovery experiment on the real document. No file store in the core or any APK.
+    // Test the editor's real checkpoint/session on the host. Neither ships in the core jar.
     kotlin.srcDir(rootProject.file("prototypes/editor/checkpoint"))
 }
 

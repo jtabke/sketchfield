@@ -21,7 +21,7 @@ import java.util.zip.CRC32
 import java.util.zip.CheckedInputStream
 import java.util.zip.CheckedOutputStream
 
-/** Host experiment for one synthetic sketch per private directory. No entry point in the APK. */
+/** Draft checkpoint for one synthetic sketch per private directory. */
 internal object PrototypeCheckpoint {
     const val NAME = "sheet.sf-checkpoint"
     private const val MAGIC = 0x53464350 // SFCP
@@ -120,8 +120,16 @@ internal object PrototypeCheckpoint {
     /** Read back the closed stage before risking the previous file. No second document allocation. */
     private fun verifyStage(stage: Path, expected: Seal) {
         val crc = CRC32()
-        val bytes = CheckedInputStream(Files.newInputStream(stage), crc).use {
-            it.transferTo(OutputStream.nullOutputStream())
+        // Use the same read-back on the host and on Android API 29.
+        val buffer = ByteArray(DEFAULT_BUFFER_SIZE)
+        var bytes = 0L
+        Files.newInputStream(stage).use { input ->
+            while (true) {
+                val n = input.read(buffer)
+                if (n == -1) break
+                crc.update(buffer, 0, n)
+                bytes += n
+            }
         }
         if (bytes != expected.bytes.toLong() || crc.value != expected.crc) {
             throw IOException("Prototype stage differs from encoded checkpoint")

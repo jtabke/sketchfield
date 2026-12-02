@@ -5,7 +5,7 @@ import org.sketchfield.core.ink.StrokeSample
 import java.util.Collections
 
 /** Stable identity within one document. Only the list needs a snapshot: its samples are values. */
-class Stroke internal constructor(val id: Long, input: List<StrokeSample>) {
+class Stroke(val id: Long, input: List<StrokeSample>) {
     val samples: List<StrokeSample> = Collections.unmodifiableList(ArrayList(input))
     val inkBounds = BasicPen.bounds(samples)
 }
@@ -21,16 +21,16 @@ class StrokeDocument() {
         private set
 
     /** Capture on the document's owning thread. Copy painter-order references, not sample lists. */
-    internal class Snapshot(document: StrokeDocument) {
+    class Snapshot internal constructor(document: StrokeDocument) {
         val revision = document.revision
         val nextId = document.nextId
         val strokes: List<Stroke> = Collections.unmodifiableList(ArrayList(document.strokes))
     }
 
-    internal fun snapshot() = Snapshot(this)
+    fun snapshot() = Snapshot(this)
 
     /** Rebuild committed ink, not session history. The allocator includes IDs no longer visible. */
-    internal constructor(revision: Long, nextId: Long, restored: List<Stroke>) : this() {
+    constructor(revision: Long, nextId: Long, restored: List<Stroke>) : this() {
         require(nextId >= 1 && revision >= nextId - 1) { "Invalid revision or next stroke ID" }
         val ids = HashSet<Long>()
         require(restored.all { it.id in 1 until nextId && ids.add(it.id) }) { "Invalid or duplicate stroke ID" }

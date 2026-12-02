@@ -1,10 +1,19 @@
 # Temporary stroke editor
 
-Draw with the nib. Flip the pen and sweep its eraser across ink to remove **whole strokes**. One **Undo** restores everything hit by that sweep; **Redo** removes it again. Flip back to draw. Drag with two fingers to pan, or pinch to zoom. Tap **Overview** in the top row to find the drawing again. Fingers do not draw or erase. **Synthetic sketch only. Not for real notes.**
+### Two-minute pen test
+
+To install without a terminal, copy the editor debug APK to the tablet and open it in the file manager. If Android refuses an update, stop rather than uninstalling or clearing the existing editor.
+
+Open **Sketchfield** (the black ink S on white), not **Sketchfield Probe** or **Sketchfield Pen Lab**. This is the prototype editor. **Use test marks only, not real notes.**
+
+1. On a new sheet the top bar says **Use nib**. Draw two separate lines with the pen. A finger should leave no ink.
+2. Sweep across one line with the pen eraser, or hold the pen’s primary button **before contact** and sweep with the nib. The whole line should be gone at lift. Tap **Undo**, **Redo**, then **Undo** to restore it. If the pen reports neither eraser nor button, try Undo/Redo on the last line instead. Look in **More actions** if history doesn’t fit in the row.
+3. Pan away or pinch with two fingers. Tap **Overview** to bring the lines back.
+4. Wait for **Saved**, then leave with Back and reopen **Sketchfield**. The lines should still be there; tap **Overview** if they're out of view. If saving fails, use **Retry** (also in More when space is tight) and wait for **Saved** before leaving.
 
 ### Autosave: one private checkpoint per sheet
 
-- **Open:** editing starts only after the worker checks the app’s private `no_backup/synthetic-sheet/sheet.sf-checkpoint`. No file means **New sketch**. A valid file restores the original marks, painter order and next ID. Activity recreation keeps the same session; a process restart restores the edits’ effects but starts with empty Undo/Redo history and the camera at the origin at 1×.
+- **Open:** editing starts only after the worker checks the app’s private `no_backup/synthetic-sheet/sheet.sf-checkpoint`. No file means a new sheet with the **Use nib** prompt. A valid file restores the original marks, painter order and next ID. Activity recreation keeps the same session; a process restart restores the edits’ effects but starts with empty Undo/Redo history and the camera at the origin at 1×.
 - **Edit:** each completed add, nonempty erase, Undo or Redo shows **Unsaved**. Only the return from a successful whole-file replacement for the current revision changes it to **Saved**. Saved never includes a pen still down. A preview, cancel, miss, pan, pinch, Overview or idle screen does not request a save.
 - **Retry:** **Unsaved · Save failed** keeps the edited sheet on screen. You can keep editing; tap **Retry** to save the latest state. If opening fails (including an unknown or truncated file), editing stays off. **Retry** reads the file again; it does not reset or overwrite it.
 - **Close:** drawing does not wait for storage. Leaving the Activity does not flush it; wait for **Saved** before closing if you need the latest marks on reopen. Process death can lose unacknowledged edits. Autosave is not a power-loss guarantee or a backup. See the [checkpoint tests and limits](checkpoint/README.md).

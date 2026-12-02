@@ -2,7 +2,8 @@
     <application
         android:name=".EditorApplication"
         android:label="@string/app_name"
-        android:icon="@android:drawable/ic_menu_edit"
+        android:icon="@mipmap/sketchfield"
+        android:roundIcon="@mipmap/sketchfield"
         android:theme="@android:style/Theme.Material.Light.NoActionBar"
         android:allowBackup="false"
         android:supportsRtl="true">

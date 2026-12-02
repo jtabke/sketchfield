@@ -1,0 +1,22 @@
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="108dp"
+    android:height="108dp"
+    android:viewportWidth="108"
+    android:viewportHeight="108">
+    <!-- One ink stroke on a transparent field, shared by the foreground and monochrome layer. -->
+    <path
+        android:fillColor="#000000"
+        android:pathData="M75,38
+            C71,31 65,28 57,29
+            C45,30 33,37 33,46
+            C33,54 42,57 52,59
+            C60,60.5 66,62 65,66
+            C64,70 54,73 44,72
+            C39,72 34,71 30,68
+            C33,76 41,79 50,79
+            C64,79 75,72 76,64
+            C77,54 66,51 54,49
+            C46,47.5 42,46 43,43
+            C44,39 51,36 59,35.5
+            C65,35 70,36 75,38 Z" />
+</vector>

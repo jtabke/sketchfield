@@ -26,7 +26,7 @@ The pins make comparisons repeatable; they are not a recommendation to use these
 - **Outputs:** APK under `probe/build/outputs/apk/debug/`; unit-test report under `probe/build/reports/tests/testDebugUnitTest/`; lint report at `probe/build/reports/lint-results-debug.html`. Lint errors fail the check. Inspect warnings; tool-version and release-readiness suggestions are not performance results.
 - **Cache:** `${XDG_CACHE_HOME:-$HOME/.cache}/sketchfield-lab/` holds Gradle inputs and a *debug* keystore. `./scripts/lab-build :probe:clean` removes build outputs, not the cache. Rebuilding with another keystore can produce a different APK hash and Android will refuse an in-place update over a differently signed APK. This is a repeatable toolchain, **not** a claim of bit-identical debug packages.
 - **Offline:** after a successful build, Gradle can repeat those tasks with `--offline`. A new host needs the image and dependencies first. None of this is an app runtime network requirement.
-- **CI:** [the optional GitHub Actions check](.github/workflows/check.yml) runs the same local script with read-only repository permissions; it neither publishes an APK nor deploys to a tablet. No external CI service is required to develop here.
+- **CI:** [the optional GitHub Actions check](.github/workflows/check.yml) runs the same local build script and the host latency-tool tests (`python3 -m unittest discover -s scripts -p 'test_*.py'`) with read-only repository permissions; it neither publishes an APK nor deploys to a tablet. No external CI service is required to develop here.
 
 ## Native Linux / Android Studio alternative
 
@@ -46,7 +46,7 @@ Use the wrapper, not a system Gradle. Open the **root** directory in Studio. Pre
 
 1. Enable developer options and USB debugging **on the intended test device**. Connect it, unlock it, and approve the host RSA prompt. On Linux configure your distribution's Android udev rules if access is denied. Do not run adb as root.
 2. Run `adb devices -l`; set `export SERIAL='the-identifier-from-that-list'`. Use the [install and launch commands](README.md#try-the-control-on-a-tablet). The package is `org.sketchfield.probe`, distinct from any future product app. An emulator is fine for a launch check; ordinary taps are deliberately not ink.
-3. For measurements use the [protocol](docs/validation.md) and [run record](docs/run-record.md). The probe logs stroke counts and event age, not point coordinates or notes. Avoid full logcat dumps, serial numbers, user sketches and unrelated app data in reports.
+3. For measurements use the [action latency loop](docs/latency.md), [hardware protocol](docs/validation.md) and [run record](docs/run-record.md). The probe logs stroke counts and event age, not point coordinates or notes. Avoid full logcat dumps, serial numbers, user sketches and unrelated app data in reports.
 4. To remove **only the disposable probe**: `adb -s "$SERIAL" uninstall org.sketchfield.probe`. An uninstall is not a fix to apply blindly to a real sketchbook with private data.
 
 If `adb devices -l` is empty/unauthorized, stop at the host checks. Do not report input, ghosting or latency as tested. Never change device firmware or global refresh settings as part of a build.

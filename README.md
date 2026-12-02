@@ -29,6 +29,16 @@ adb -s "$SERIAL" shell am start -n org.sketchfield.probe/.ProbeActivity
 
 Draw with the **pen**; drag or pinch with **two fingers**. A finger never deposits ink. The control redraws stored pressure samples with Android Canvas; it does **not** use a vendor fast path. There is no network permission, file access permission, account, autosave or export. **Ink is temporary.** Leaving and recreating the activity (including rotation) can discard it. Do not use it for real notes.
 
+## Measure an interaction
+
+With the debug probe open and warmed up, set `PRESET` to the actual refresh setting. Time a repeatable action without changing the drawing UI:
+
+```sh
+python3 scripts/latency.py capture captures/baseline.json --serial "$SERIAL" --workload W0-40-dots --preset "$PRESET"
+```
+
+Draw when prompted and press Enter on the host to see the latency breakdown. The [latency guide](docs/latency.md) shows how to compare builds and score high-speed video. **Event to app draw is not pen to visible ink.**
+
 ## Where to start
 
 | Path | Use it for |

@@ -26,6 +26,14 @@ internal class ProbeView(context: Context) : View(context) {
     private var pinch: Pinch? = null
     private var suppressFingers = false
     private var maxDispatchAgeMs = 0L
+    var timings: ActionTimings? = null
+    val gestureActive: Boolean get() = ink.live != null || pinch != null
+
+    // Captured once, outside the measured loop. Start between gestures, on a laid-out sheet.
+    fun timingContext(): String? {
+        if (!hasWindowFocus() || width == 0 || height == 0 || gestureActive) return null
+        return "$width $height ${ink.strokes.size} ${ink.strokes.sumOf { it.size.toLong() }} ${camera.scale}"
+    }
 
     init {
         setBackgroundColor(Color.WHITE)
@@ -34,6 +42,7 @@ internal class ProbeView(context: Context) : View(context) {
 
     fun cancelInteraction() {
         if (ink.live != null) {
+            timings?.cancelLivePen()
             ink.end(commit = false)
             invalidate()
         }
@@ -46,9 +55,15 @@ internal class ProbeView(context: Context) : View(context) {
 
     private fun MotionEvent.current(i: Int) = sample(getX(i), getY(i), getPressure(i), eventTime)
 
+    private fun requestDrawFor(action: ProbeAction, event: MotionEvent, handlerMs: Long) {
+        timings?.record(action, event.eventTime, handlerMs, SystemClock.uptimeMillis())
+        invalidate()
+    }
+
     // The surface handles continuous pen/gesture input, not button clicks.
     @SuppressLint("ClickableViewAccessibility")
     override fun onTouchEvent(event: MotionEvent): Boolean {
+        val handlerMs = if (timings == null) 0L else SystemClock.uptimeMillis()
         val action = event.actionMasked
         val index = event.actionIndex
         if (action == MotionEvent.ACTION_CANCEL) {
@@ -67,7 +82,7 @@ internal class ProbeView(context: Context) : View(context) {
             suppressFingers = true  // until a fresh touch sequence, even after pen up
             maxDispatchAgeMs = SystemClock.uptimeMillis() - event.eventTime
             ink.begin(event.getPointerId(index), event.current(index))
-            invalidate()
+            requestDrawFor(ProbeAction.PEN_DOWN, event, handlerMs)
             return true
         }
 
@@ -90,17 +105,22 @@ internal class ProbeView(context: Context) : View(context) {
                     // No per-sample logging; this is queue age, NOT pen-to-display latency.
                     Log.i("SketchfieldProbe", "commit=${!canceled} samples=${live.points.size} " +
                         "maxCurrentDispatchAgeMs=$maxDispatchAgeMs")
+                    if (canceled) {
+                        timings?.cancelLivePen()
+                        invalidate()
+                        return true
+                    }
                 }
-                invalidate()
+                requestDrawFor(if (ending) ProbeAction.PEN_UP else ProbeAction.PEN_MOVE, event, handlerMs)
             }
             return true
         }
 
-        if (!suppressFingers) navigate(event)
+        if (!suppressFingers) navigate(event, handlerMs)
         return true
     }
 
-    private fun navigate(event: MotionEvent) {
+    private fun navigate(event: MotionEvent, handlerMs: Long) {
         if (event.pointerCount != 2 ||
             event.actionMasked !in NAV_ACTIONS ||
             event.getToolType(0) != MotionEvent.TOOL_TYPE_FINGER ||
@@ -116,12 +136,14 @@ internal class ProbeView(context: Context) : View(context) {
         val old = pinch
         if (old != null && old.span > 1 && now.span > 1) {
             camera.navigate(old.x, old.y, now.x, now.y, now.span / old.span)
-            invalidate()
+            requestDrawFor(ProbeAction.NAV_UPDATE, event, handlerMs)
         }
         pinch = now
     }
 
     override fun onDraw(canvas: Canvas) {
+        val recorder = timings
+        val startMs = if (recorder == null) 0L else SystemClock.uptimeMillis()
         Trace.beginSection("SF.draw")
         try {
             // Deliberately replay all segments. This is the small-scene control,
@@ -131,6 +153,7 @@ internal class ProbeView(context: Context) : View(context) {
         } finally {
             Trace.endSection()
         }
+        recorder?.drawn(startMs, SystemClock.uptimeMillis())
     }
 
     private fun width(pressure: Float) =

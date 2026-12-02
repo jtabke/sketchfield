@@ -10,6 +10,7 @@ Copy this file to `captures/<run-id>/record.md`. Keep raw videos, identities and
 - Per-app optimization, BSR/refresh preset, color/contrast, front light, battery and thermal state:
 - Workload / seed, generator and fixture hash / camera path, zoom and visible count:
 - Camera model, actual fps, exposure, px/mm, lighting / run order, warmups, exclusions:
+- App-clock capture JSON path(s) and matching workload/preset (see [capture and report](latency.md)); optical CSV/video ID(s), kept separate:
 - Hypothesis, target gate and **one variable changed**:
 
 Examples from the Linux host (set `SERIAL` first, start the probe and run the trial):
@@ -26,7 +27,7 @@ adb -s "$SERIAL" shell dumpsys meminfo org.sketchfield.probe
 adb -s "$SERIAL" logcat -d --pid="$(adb -s "$SERIAL" shell pidof -s org.sketchfield.probe | tr -d '\r')" -s SketchfieldProbe:I
 ```
 
-Raw contact-scoring CSV header: `run_id,session,path,preset,trial,contact_frame,first_mark_frame,fps,occluded,note`. Use a separate file/column with units for moving-tip speed, lag distance, handoff and navigation. Keep raw frames, not just percentiles.
+Raw contact-scoring CSV header: `run_id,session,path,preset,trial,contact_frame,first_mark_frame,fps,occluded,note`. Use a separate file/column with units for moving-tip speed, lag distance, handoff and navigation. Keep raw frames, not just percentiles. Score this contact CSV or the [general action CSV](latency.md#score-the-physical-action-separately) with `python3 scripts/latency.py optical captures/video.csv` (`occluded` is 0 or 1).
 
 | Metric / units | Workload and n (rejected n) | p50 | p95 | Worst / failures | Reference run | Pass / fail / not run |
 | --- | --- | --- | --- | --- | --- | --- |

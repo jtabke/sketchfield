@@ -1,6 +1,7 @@
 # Build tools and local IDE state (keep the Gradle wrapper and its JAR).
 .gradle/
 .kotlin/
+__pycache__/
 build/
 .cxx/
 .externalNativeBuild/

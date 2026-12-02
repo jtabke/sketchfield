@@ -2,6 +2,8 @@
 
 Draw with the nib. Flip the pen and sweep its eraser across ink to remove **whole strokes**. One **Undo** restores everything hit by that sweep; **Redo** removes it again. Flip back to draw. Pan with two fingers; fingers do not draw or erase. **Nothing is saved**: recreating the Activity, including rotation, starts a blank sheet. Use synthetic marks, not real notes.
 
+A separate [checkpoint/recovery experiment](checkpoint/README.md) uses the same document in host tests. It is **not wired to this editor**.
+
 The sheet recognizes Android `TOOL_TYPE_ERASER` on contact, or `TOOL_TYPE_STYLUS` with `BUTTON_STYLUS_PRIMARY` held at contact. No toolbar toggle is needed. Pressing or releasing the switch after contact does not change modes. If the pointer's tool type changes before lift, the sheet discards that contact and waits for a new one. Hover, mouse buttons and finger contact never select erase. The actual signals from the BOOX pen have not been checked.
 
 This APK (`org.sketchfield.prototype.editor`) depends on [the JVM core](../../core/), not on the control or the BOOX SDK. Panning moves the camera, not the samples. At this prototype's fixed scale one world unit is one view pixel.

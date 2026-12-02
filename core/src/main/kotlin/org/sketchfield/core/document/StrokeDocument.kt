@@ -11,11 +11,33 @@ class Stroke internal constructor(val id: Long, input: List<StrokeSample>) {
 }
 
 /** Committed strokes are in painter order. History keeps edit deltas, never copies of the samples. */
-class StrokeDocument {
+class StrokeDocument() {
     private val strokes = ArrayList<Stroke>()
     private val history = ArrayList<Edit>()
     private var cursor = 0 // Next edit to redo.
     private var nextId = 1L
+
+    var revision = 0L
+        private set
+
+    /** Capture on the document's owning thread. Copy painter-order references, not sample lists. */
+    internal class Snapshot(document: StrokeDocument) {
+        val revision = document.revision
+        val nextId = document.nextId
+        val strokes: List<Stroke> = Collections.unmodifiableList(ArrayList(document.strokes))
+    }
+
+    internal fun snapshot() = Snapshot(this)
+
+    /** Rebuild committed ink, not session history. The allocator includes IDs no longer visible. */
+    internal constructor(revision: Long, nextId: Long, restored: List<Stroke>) : this() {
+        require(nextId >= 1 && revision >= nextId - 1) { "Invalid revision or next stroke ID" }
+        val ids = HashSet<Long>()
+        require(restored.all { it.id in 1 until nextId && ids.add(it.id) }) { "Invalid or duplicate stroke ID" }
+        this.revision = revision
+        this.nextId = nextId
+        strokes.addAll(restored)
+    }
 
     val strokeCount: Int get() = strokes.size
     val canUndo: Boolean get() = cursor > 0
@@ -26,8 +48,10 @@ class StrokeDocument {
     /** Commit once at lift. The caller can immediately clear and reuse its input buffer. */
     fun addStroke(samples: List<StrokeSample>): Stroke {
         require(samples.isNotEmpty()) { "An empty gesture is not a stroke" }
-        val stroke = Stroke(nextId++, samples)
+        check(nextId < Long.MAX_VALUE) { "Stroke IDs exhausted" }
+        val stroke = Stroke(nextId, samples)
         commit(Add(stroke))
+        nextId++
         return stroke
     }
 
@@ -42,21 +66,28 @@ class StrokeDocument {
         return true
     }
 
-    private fun commit(edit: Edit) {
+    private inline fun change(apply: () -> Unit) {
+        check(revision < Long.MAX_VALUE) { "Document revisions exhausted" }
+        apply()
+        revision++
+    }
+
+    private fun commit(edit: Edit) = change {
         if (canRedo) history.subList(cursor, history.size).clear()
         history.add(edit)
-        redo()
+        edit.redo(strokes)
+        cursor++
     }
 
     fun undo() {
-        if (canUndo) {
+        if (canUndo) change {
             cursor--
             history[cursor].undo(strokes)
         }
     }
 
     fun redo() {
-        if (canRedo) {
+        if (canRedo) change {
             history[cursor].redo(strokes)
             cursor++
         }

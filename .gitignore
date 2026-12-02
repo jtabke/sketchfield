@@ -22,6 +22,11 @@ local.properties
 *.log
 captures/
 
+# Disposable local checkpoint experiment (data, unfinished writes and writer lock).
+*.sf-checkpoint
+*.sf-stage
+*.sf-lock
+
 # Local configuration, debug/release signing material and adb credentials.
 .env
 .env.*

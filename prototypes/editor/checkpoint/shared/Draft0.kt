@@ -1,0 +1,121 @@
+package org.sketchfield.prototype.checkpoint
+
+import org.sketchfield.core.document.Stroke
+import org.sketchfield.core.document.StrokeDocument
+import org.sketchfield.core.ink.StrokeSample
+import java.io.DataInputStream
+import java.io.DataOutputStream
+import java.io.EOFException
+import java.io.IOException
+import java.io.InputStream
+import java.io.OutputStream
+import java.nio.ByteBuffer
+import java.util.zip.CRC32
+import java.util.zip.CheckedInputStream
+import java.util.zip.CheckedOutputStream
+
+/** SFCP draft 0. Private checkpoints and experimental backups deliberately share these exact bytes. */
+internal object Draft0 {
+    private const val MAGIC = 0x53464350 // SFCP
+    private const val DRAFT = 0 // This record layout AND the current BasicPen dot/arriving-width rule.
+    private const val SAMPLE_BYTES = 8 + 8 + 8 + 4 // x, y, time, pressure (big endian).
+    private const val MAX_STROKES = 20_000
+    private const val MAX_SAMPLES = 1_000_000 // Total across all strokes, not per record.
+
+    class UnsupportedVersion(version: Int) : IOException("Unsupported prototype checkpoint version: $version")
+
+    fun read(input: InputStream): StrokeDocument = try {
+        decode(input)
+    } catch (e: EOFException) {
+        throw IOException("Truncated prototype checkpoint", e)
+    } catch (e: IllegalArgumentException) {
+        throw IOException("Invalid prototype checkpoint: ${e.message}", e)
+    }
+
+    data class Seal(val bytes: Int, val crc: Long)
+
+    fun write(snapshot: StrokeDocument.Snapshot, raw: OutputStream): Seal {
+        val crc = CRC32()
+        val out = DataOutputStream(CheckedOutputStream(raw, crc).buffered())
+        out.writeInt(MAGIC)
+        out.writeInt(DRAFT)
+        out.writeLong(snapshot.revision)
+        out.writeLong(snapshot.nextId)
+        val count = snapshot.strokes.size
+        if (count > MAX_STROKES) throw IOException("Prototype stroke limit exceeded")
+        out.writeInt(count)
+        var remaining = MAX_SAMPLES
+        for (stroke in snapshot.strokes) {
+            val n = stroke.samples.size
+            if (n !in 1..remaining) throw IOException("Prototype sample count outside limit")
+            remaining -= n
+            out.writeLong(stroke.id)
+            out.writeInt(n)
+            for (p in stroke.samples) {
+                out.writeDouble(p.x)
+                out.writeDouble(p.y)
+                out.writeLong(p.timeMs)
+                out.writeFloat(p.pressure)
+            }
+        }
+        out.flush()
+        out.writeInt(crc.value.toInt()) // Payload CRC for the independent reader.
+        out.flush()
+        return Seal(out.size(), crc.value) // Expected bytes/CRC of the complete file, including footer.
+    }
+
+    /** Compare a closed file's read-back with our encoder, stopping at the first excess byte.
+     * For a provider this verifies the bytes it serves now, not durable or atomic replacement. */
+    fun verify(input: InputStream, expected: Seal) {
+        val crc = CRC32()
+        val buffer = ByteArray(DEFAULT_BUFFER_SIZE)
+        var left = expected.bytes
+        while (left > 0) {
+            val n = input.read(buffer, 0, minOf(left, buffer.size))
+            if (n <= 0) break
+            crc.update(buffer, 0, n)
+            left -= n
+        }
+        if (left != 0 || input.read() != -1 || crc.value != expected.crc) {
+            throw IOException("Prototype stage differs from encoded checkpoint")
+        }
+    }
+
+    private fun decode(raw: InputStream): StrokeDocument {
+        val crc = CRC32()
+        // Buffer below the checksum so read-ahead does not count the trailing CRC as payload.
+        val input = DataInputStream(CheckedInputStream(raw.buffered(), crc))
+        if (input.readInt() != MAGIC) throw IOException("Not a prototype checkpoint")
+        val version = input.readInt()
+        if (version != DRAFT) throw UnsupportedVersion(version)
+        val revision = input.readLong()
+        val nextId = input.readLong()
+        val count = input.readInt()
+        if (count !in 0..MAX_STROKES) throw IOException("Invalid prototype stroke count: $count")
+        var remaining = MAX_SAMPLES
+        val strokes = ArrayList<Stroke>()
+        val batch = ByteBuffer.allocate(DEFAULT_BUFFER_SIZE)
+        repeat(count) {
+            val id = input.readLong()
+            val n = input.readInt()
+            if (n !in 1..remaining) throw IOException("Invalid prototype sample count: $n")
+            remaining -= n
+            val samples = ArrayList<StrokeSample>() // Grow only for samples actually read.
+            // One checksummed bulk read per batch, not four stream/checksum calls per point.
+            // Only request declared sample bytes: read-ahead must not fold the footer into the CRC.
+            var left = n
+            while (left > 0) {
+                val points = minOf(left, batch.capacity() / SAMPLE_BYTES)
+                input.readFully(batch.array(), 0, points * SAMPLE_BYTES)
+                batch.rewind()
+                repeat(points) { samples.add(StrokeSample(batch.double, batch.double, batch.long, batch.float)) }
+                left -= points
+            }
+            strokes.add(Stroke(id, samples)) // Recompute ink bounds; do not persist derived geometry.
+        }
+        val payloadCrc = crc.value.toInt()
+        if (input.readInt() != payloadCrc) throw IOException("Prototype checkpoint checksum mismatch")
+        if (input.read() != -1) throw IOException("Trailing data in prototype checkpoint")
+        return StrokeDocument(revision, nextId, strokes)
+    }
+}

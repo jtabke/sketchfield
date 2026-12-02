@@ -1,0 +1,156 @@
+package org.sketchfield.prototype.backup
+
+import org.junit.Assert.*
+import org.junit.Rule
+import org.junit.Test
+import org.junit.rules.TemporaryFolder
+import org.sketchfield.core.document.StrokeDocument
+import org.sketchfield.core.document.StrokeEraser
+import org.sketchfield.core.ink.BasicPen
+import org.sketchfield.core.ink.StrokeSample
+import org.sketchfield.prototype.checkpoint.Draft0
+import org.sketchfield.prototype.checkpoint.PrototypeCheckpoint as Checkpoint
+import java.io.ByteArrayOutputStream
+import java.io.FilterInputStream
+import java.io.FilterOutputStream
+import java.io.IOException
+import java.nio.ByteBuffer
+import java.nio.file.Files
+import java.util.zip.CRC32
+
+class PortableBackupTest {
+    @get:Rule val temp = TemporaryFolder()
+    private val golden get() = checkNotNull(javaClass.getResourceAsStream("/far-ramp.sf-backup")).use { it.readBytes() }
+    private val ramp = listOf(StrokeSample(1e9, -1e9, 8_000_000_000, -0.25f),
+        StrokeSample(1e9 + 0.125, -1e9 - 0.375, 8_000_000_000, 0.5f),
+        StrokeSample(1e9 + 0.875, -1e9 - 0.625, 8_000_000_017, 1.25f))
+    private val farDot = listOf(StrokeSample(-1e9 - 0.125, 1e9 + 0.25, 42, 1.25f))
+
+    @Test fun exportedEditedDocumentMatchesIndependentFixtureAndRestoresAsAnEditableCopy() {
+        val original = temp.newFolder().toPath()
+        val copy = temp.newFolder().toPath()
+        val backup = temp.newFile().toPath()
+        val doc = StrokeDocument()
+        doc.addStroke(ramp)
+        doc.addStroke(listOf(StrokeSample(2.0, 0.0, 9, -0.0f)))
+        doc.addStroke(farDot)
+        doc.addStroke(listOf(StrokeSample(5.0, 0.0, 10, 1f)))
+        val eraser = StrokeEraser(doc, 1.0)
+        eraser.moveTo(0.0, 0.0)
+        eraser.moveTo(8.0, 0.0)
+        assertTrue(eraser.commit())
+        doc.undo()
+        doc.redo()
+        val receipt = Checkpoint.save(original, null, doc.snapshot())
+        PortableBackup.export(original, receipt, { Files.newInputStream(backup) }, { Files.newOutputStream(backup) })
+        assertArrayEquals(golden, Files.readAllBytes(backup))
+        doc.addStroke(farDot) // Diverge: importing must NOT roll this original back to revision 7.
+        Checkpoint.save(original, receipt, doc.snapshot())
+        val before = Files.readAllBytes(original.resolve(Checkpoint.NAME))
+
+        assertEquals(7L, PortableBackup.restore(copy) { Files.newInputStream(backup) })
+        val recovered = Checkpoint.recover(copy)!!
+        assertEquals(7L, recovered.revision)
+        assertFalse(recovered.canUndo || recovered.canRedo)
+        assertEquals(listOf(1L, 3L), recovered.snapshot().strokes.map { it.id })
+        assertEquals(ramp, recovered[0].samples)
+        assertEquals(farDot, recovered[1].samples)
+        val widths = mutableListOf<Float>()
+        BasicPen.replay(recovered[0].samples, { p, w -> assertEquals(ramp[0], p); widths.add(w) },
+            { a, b, w -> assertEquals(ramp[widths.size - 1], a); assertEquals(ramp[widths.size], b); widths.add(w) })
+        assertEquals(listOf(2f, 4f, 6f), widths)
+        assertEquals(5L, recovered.addStroke(ramp).id) // Erased ID 4 stays allocated.
+        Checkpoint.save(copy, 7L, recovered.snapshot())
+        assertThrows(PortableBackup.Occupied::class.java) { PortableBackup.restore(copy) { error("Must not open") } }
+        assertEquals(8L, Checkpoint.recover(copy)!!.revision)
+        assertArrayEquals(golden, Files.readAllBytes(backup))
+        assertArrayEquals(before, Files.readAllBytes(original.resolve(Checkpoint.NAME)))
+    }
+
+    @Test fun unknownMalformedTruncatedAndOversizeBackupsNeverPublish() {
+        val copy = temp.newFolder().toPath()
+        val good = golden
+        fun altered(edit: ByteBuffer.() -> Unit) = good.copyOf().also { bytes ->
+            val buf = ByteBuffer.wrap(bytes)
+            buf.edit()
+            buf.putInt(bytes.size - 4, CRC32().apply { update(bytes, 0, bytes.size - 4) }.value.toInt())
+        }
+        val unknown = altered { putInt(4, 1) }
+        assertThrows(Draft0.UnsupportedVersion::class.java) { PortableBackup.restore(copy) { unknown.inputStream() } }
+        for (bad in listOf(good.copyOf(0), good.copyOf(53), good.copyOf(good.size - 1), good + 0,
+            good.copyOf().apply { this[lastIndex]++ }, altered { putInt(0, 12) }, altered { putInt(24, Int.MAX_VALUE) },
+            altered { putInt(36, Int.MAX_VALUE) }, altered { putInt(132, 1_000_000) }, // Total, not per stroke.
+            altered { putDouble(40, Double.NaN) }, altered { putLong(124, 1L) }, // Duplicate ID.
+            altered { putLong(8, Long.MAX_VALUE) })) {
+            assertThrows(IOException::class.java) { PortableBackup.restore(copy) { bad.inputStream() } }
+            assertNull(Checkpoint.recover(copy))
+        }
+        assertEquals(7L, PortableBackup.restore(copy) { good.inputStream() })
+    }
+
+    @Test fun providerReadOrCloseFailureAndInterruptedStageAreNotARecoverableSheet() {
+        val copy = temp.newFolder().toPath()
+        Files.write(copy.resolve("pending-interrupted.sf-stage"), golden) // Even a complete stage is not published.
+        for (atClose in listOf(false, true)) {
+            assertThrows(IOException::class.java) {
+                PortableBackup.restore(copy) {
+                    object : FilterInputStream(golden.inputStream()) {
+                        override fun read(b: ByteArray, off: Int, len: Int): Int {
+                            if (!atClose) throw IOException("provider read failed")
+                            return super.read(b, off, len)
+                        }
+                        override fun close() { super.close(); throw IOException("provider close failed") }
+                    }
+                }
+            }
+            assertNull(Checkpoint.recover(copy))
+        }
+        // A second owner published while our validated source was open. Null base still fences it.
+        val other = StrokeDocument().apply { addStroke(farDot) }
+        assertThrows(IOException::class.java) {
+            PortableBackup.restore(copy) {
+                object : FilterInputStream(golden.inputStream()) {
+                    override fun close() { super.close(); Checkpoint.save(copy, null, other.snapshot()) }
+                }
+            }
+        }
+        assertEquals(farDot, Checkpoint.recover(copy)!![0].samples)
+    }
+
+    @Test fun staleReceiptNonemptyDestinationFailedWriteCloseAndShortReadBackDoNotCountAsExport() {
+        val source = temp.newFolder().toPath()
+        val file = Files.write(source.resolve(Checkpoint.NAME), golden)
+        assertThrows(PortableBackup.RevisionChanged::class.java) {
+            PortableBackup.export(source, 6, { error("Must not touch provider") }, { error("Must not write") })
+        }
+        assertThrows(PortableBackup.NotEmpty::class.java) {
+            PortableBackup.export(source, 7, { golden.inputStream() }, { error("Would truncate existing backup") })
+        }
+        for (fault in listOf("write", "close", "short", "trailing", "wrong-byte")) {
+            val partial = ByteArrayOutputStream()
+            assertThrows(IOException::class.java) {
+                PortableBackup.export(source, 7, { partial.toByteArray().inputStream() }, {
+                    object : FilterOutputStream(partial) {
+                        override fun write(b: ByteArray, off: Int, len: Int) {
+                            out.write(b, off, if (fault == "short" || fault == "write") 1 else len)
+                            if (fault == "write") throw IOException("provider write failed")
+                        }
+                        override fun close() {
+                            if (fault == "trailing") out.write(12)
+                            if (fault == "wrong-byte") {
+                                val bytes = partial.toByteArray().apply { this[40]++ }
+                                partial.reset(); partial.write(bytes)
+                            }
+                            super.close()
+                            if (fault == "close") throw IOException("provider close failed")
+                        }
+                    }
+                })
+            }
+            assertArrayEquals(golden, Files.readAllBytes(file))
+        }
+        val retry = ByteArrayOutputStream()
+        PortableBackup.export(source, 7, { retry.toByteArray().inputStream() }, { retry })
+        assertArrayEquals(golden, retry.toByteArray())
+    }
+}

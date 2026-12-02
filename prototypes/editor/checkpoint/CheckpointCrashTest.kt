@@ -1,5 +1,6 @@
 package org.sketchfield.prototype.checkpoint
 
+import org.junit.Assert.assertArrayEquals
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotEquals
@@ -20,11 +21,13 @@ import java.util.concurrent.TimeUnit.SECONDS
 
 private enum class Cut { MID_WRITE, BEFORE_REPLACE, AFTER_REPLACE, AFTER_ACK }
 
+private val candidateLine = listOf(
+    StrokeSample(-1e9, 1e9 + 0.25, 410L, -0.25f),
+    StrokeSample(-1e9 + 1.25, 1e9, 417L, 1.25f),
+)
+
 private fun editCandidate(doc: StrokeDocument) {
-    doc.addStroke(listOf(
-        StrokeSample(-1e9, 1e9 + 0.25, 410L, -0.25f),
-        StrokeSample(-1e9 + 1.25, 1e9, 417L, 1.25f),
-    ))
+    doc.addStroke(candidateLine)
     val eraser = StrokeEraser(doc, 2.0)
     eraser.moveTo(0.0, 0.0)
     eraser.moveTo(40.0, 0.0)
@@ -59,39 +62,42 @@ class CheckpointCrashTest {
     @get:Rule val temp = TemporaryFolder()
 
     @Test fun forceKillWriterAtPublicationFencesAndResumeFromOnlyWholeCommits() {
-        for (cut in Cut.entries) {
-            val directory = temp.newFolder(cut.name).toPath()
+        for ((i, cut) in Cut.entries.withIndex()) {
+            val seed = 31 + i
+            println("CHECKPOINT trial seed=$seed cut=$cut")
+            val directory = temp.newFolder("$seed-$cut").toPath()
             val doc = StrokeDocument()
+            var initial = ExpectedSketch()
             for (x in listOf(1e9 + 0.125, 10.0, 30.0)) {
-                doc.addStroke(listOf(StrokeSample(x, 0.0, 300L, 0.5f)))
+                val dot = listOf(StrokeSample(x, 0.0, 300L, 0.5f))
+                doc.addStroke(dot)
+                initial = initial.add(dot)
             }
-            val before = doc.snapshot()
-            val base = PrototypeCheckpoint.save(directory, null, before)
-            editCandidate(doc)
-            val after = doc.snapshot()
-            assertEquals(listOf(1L, 4L), after.strokes.map { it.id })
+            assertEquals(initial.revision, PrototypeCheckpoint.save(directory, null, doc.snapshot()))
+            val before = exerciseHistory(directory, seed, initial)
+            val base = before.revision
+            val file = directory.resolve(PrototypeCheckpoint.NAME)
+            val oldBytes = Files.readAllBytes(file)
+            // The child adds its line and sweeps only the second and third fence dots.
+            val after = before.add(candidateLine).erase(1..2)
+            val competing = checkNotNull(PrototypeCheckpoint.recover(directory)).apply(::editCandidate).snapshot()
             val published = cut == Cut.AFTER_REPLACE || cut == Cut.AFTER_ACK
             val expected = if (published) after else before
             fun readWhole(): StrokeDocument {
-                val opened = checkNotNull(PrototypeCheckpoint.recover(directory))
-                assertEquals(cut.name, expected.revision, opened.revision)
-                assertEquals(expected.strokes.size, opened.strokeCount)
-                for ((i, stroke) in expected.strokes.withIndex()) {
-                    assertEquals(stroke.id, opened[i].id)
-                    assertEquals(stroke.samples, opened[i].samples)
-                }
-                return opened
+                if (!published) assertArrayEquals(oldBytes, Files.readAllBytes(file))
+                return checkNotNull(PrototypeCheckpoint.recover(directory)).also(expected::check)
             }
+            val ackAtFence = if (cut == Cut.AFTER_ACK) after.revision else base
 
             val child = startWriter(directory, cut)
             val output = child.inputReader()
             try {
                 val signal = CompletableFuture.supplyAsync { output.readLine() }.get(15, SECONDS)
                 // Between rename and return, recovery can be ahead of acknowledgement, never behind it.
-                assertEquals("$cut:${if (cut == Cut.AFTER_ACK) after.revision else base}", signal)
+                assertEquals("seed=$seed", "$cut:$ackAtFence", signal)
                 readWhole() // Readers do not need the writer lock.
                 if (cut != Cut.AFTER_ACK) {
-                    val busy = assertThrows(IOException::class.java) { PrototypeCheckpoint.save(directory, base, after) }
+                    val busy = assertThrows(IOException::class.java) { PrototypeCheckpoint.save(directory, base, competing) }
                     assertTrue(busy.message.orEmpty().contains("busy"))
                 }
                 assertTrue(child.isAlive)
@@ -110,11 +116,14 @@ class CheckpointCrashTest {
                 if (cut == Cut.BEFORE_REPLACE) assertTrue(length > PREFIX_BYTES)
             }
             assertFalse(opened.canUndo)
-            val newDot = opened.addStroke(listOf(StrokeSample(0.0, 88.0, 510L, 0f)))
-            assertEquals(expected.nextId, newDot.id)
+            assertFalse(opened.canRedo)
+            val dot = listOf(StrokeSample(0.0, 88.0, 510L, 0f))
+            assertEquals(expected.nextId, opened.addStroke(dot).id)
             // Process death released the lock; do not require cleanup of stages before resuming.
-            val resumed = PrototypeCheckpoint.save(directory, expected.revision, opened.snapshot())
-            assertEquals(resumed, PrototypeCheckpoint.recover(directory)!!.revision)
+            val resumed = expected.add(dot)
+            assertEquals(resumed.revision, PrototypeCheckpoint.save(directory, expected.revision, opened.snapshot()))
+            resumed.check(checkNotNull(PrototypeCheckpoint.recover(directory)))
+            println("CHECKPOINT killed seed=$seed cut=$cut ack=$ackAtFence reopened=${expected.revision}")
         }
     }
 

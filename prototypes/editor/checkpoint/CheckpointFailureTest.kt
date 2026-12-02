@@ -26,6 +26,11 @@ internal fun interruptedStage(path: Path, stop: () -> Nothing) = object : Filter
     }
 }
 
+/** Accept the buffer without reporting the missing bytes; stage read-back must reject it. */
+internal fun silentlyShortStage(path: Path) = object : FilterOutputStream(Files.newOutputStream(path)) {
+    override fun write(b: ByteArray, off: Int, len: Int) = out.write(b, off, minOf(1, len))
+}
+
 class CheckpointFailureTest {
     @get:Rule val temp = TemporaryFolder()
     private val dot = listOf(StrokeSample(1e9 + 0.125, -1e9, 40L, 1.25f))
@@ -54,11 +59,7 @@ class CheckpointFailureTest {
         stillOld()
         // A short stream that *doesn't* report an error must also be caught before replacement.
         val shortStage = assertThrows(IOException::class.java) {
-            ack = PrototypeCheckpoint.save(directory, ack, pending, openStage = { path ->
-                object : FilterOutputStream(Files.newOutputStream(path)) {
-                    override fun write(b: ByteArray, off: Int, len: Int) = out.write(b, off, minOf(1, len))
-                }
-            })
+            ack = PrototypeCheckpoint.save(directory, ack, pending, openStage = ::silentlyShortStage)
         }
         assertTrue(shortStage.message.orEmpty().contains("stage differs"))
         stillOld()

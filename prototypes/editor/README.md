@@ -184,6 +184,21 @@ W1 finished 8 warm-up and 20 scored rounds, balancing camera and target order. N
 
 W2 passed the same audit (10,000 dots and 630,000 segments at Overview; 100 and 6,300 at return) and recording-target check. The 120 s cap on the whole instrumentation run expired before W2 reported any percentiles. That is not a per-draw time bound. Even without bitmap rasterization, fresh W1 Overview recording cost substantial UI CPU on this emulator. The bitmap result does not bound that cost. This does not isolate traversal from the recording API's work, measure the attached View's display-list lifecycle or frame submission, or predict GPU time, memory use or panel response. It does not select a renderer change.
 
+#### Attached Activity cross-check: W1 only
+
+**2026-12-02 UTC, `cb341a9`:** same cached API 31/KVM/SwiftShader setup and byte-identical generic APK (`8e491001…e39c` above). A scratch test APK restored the checked W1 checkpoint into the real editor Activity and used the real Overview button (`performClick`, not a timed touch). The display override was 512 × 692 at 240 dpi. The attached hardware-accelerated sheet, with no layer override, occupied (0, 135)–(512, 566): **512 × 431 writable pixels**, no padding. Overview changed the home camera from 1× at (0, 0) to **0.1553806644 px/unit** at world origin (−133.69165, −1233.91645). A separate command audit of the sheet verified the ordered 1,000 dots / 63,000 segments at that fit and 100 / 6,300 at the 1× return. The viewport and fit differ from the detached 512 × 512 run; this is not a paired timing comparison.
+
+The empty setup frame committed before each sparse return. The test checked the changed camera and dirty sheet at pre-draw, joined the window's draw to `FrameMetrics.VSYNC_TIMESTAMP` using the Choreographer frame timestamp, and armed the commit callback in that traversal. It did not take the next reported frame as the result. **UI draw** is window `DRAW_DURATION` (elapsed display-list work). **Main CPU** uses `Debug.threadCpuTimeNanos` from the View tree's `OnDraw` notification (before hardware drawing) to a front-of-queue handler after traversal. It is not sheet-only or RenderThread CPU. **Window total** is `TOTAL_DURATION` from intended vsync to Android's frame-completion marker. **Action → commit callback** is elapsed through submission to the swap chain and callback delivery. Neither is time to visible pixels.
+
+One warm-up pair, then three observations per stop (ms in run order, not percentiles):
+
+| W1 stop | UI draw elapsed | Main CPU | Window total | Action → commit callback |
+| --- | ---: | ---: | ---: | ---: |
+| Sparse return | 0.48 / 0.56 / 0.67 | 0.52 / 0.60 / 0.72 | 166.72 / 156.35 / 148.54 | 171.38 / 171.56 / 163.62 |
+| Overview | 1230.04 / 4.27 / 4.19 | 1223.66 / 4.18 / 4.22 | 2646.31 / 1418.20 / 1399.67 | 2661.48 / 1432.85 / 1415.06 |
+
+The second-scale main CPU cost **did occur on an attached Overview frame** (1.30 s in warm-up and 1.22 s in the first scored frame), but did not recur in the last two draws at the same camera. Both still took about 1.4 s to reach the commit callback. These clocks do not explain the change in UI cost or partition the rest of the frame among renderer stages. W2 was not run. Whether the generic renderer suffices for dense Overview on BOOX remains unverified; this does not select a renderer change or measure pen/panel latency. Scratch test patch, runner, APK hashes and log are in ignored `build/replay-attached-JwMkUw/`.
+
 ## Measure pen eraser work without a redraw
 
 Drawing and erasing take different paths. The sheet sends each historical and current pen-eraser position in world coordinates to `StrokeEraser.moveTo`. The [JVM check](../../core/src/test/kotlin/org/sketchfield/core/document/EraserWorkloadTest.kt) calls that method on the [same W1/W2 generator](../../tests/fixtures/kotlin/org/sketchfield/fixtures/ReplayScene.kt), with the hashes above checked during setup. Neither the fixture nor its audit is packaged in the editor APK. Run from the repository root:

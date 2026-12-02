@@ -2,6 +2,8 @@
 
 [Open the visual board](board.html) from a local checkout. It works offline without JavaScript, a server or web fonts. On a repository host that shows HTML as source, use the clips below. The images are **references**, not a proposed skin or evidence of panel performance.
 
+[Try the first drawing session](editor-workspace.html) for the proposed editor row, one-tap Overview and save recovery. This offline storyboard uses sample ink and mock events; it does not draw, save or test the pen.
+
 **Layout choice:** one compact top toolbar is the editor’s only permanent control surface. Keep the full width below it for drawing. Pen presets and secondary tools open on tap, not in a second row, sidebar or bottom bar.
 
 | Clip | Look here in the source | Sketchfield decision this informs |

@@ -61,13 +61,13 @@ Full replay (`bdf726f`) vs per-stroke bounds, on the same disposable AVD. Debug 
 
 Full replay submitted every ID in order, even at the empty stop (CPU p50/p95 W1 5.063/5.221 ms; W2 50.182/52.087 ms). Now it submits only the same 100 IDs after return and none at the empty stop (W1 0.037/0.038 ms; W2 0.114/0.119 ms). Return-draw CPU p95 went from 4.72× W1 to 1.01× W1. Scanning 10,000 bounds costs little here relative to drawing the visible ink; this result does not justify a grid.
 
-The editor stores each finalized stroke’s world bounds once, padded by the pen’s maximum radius (3 units). It skips disjoint bounds before replay, leaving one extra view pixel for antialiasing. Intersecting bounds can still submit a whole stroke. No per-frame scene/sample copy, index or change to live ink or eraser hit tests. The [clipping check](src/androidTest/java/org/sketchfield/prototype/editor/ReplayClipping.kt) compares pixels against full replay and checks submission order at the origin and at ±10⁹, including edge caps, dots and edits.
+The editor stores each finalized stroke’s world bounds once, padded by the pen’s maximum radius (3 units). It skips disjoint bounds before replay, leaving one extra view pixel for antialiasing. Intersecting bounds can still submit a whole stroke. This replay change did not copy a scene per frame, add an index or change the live pen or eraser path. Erase work is measured separately below. The [clipping check](src/androidTest/java/org/sketchfield/prototype/editor/ReplayClipping.kt) compares pixels against full replay and checks submission order at the origin and at ±10⁹, including edge caps, dots and edits.
 
 **Next measurement:** on the target tablet, trace query and hardware draw submission at the empty and returned stops; record peak PSS and growth after 10 settled pan/returns with one scene loaded at a time. If the empty stop grows costly there, isolate the bounds scan before adding an index. Dense all-visible work and physical pen/panel behavior are separate tests.
 
 ## Measure pen eraser work without a redraw
 
-Drawing and erasing take different paths. The sheet sends each historical and current pen-eraser position in world coordinates to `StrokeEraser.moveTo`. The [JVM check](../../core/src/test/kotlin/org/sketchfield/core/document/EraserWorkloadTest.kt) calls that method on the [same W1/W2 generator](../../tests/fixtures/kotlin/org/sketchfield/fixtures/ReplayScene.kt), with the hashes above checked during setup. Run from the repository root:
+Drawing and erasing take different paths. The sheet sends each historical and current pen-eraser position in world coordinates to `StrokeEraser.moveTo`. The [JVM check](../../core/src/test/kotlin/org/sketchfield/core/document/EraserWorkloadTest.kt) calls that method on the [same W1/W2 generator](../../tests/fixtures/kotlin/org/sketchfield/fixtures/ReplayScene.kt), with the hashes above checked during setup. Neither the fixture nor its audit is packaged in the editor APK. Run from the repository root:
 
 ```sh
 ./scripts/lab-build --offline :core:test --tests org.sketchfield.core.document.EraserWorkloadTest --rerun
@@ -76,18 +76,22 @@ grep 'MOVE' core/build/test-results/test/TEST-org.sketchfield.core.document.Eras
 
 Each pass starts at `(x, 320)` and moves straight to `(x, 24)` in the 512 × 512 home view. Both positions are clear of ink. Only the sweep **between** them can select anything. The check compares preview IDs in painter order with a full exact sweep, then verifies the committed removal and one-step Undo. A separate case checks dots, tangencies, a thick arriving cap and a long crossing at 0 and ±10⁹ units.
 
-| Sparse MOVE | Full W1: dots / segments tested | Full W2: dots / segments tested | Selected IDs in painter order (both) |
-| --- | ---: | ---: | --- |
-| Crossing, x=202 | 1,000 / 62,558 | 10,000 / 629,558 | 191, 291, 391, 491, 591, 691, 791, 891, 991 |
-| Near miss, x=214.75 | 1,000 / 63,000 | 10,000 / 630,000 | none |
-| Off ink, x=384 | 1,000 / 63,000 | 10,000 / 630,000 | none |
+Exact **dot / segment tests per MOVE**, full sweep (`9505486`) vs bounds rejection:
 
-These are calls to the exact swept-segment predicate, not estimates from counting bounds. Each stroke starts with one dot test; replay stops at its first hit. Each full MOVE tested **56,700 off-screen segments on W1 and 623,700 on W2**. Even the initial DOWN, measured separately, tested all dots and segments. The counting observer is inlined away on the normal input path.
+| Sparse MOVE | Full W1 | Full W2 | Bounds (W1 and W2) | Selected IDs in painter order (all runs) |
+| --- | ---: | ---: | ---: | --- |
+| Crossing, x=202 | 1,000 / 62,558 | 10,000 / 629,558 | 9 / 125 | 191, 291, 391, 491, 591, 691, 791, 891, 991 |
+| Near miss, x=214.75 | 1,000 / 63,000 | 10,000 / 630,000 | 9 / 567 | none |
+| Off ink, x=384 | 1,000 / 63,000 | 10,000 / 630,000 | 0 / 0 | none |
 
-| MOVE only, host elapsed ms (p50 / p95) | Full W1 | Full W2 |
-| --- | ---: | ---: |
-| Crossing | 0.437 / 0.561 | 5.364 / 5.710 |
-| Near miss | 0.389 / 0.508 | 5.350 / 5.725 |
-| Off ink | 0.401 / 0.756 | 5.803 / 9.030 |
+These are calls to the exact swept-segment predicate, not estimates from counting bounds. Each stroke starts with one dot test; replay stops at its first hit. Each full MOVE tested **56,700 off-screen segments on W1 and 623,700 on W2; now it tests zero**. The initial DOWN, audited separately, went from all dots and segments to none in each pass. The counting observer is inlined away on the normal input path.
 
-Timing uses the normal, uncounted `moveTo` in a separate run through each pass. The pinned Linux x86-64 OpenJDK 21.0.6 test worker on a Ryzen 9 7900X measures elapsed time with `System.nanoTime` (12 warm-ups, 30 samples per pass and size, alternating W1/W2, nearest ranks). It excludes fixture generation, DOWN, auditing, commit/cancel, Android dispatch and all drawing. Times describe this host; they are not CI thresholds or physical erase-to-visible latency.
+The eraser checks each stroke's existing immutable ink bounds against the box around **both eraser positions**, expanded by the eraser radius. The box allows a few units in the last place at the combined reach: padding two separate intervals can otherwise reject a tangent that the exact test accepts after rounding. Only disjoint bounds are rejected. In the near miss, nine bounds reach the sweep, but none of the pressure-dependent ink caps do. The exact test still decides selection, not the bounds or the viewport.
+
+| MOVE only, host elapsed ms (p50 / p95) | Full W1 | Full W2 | Bounds W1 | Bounds W2 |
+| --- | ---: | ---: | ---: | ---: |
+| Crossing | 0.437 / 0.561 | 5.364 / 5.710 | 0.009 / 0.010 | 0.080 / 0.087 |
+| Near miss | 0.389 / 0.508 | 5.350 / 5.725 | 0.013 / 0.013 | 0.125 / 0.139 |
+| Off ink | 0.401 / 0.756 | 5.803 / 9.030 | 0.001 / 0.002 | 0.020 / 0.021 |
+
+Timing uses the normal, uncounted `moveTo` in a separate run through each pass. The pinned Linux x86-64 OpenJDK 21.0.6 test worker on a Ryzen 9 7900X measures elapsed time with `System.nanoTime` (12 warm-ups, 30 samples per pass and size, alternating W1/W2, nearest ranks). It excludes fixture generation, DOWN, auditing, commit/cancel, Android dispatch and all drawing. Times describe this host; they are not CI thresholds. The per-position scan still visits 1,000 or 10,000 document entries, and long overlapping bounds can still admit a whole stroke. No spatial index was added. Physical erase-to-visible latency and BOOX process memory remain unmeasured.

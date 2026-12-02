@@ -8,6 +8,9 @@ import org.sketchfield.core.ink.StrokeSample
 class StrokeEraser(private val document: StrokeDocument, private val radius: Double) {
     init { require(radius.isFinite() && radius >= 0.0) }
 
+    // Allow a few ULPs of the combined reach: the exact test rounds local differences and
+    // squared products; the broad phase pads two separate world-space intervals.
+    private val boundsRadius = radius + 4 * Math.ulp(radius + BasicPen.width(1f) * 0.5)
     private val hits = HashSet<Stroke>()
     private var hasPoint = false
     private var lastX = 0.0
@@ -28,10 +31,15 @@ class StrokeEraser(private val document: StrokeDocument, private val radius: Dou
         lastY = y
         hasPoint = true
 
+        // Stroke bounds already include the ink radius. Expand the whole sweep, not just its endpoint.
+        val left = minOf(fromX, x) - boundsRadius
+        val top = minOf(fromY, y) - boundsRadius
+        val right = maxOf(fromX, x) + boundsRadius
+        val bottom = maxOf(fromY, y) + boundsRadius
         val before = hits.size
         for (i in 0 until document.strokeCount) {
             val stroke = document[i]
-            if (stroke in hits) continue
+            if (!stroke.inkBounds.intersects(left, top, right, bottom) || stroke in hits) continue
             val hit = touches(stroke) { a, b, width ->
                 beforeExactTest(a, b)
                 eraserSweepHitsSegment(fromX, fromY, x, y, radius, a.x, a.y, b.x, b.y, width * 0.5)

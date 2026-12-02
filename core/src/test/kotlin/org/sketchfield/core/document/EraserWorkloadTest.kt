@@ -2,6 +2,7 @@ package org.sketchfield.core.document
 
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertTrue
 import org.junit.Test
 import org.sketchfield.core.geometry.eraserSweepHitsSegment
 import org.sketchfield.core.ink.BasicPen
@@ -56,6 +57,7 @@ private class Scene(val size: Int) {
         val down = Visits()
         val move = Visits()
         assertFalse(eraser.moveTo(s.x0, s.y0, down::record))
+        assertEquals(Visits(), down)
         assertEquals(exact.isNotEmpty(), eraser.moveTo(s.x1, s.y1, move::record))
         fun order() = (0 until document.strokeCount).map(document::get)
         val before = order()
@@ -88,7 +90,9 @@ class EraserWorkloadTest {
         val scenes = listOf(Scene(1000), Scene(10000))
         val passes = listOf(Pass("cross", 202.0, (191L..991L step 100).toList()), Pass("near", 214.75), Pass("away", 384.0))
         for (pass in passes) {
-            scenes.forEach { it.audit(pass) }
+            val work = scenes.map { it.audit(pass) }
+            assertEquals("Off-screen growth changed exact work", work[0], work[1])
+            assertEquals(0, work[0].offscreenSegments)
 
             val warmups = 12
             val runs = 30
@@ -107,6 +111,23 @@ class EraserWorkloadTest {
                     pass.name, scene.size, ms(0.5), ms(0.95)))
             }
         }
+    }
+
+    @Test fun splittingTheTwoRadiiMustNotRejectARoundedTangency() {
+        fun compare(dotX: Double, halfLength: Double) {
+            val doc = StrokeDocument()
+            val stroke = doc.addStroke(listOf(StrokeSample(dotX, 0.0, 0, 1f)))
+            val s = Sweep(-8.0, -halfLength, -8.0, halfLength)
+            assertEquals(listOf(stroke.id), s.fullHits(doc))
+            val eraser = StrokeEraser(doc, RADIUS)
+            assertFalse(eraser.moveTo(s.x0, s.y0))
+            eraser.moveTo(s.x1, s.y1)
+            assertTrue(eraser.hides(stroke))
+        }
+        // ink.left > eraser.right = 0, but the local difference rounds to the combined reach.
+        compare(Math.nextUp(3.0), 20.0)
+        // The squared cross-product comparison can also round to equality in the sweep interior.
+        compare(3.0 + 5 * Math.ulp(3.0), 0.265)
     }
 
     @Test fun tangenciesAndLongCrossingsMatchFullSweepAtFarOrigins() {

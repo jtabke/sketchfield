@@ -10,11 +10,8 @@ import android.view.InputDevice
 import android.view.LayoutInflater
 import android.view.MotionEvent
 import android.widget.FrameLayout
-import org.sketchfield.core.ink.StrokeSample
-import java.nio.ByteBuffer
-import java.security.MessageDigest
+import org.sketchfield.fixtures.populateReplayScene
 import java.util.Locale
-import java.util.Random
 import kotlin.math.ceil
 
 private const val SIDE = 512
@@ -57,25 +54,12 @@ private class Scene(context: Context, val size: Int) {
     val hash: String
 
     init {
-        // v1: W1 is a prefix of W2. The visible marks are interleaved, not simply the first 100.
-        val random = Random(31L)
-        val digest = MessageDigest.getInstance("SHA-256")
-        val bytes = ByteBuffer.allocate(8 + 64 * 28) // Big endian: id, then (x, y, timeMs, pressure).
-        repeat(size) { i ->
-            val home = i < 1000 && i % 10 == 0
-            val x = if (home) 8 + i / 10 % 10 * 20 else 1024 + i % 100 * 20
-            val y = if (home) 8 + i / 100 * 32 else 8 + i / 100 * 16
-            val stroke = sheet.document.addStroke(List(64) { j ->
-                StrokeSample(x + j * 0.25, y + random.nextInt(9) * 0.25, i * 100L + j, random.nextInt(17) / 16f)
-            })
+        hash = populateReplayScene(sheet.document, size)
+        for (i in 0 until size) {
+            val stroke = sheet.document[i]
             val first = stroke.samples.first()
             check(starts.put(first.x.toFloat() to first.y.toFloat(), stroke.id) == null)
-            bytes.clear()
-            bytes.putLong(stroke.id)
-            for (s in stroke.samples) bytes.putDouble(s.x).putDouble(s.y).putLong(s.timeMs).putFloat(s.pressure)
-            digest.update(bytes.array())
         }
-        hash = digest.digest().joinToString("") { "%02x".format(Locale.ROOT, it) }
     }
 
     // Audit a separate draw, not the timed path. Each stroke emits exactly one uniquely located dot.

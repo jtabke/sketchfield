@@ -18,6 +18,7 @@ android {
         versionName = "0.0.1-prototype"
         testInstrumentationRunner = "org.sketchfield.prototype.editor.RedrawCheck"
     }
+    sourceSets["androidTest"].java.srcDir(rootProject.file("tests/fixtures/kotlin"))
     compileOptions {
         sourceCompatibility = JavaVersion.VERSION_17
         targetCompatibility = JavaVersion.VERSION_17

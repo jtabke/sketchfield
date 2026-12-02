@@ -16,7 +16,10 @@ class StrokeEraser(private val document: StrokeDocument, private val radius: Dou
     fun hides(stroke: Stroke): Boolean = stroke in hits
 
     /** Append a world position. The first is a tap; later positions sweep from the previous one. */
-    fun moveTo(x: Double, y: Double): Boolean {
+    fun moveTo(x: Double, y: Double): Boolean = moveTo(x, y) { _, _ -> }
+
+    // The JVM audit observes actual exact tests. The empty observer in normal input compiles away.
+    internal inline fun moveTo(x: Double, y: Double, beforeExactTest: (StrokeSample, StrokeSample) -> Unit): Boolean {
         require(x.isFinite() && y.isFinite())
         if (hasPoint && x == lastX && y == lastY) return false
         val fromX = if (hasPoint) lastX else x
@@ -28,15 +31,17 @@ class StrokeEraser(private val document: StrokeDocument, private val radius: Dou
         val before = hits.size
         for (i in 0 until document.strokeCount) {
             val stroke = document[i]
-            if (stroke !in hits && touches(stroke, fromX, fromY, x, y)) hits.add(stroke)
+            if (stroke in hits) continue
+            val hit = touches(stroke) { a, b, width ->
+                beforeExactTest(a, b)
+                eraserSweepHitsSegment(fromX, fromY, x, y, radius, a.x, a.y, b.x, b.y, width * 0.5)
+            }
+            if (hit) hits.add(stroke)
         }
         return hits.size != before // Only new hits change the preview.
     }
 
-    private fun touches(stroke: Stroke, x0: Double, y0: Double, x1: Double, y1: Double): Boolean {
-        fun overlaps(a: StrokeSample, b: StrokeSample, width: Float) = eraserSweepHitsSegment(
-            x0, y0, x1, y1, radius, a.x, a.y, b.x, b.y, width * 0.5,
-        )
+    private inline fun touches(stroke: Stroke, overlaps: (StrokeSample, StrokeSample, Float) -> Boolean): Boolean {
         BasicPen.replay(stroke.samples, dot = { p, width ->
             if (overlaps(p, p, width)) return true
         }, segment = { a, b, width ->

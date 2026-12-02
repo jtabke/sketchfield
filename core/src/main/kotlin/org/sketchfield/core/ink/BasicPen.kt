@@ -7,9 +7,35 @@ data class StrokeSample(val x: Double, val y: Double, val timeMs: Long, val pres
     }
 }
 
+/** World-space ink extent, including round caps. A tangency is not grounds for rejection. */
+class InkBounds internal constructor(
+    private val left: Double, private val top: Double, private val right: Double, private val bottom: Double,
+) {
+    fun intersects(left: Double, top: Double, right: Double, bottom: Double): Boolean =
+        this.left <= right && this.right >= left && this.top <= bottom && this.bottom >= top
+}
+
 /** One round dot, then round-ended segments. Width in world units follows the arriving sample. */
 object BasicPen {
     fun width(pressure: Float): Float = 2f + 4f * pressure.coerceIn(0f, 1f)
+
+    internal fun bounds(samples: List<StrokeSample>): InkBounds {
+        val first = samples.first()
+        var left = first.x
+        var right = first.x
+        var top = first.y
+        var bottom = first.y
+        for (i in 1 until samples.size) {
+            val p = samples[i]
+            left = minOf(left, p.x)
+            right = maxOf(right, p.x)
+            top = minOf(top, p.y)
+            bottom = maxOf(bottom, p.y)
+        }
+        // The maximum clamped width covers the dot and *both* caps of any arriving segment.
+        val radius = width(1f) * 0.5
+        return InkBounds(left - radius, top - radius, right + radius, bottom + radius)
+    }
 
     inline fun replay(
         samples: List<StrokeSample>,

@@ -1,14 +1,16 @@
 package org.sketchfield.core.document
 
+import org.sketchfield.core.ink.BasicPen
 import org.sketchfield.core.ink.StrokeSample
 import java.util.Collections
 
 /** Stable identity within one document. Only the list needs a snapshot: its samples are values. */
 class Stroke internal constructor(val id: Long, input: List<StrokeSample>) {
     val samples: List<StrokeSample> = Collections.unmodifiableList(ArrayList(input))
+    val inkBounds = BasicPen.bounds(samples)
 }
 
-/** Visible strokes are in painter order. History keeps edit deltas, never copies of the samples. */
+/** Committed strokes are in painter order. History keeps edit deltas, never copies of the samples. */
 class StrokeDocument {
     private val strokes = ArrayList<Stroke>()
     private val history = ArrayList<Edit>()

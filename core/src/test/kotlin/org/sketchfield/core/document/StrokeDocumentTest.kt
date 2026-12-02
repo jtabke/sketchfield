@@ -55,6 +55,27 @@ class StrokeDocumentTest {
         }
     }
 
+    @Test fun inkBoundsIncludeTheDotAndBothCapsAtTheArrivingWidth() {
+        for (origin in listOf(-1e9, 1e9)) {
+            fun sample(x: Double, y: Double, pressure: Float) = StrokeSample(origin + x, -origin + y, 0L, pressure)
+            val doc = StrokeDocument()
+            val start = sample(0.25, 0.75, -1f)
+            val end = sample(8.25, 0.75, 1.2f)
+            val path = arrayListOf(start, end)
+            val line = doc.addStroke(path)
+            path.clear()
+            // The first sample is light, but the segment arriving at end gives *both* caps radius 3.
+            assertTrue(line.inkBounds.intersects(start.x - 4, start.y, start.x - 3, start.y + 1))
+            assertTrue(line.inkBounds.intersects(end.x + 3, end.y, end.x + 4, end.y + 1))
+            assertFalse(line.inkBounds.intersects(start.x, start.y - 20, end.x, start.y - 10))
+            val dot = doc.addStroke(listOf(end))
+            assertTrue(dot.inkBounds.intersects(end.x, end.y + 3, end.x + 1, end.y + 4))
+            doc.undo()
+            doc.redo()
+            assertSame(dot.inkBounds, doc[1].inkBounds)
+        }
+    }
+
     @Test fun undoRedoRestoreTheSameStrokesAndNewInkReplacesOnlyTheRedoBranch() {
         val doc = StrokeDocument()
         doc.undo()

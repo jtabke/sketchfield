@@ -97,9 +97,9 @@ private class Scene(context: Context, val size: Int) {
         } finally { bitmap.recycle() }
         val expected = if (left == 0) homeIds else emptyList()
         check(visible == expected) { "size=$size left=$left visible IDs/order: $visible" }
-        check(submitted.size == size && submitted.withIndex().all { (i, id) -> id == i + 1L })
+        check(submitted == expected) { "size=$size left=$left unexpected submissions: ${submitted.size}" }
         check(segments == submitted.size * 63)
-        report("size=$size left=$left submitted=${submitted.size} dots=$size segments=$segments " +
+        report("size=$size left=$left dots=${submitted.size} segments=$segments " +
             "visibleIDs=${if (visible.isEmpty()) "none" else "1..991 step 10 (100)"}")
     }
 
@@ -147,4 +147,6 @@ internal fun checkReplay(context: Context, report: (String) -> Unit) {
         reportTimes("returned visible=100", scene.returnTimes)
         reportTimes("away visible=0", scene.emptyTimes)
     }
+    checkReplayClipping(context)
+    report("Full-replay pixels and stroke order matched at origin and ±1e9 after edits")
 }

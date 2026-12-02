@@ -152,8 +152,14 @@ internal class EditorSheet(context: Context, attrs: AttributeSet) : View(context
 
     override fun onDraw(canvas: Canvas) {
         super.onDraw(canvas)
+        // One extra view pixel for antialiasing at this sheet's fixed 1:1 scale.
+        val left = worldLeft - 1.0
+        val top = worldTop - 1.0
+        val right = worldLeft + width + 1.0
+        val bottom = worldTop + height + 1.0
         for (i in 0 until document.strokeCount) {
             val stroke = document[i]
+            if (!stroke.inkBounds.intersects(left, top, right, bottom)) continue
             if (!erasing || !eraser.hides(stroke)) drawInk(canvas, stroke.samples)
         }
         drawInk(canvas, live)

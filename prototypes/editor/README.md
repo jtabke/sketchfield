@@ -50,11 +50,17 @@ Why a bitmap? On the API 31 x86_64 emulator, an initial `RenderNode` recording t
 
 ### Emulator results: same 100 strokes after return
 
-Debug APK, Android 12 API 31 x86_64 (`SE1A.220826.006.A1`), Emulator 37.3.10, KVM, two guest cores, Ryzen 9 7900X host. Times below are **one app bitmap draw in ms, p50 / p95**, not a frame budget.
+Full replay (`bdf726f`) vs per-stroke bounds, on the same disposable AVD. Debug APK, Android 12 API 31 x86_64 (`SE1A.220826.006.A1`), Emulator 37.3.10, KVM, two guest cores, Ryzen 9 7900X host. Times are **one app bitmap draw in ms, p50 / p95**, not a frame budget. Each draw still reads every document entry once; the separate Canvas audit counts the dots and segments replayed.
 
 | Replay / scene | Document entries visited | Dots / line segments submitted | UI-thread CPU | Elapsed |
 | --- | ---: | ---: | ---: | ---: |
 | Full / W1 | 1,000 | 1,000 / 63,000 | 12.203 / 12.472 | 12.215 / 12.488 |
 | Full / W2 | 10,000 | 10,000 / 630,000 | 57.234 / 58.859 | 57.281 / 58.920 |
+| Bounds / W1 | 1,000 | 100 / 6,300 | 7.624 / 7.697 | 7.624 / 7.712 |
+| Bounds / W2 | 10,000 | 100 / 6,300 | 7.715 / 7.805 | 7.715 / 7.814 |
 
-The full walk submitted IDs 1 through the scene size in order. Off-screen growth alone made return-draw CPU p95 4.72× larger. At the empty stop, where the visible work was zero in both scenes, it still submitted the same counts (CPU p50/p95 W1 5.063/5.221 ms; W2 50.182/52.087 ms).
+Full replay submitted every ID in order, even at the empty stop (CPU p50/p95 W1 5.063/5.221 ms; W2 50.182/52.087 ms). Now it submits only the same 100 IDs after return and none at the empty stop (W1 0.037/0.038 ms; W2 0.114/0.119 ms). Return-draw CPU p95 went from 4.72× W1 to 1.01× W1. Scanning 10,000 bounds costs little here relative to drawing the visible ink; this result does not justify a grid.
+
+The editor stores each finalized stroke’s world bounds once, padded by the pen’s maximum radius (3 units). It skips disjoint bounds before replay, leaving one extra view pixel for antialiasing. Intersecting bounds can still submit a whole stroke. No per-frame scene/sample copy, index or change to live ink or eraser hit tests. The [clipping check](src/androidTest/java/org/sketchfield/prototype/editor/ReplayClipping.kt) compares pixels against full replay and checks submission order at the origin and at ±10⁹, including edge caps, dots and edits.
+
+**Next measurement:** on the target tablet, trace query and hardware draw submission at the empty and returned stops; record peak PSS and growth after 10 settled pan/returns with one scene loaded at a time. If the empty stop grows costly there, isolate the bounds scan before adding an index. Dense all-visible work and physical pen/panel behavior are separate tests.

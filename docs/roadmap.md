@@ -26,6 +26,8 @@
 | **2 — usable sketchbook** | Persistent pen/pencil/highlighter thickness/color presets, dot/square/lined/isometric grids, single accessible top toolbar, sketch list with thumbnails/create/rename/duplicate/organize. Lasso, move/rotate/resize/duplicate, group/ungroup. Overview/bookmarks; region-bounded SVG/PNG/PDF export. | First-session tasks pass; exported pressure/units, color and bounds match golden examples; UI stays still at idle; compare against Phase 0 on the same firmware. |
 | **3 — advanced sketching** | Basic geometric objects, layers, image import/annotation, named spatial regions and precision tools. Add asset size limits and selection/index tests per object type. | Each feature preserves portability, non-destructive undo and large-scene/pen budgets. Add snapping/connectors/rulers only with a demonstrated workflow. |
 
+**Partial evidence for risk 5:** the temporary editor’s [experimental backup round trip](../prototypes/editor/backup/README.md) preserves one synthetic sketch through the API 31 document picker. A separately editable restore leaves the original retrievable. This is one supported draft and one lab provider, not a migration, a frozen v1 or permission to use real notes.
+
 No schedule estimates until device access and SDK terms are known. Desktop editing, nested canvases, OCR/search, PDF annotation, synchronization and AI interpretation are not release gates. Object IDs, versioned geometry and a portable file are enough preparation; no cloud service or plugin framework now.
 
 ## Assumptions and decisions still open

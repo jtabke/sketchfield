@@ -1,6 +1,6 @@
 # One synthetic sketch, one local checkpoint
 
-The [temporary editor](../README.md) and these host tests use the same [file implementation](shared/PrototypeCheckpoint.kt) and [session](shared/EditorSession.kt). The APK uses one app-private directory; each host test uses a temporary directory. This is a Phase 0 reliability experiment, not a file type for real notes or portable interchange v1.
+The [temporary editor](../README.md) and these host tests use the same [file implementation](shared/PrototypeCheckpoint.kt) and [session](shared/EditorSession.kt). Each sheet has one fixed app-private directory; each host test uses a temporary directory. The [experimental backup](../backup/README.md) uses the same draft-0 records and publishes a restore only to a separate, empty slot. This is a Phase 0 reliability experiment, not a file type for real notes or portable interchange v1.
 
 Repeat the host recovery checks from the repository root in the [pinned environment](../../../CONTRIBUTING.md). No device or workload benchmark is needed:
 

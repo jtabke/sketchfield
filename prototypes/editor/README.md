@@ -2,12 +2,16 @@
 
 Draw with the nib. Flip the pen and sweep its eraser across ink to remove **whole strokes**. One **Undo** restores everything hit by that sweep; **Redo** removes it again. Flip back to draw. Pan with two fingers; fingers do not draw or erase. **Synthetic sketch only. Not for real notes.**
 
-### One private checkpoint
+### Autosave: one private checkpoint per sheet
 
 - **Open:** editing starts only after the worker checks the app’s private `no_backup/synthetic-sheet/sheet.sf-checkpoint`. No file means **New sketch**. A valid file restores the original marks, painter order and next ID. Activity recreation keeps the same session; a process restart restores the edits’ effects but starts with empty Undo/Redo history and the camera at the origin.
 - **Edit:** each completed add, nonempty erase, Undo or Redo shows **Unsaved**. Only the return from a successful whole-file replacement for the current revision changes it to **Saved**. Saved never includes a pen still down. A preview, cancel, miss, pan or idle screen does not request a save.
 - **Retry:** **Unsaved · Save failed** keeps the edited sheet on screen. You can keep editing; tap **Retry** to save the latest state. If opening fails (including an unknown or truncated file), editing stays off. **Retry** reads the file again; it does not reset or overwrite it.
-- **Close:** drawing does not wait for storage. Leaving the Activity does not flush it; wait for **Saved** before closing if you need the latest marks on reopen. Process death can lose unacknowledged edits. This is not a power-loss guarantee, backup or export. See the [checkpoint tests and limits](checkpoint/README.md).
+- **Close:** drawing does not wait for storage. Leaving the Activity does not flush it; wait for **Saved** before closing if you need the latest marks on reopen. Process death can lose unacknowledged edits. Autosave is not a power-loss guarantee or a backup. See the [checkpoint tests and limits](checkpoint/README.md).
+
+### Experimental backup: keep the original
+
+From the top-row menu, **Export Saved r… to new file…** writes the named revision through Android’s system picker. **Restore backup as separate copy…** fills one empty private recovery slot without switching the sheet under the pen. Use **Open recovered copy** to draw on it and **Return to original** to get back. Both sketches and the external source remain independent. An occupied slot is never replaced; Undo history is not transferred. See the [backup limits, fixture and emulator check](backup/README.md). This is not public interchange v1.
 
 The sheet recognizes Android `TOOL_TYPE_ERASER` on contact, or `TOOL_TYPE_STYLUS` with `BUTTON_STYLUS_PRIMARY` held at contact. No toolbar toggle is needed. Pressing or releasing the switch after contact does not change modes. If the pointer's tool type changes before lift, the sheet discards that contact and waits for a new one. Hover, mouse buttons and finger contact never select erase. The actual signals from the BOOX pen have not been checked.
 

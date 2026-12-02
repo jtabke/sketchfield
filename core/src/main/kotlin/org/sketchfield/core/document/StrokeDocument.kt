@@ -1,6 +1,7 @@
 package org.sketchfield.core.document
 
 import org.sketchfield.core.ink.BasicPen
+import org.sketchfield.core.ink.InkBounds
 import org.sketchfield.core.ink.StrokeSample
 import java.util.Collections
 
@@ -44,6 +45,23 @@ class StrokeDocument() {
     val canRedo: Boolean get() = cursor < history.size
 
     operator fun get(index: Int): Stroke = strokes[index]
+
+    /** On-demand extent of committed ink, including off-screen strokes but not removed strokes. */
+    fun inkBounds(): InkBounds? {
+        val first = strokes.firstOrNull()?.inkBounds ?: return null
+        var left = first.left
+        var top = first.top
+        var right = first.right
+        var bottom = first.bottom
+        for (i in 1 until strokes.size) {
+            val b = strokes[i].inkBounds
+            left = minOf(left, b.left)
+            top = minOf(top, b.top)
+            right = maxOf(right, b.right)
+            bottom = maxOf(bottom, b.bottom)
+        }
+        return InkBounds(left, top, right, bottom)
+    }
 
     /** Commit once at lift. The caller can immediately clear and reuse its input buffer. */
     fun addStroke(samples: List<StrokeSample>): Stroke {

@@ -9,7 +9,7 @@ data class StrokeSample(val x: Double, val y: Double, val timeMs: Long, val pres
 
 /** World-space ink extent, including round caps. A tangency is not grounds for rejection. */
 class InkBounds internal constructor(
-    private val left: Double, private val top: Double, private val right: Double, private val bottom: Double,
+    val left: Double, val top: Double, val right: Double, val bottom: Double,
 ) {
     fun intersects(left: Double, top: Double, right: Double, bottom: Double): Boolean =
         this.left <= right && this.right >= left && this.top <= bottom && this.bottom >= top

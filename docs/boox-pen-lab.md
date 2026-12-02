@@ -1,6 +1,6 @@
 # BOOX live-ink experiment (B)
 
-**Installed `raw-on`: FAILED on the Note Air 3 C.** The operator saw no mark. The installed B was `a4ad4fab6db963fcf5fb0ca2c65bfb47ed24aa94` (preserved APK SHA-256 `7de497f4da7b59a9dc78144ae3940f4718e49648b304326c9e76a0b0a08db7bc`). An active helper is not evidence of input delivery, firmware ink or a settled stroke. The new `reference` comparison is host-tested only. Ink in B is temporary.
+**Earlier `raw-on` trial: FAILED on the Note Air 3 C.** The operator saw no mark. The installed B for that trial was `a4ad4fab6db963fcf5fb0ca2c65bfb47ed24aa94` (preserved APK SHA-256 `7de497f4da7b59a9dc78144ae3940f4718e49648b304326c9e76a0b0a08db7bc`). An active helper is not evidence of input delivery, firmware ink or a settled stroke. The `reference` arm is a separate comparison, not an explanation of that blank. Ink in B is temporary.
 
 ## The comparison
 
@@ -45,7 +45,7 @@ sha256sum probe/build/outputs/apk/boox/probe-boox.apk
 
 The artifact is an **arm64 debug lab APK**, package `org.sketchfield.probe.booxlab`. Without the Gradle property there is **no boox variant and no vendor repository**; `./scripts/lab-build` still makes the original `org.sketchfield.probe`. With a warm cache both builds can run with `--offline`. No SDK distribution, credentials or AARs belong in the checkout.
 
-Host-only candidate: source `2c80c2315623299a10b074b90e44131e5a5b9a7e`, APK SHA-256 `89a326d3e426aaf19048ec3b2ce04bbdb2fb830f25f6114ec3a75070e98ba657`. The build host keeps a private copy at `${XDG_DATA_HOME:-$HOME/.local/share}/sketchfield-lab/standalone-reference/<sha256>/probe-boox.apk`, with `SHA256SUMS`. This identifies the signed file, not all future debug builds. Pinned offline tests (17 B, 6 control), lint and assembly passed. `aapt2` found one launcher, arm64 only and **no requested permissions** in B. No install or panel test of this candidate.
+Standalone reference build: installed source `2c80c2315623299a10b074b90e44131e5a5b9a7e`, APK SHA-256 `89a326d3e426aaf19048ec3b2ce04bbdb2fb830f25f6114ec3a75070e98ba657`. The build host keeps a private copy at `${XDG_DATA_HOME:-$HOME/.local/share}/sketchfield-lab/standalone-reference/<sha256>/probe-boox.apk`, with `SHA256SUMS`. This identifies the signed file, not all future debug builds. Pinned offline tests (17 B, 6 control), lint and assembly passed. `aapt2` found one launcher, arm64 only and **no requested permissions** in B. These are build checks, not panel observations. The subsequent host replay fixes are not in this APK.
 
 **Not an installation instruction.** This candidate uses the existing standalone B package and component. Updating it would replace the disposable B APK and lose its current in-memory sheet. It does not replace control A, Boox Draw or the separate editor prototype. Keep the installed and host-pinned B intact unless the owner explicitly authorizes a later replacement. Each `-S` launch also discards B's temporary sheet.
 
@@ -58,17 +58,31 @@ adb -s "$SERIAL" shell am start -S -n "$B" --es mode reference
 adb -s "$SERIAL" shell dumpsys activity "$B" sf-pen
 ```
 
-An `unknown mode` label is not a reference run (the installed older B does not know this extra value). The smallest gate is **one moving black pen-tip stroke** (no side button) on the sheet: ink follows the nib before lift, one settled stroke remains after lift and replays after a two-finger pan. A blank live track or missing final mark is a failure regardless of any flag or count.
+An `unknown mode` label is not a reference run (older B builds do not know this extra value). The smallest gate is **one moving black pen-tip stroke** (no side button) on the sheet: ink follows the nib before lift, one settled stroke remains after lift and replays after a two-finger pan. A blank live track or missing final mark is a failure regardless of any flag or count.
 
-**Read the right report.** The component query can return multiple tasks. Use the line with `resumed=true focus=true requested=reference target=window` and the toolbar `reference · SDK · pen tip`. Compare counts within that **task/session**; `epoch` advances when the reader is revoked (including navigation). Counts are cumulative for this temporary sheet, not per epoch. A scored trial needs `reader=sdk active=true stopped=false fallback=none featureMask=3` (fields need not be adjacent). The mask is the argument; created/input/render are queried helper flags. There is no public active-renderer/read-health query on this helper. Do not score stale tasks, `surface` fallback or eraser input.
+### Compare the two `sf-pen` replies on the bench host
+
+In a separate diagnostic read, seven strokes belonged to an inactive Android `surface` sheet, not the selected raw sheet. They do not explain the blank run. For a later authorized trial **we** will bracket the existing moving pen-tip stroke: one component reply while idle before contact, one after lift and settle, **before the pan**. The toolbar should say `reference · SDK · pen tip`. No extra action, command or upload for the person drawing.
+
+Give the [offline helper](../scripts/sf_pen.py) the two local texts in order. For example, in Bash with the replies already in memory:
+
+```sh
+python3 scripts/sf_pen.py <(printf '%s\n' "$before") <(printf '%s\n' "$after")
+```
+
+It neither calls adb nor saves the input. Keep **all** the component's activity blocks in each reply, not just a `grep` match. Exactly one sheet in each must be both resumed and focused **before** checking its mode. Both must report `requested=reference target=window reader=sdk active=true stopped=false fallback=none`, requested `featureMask=3` and true queried `helperCreated`, `helperInput` and `helperRender` flags. These are setup checks; none measures reader activity.
+
+Match the [Android 12 `ACTIVITY` header](https://github.com/aosp-mirror/platform_frameworks_base/blob/android-12.0.0_r1/services/core/java/com/android/server/wm/ActivityTaskManagerService.java) (lab component, record and PID) and the app's `task`, `session` (elapsed time in ns at Activity creation) and `epoch` (changes on reader revocation, including navigation). A stripped `task=` line has **no process identity**. A missing `ACTIVITY` header, ambiguous focus, reattachment, fallback or decreasing counter yields no comparison. PIDs can be reused; the app supplies no boot ID, process-start ID or APK fingerprint. Use **only** two replies from one known uninterrupted trial on the same device/build. If restart, ordering or provenance is in doubt, discard the pair.
+
+The helper prints **+interval delta / cumulative after total** for each counter. Totals belong to the temporary sheet, not the epoch or the last contact. State flags and the final stroke-count markers are shown separately.
 
 | Observation (deltas across one contact) | What it distinguishes |
 | --- | --- |
-| `windowTipDown` vs `androidTipDown/Move/Up` | Android classified a tip in this window vs on this sheet. A toolbar tap is not sheet input. If both Android and SDK counters stay zero, this session saw no pen; Android zero alone need not mean SF zero. |
+| `windowTipDown` vs `androidTipDown/Move/Up` | Android classified a tip in this window vs on this sheet. A toolbar tap is not sheet input. If neither Android nor SDK pen counters advance, this sheet reports no pen activity in the interval. Android zero alone need not mean SF zero. |
 | `windowEraserDown`, `androidEraserDown` or `eraseBegin/Move/List/End` rise | Eraser stream, intentionally no vector. Do not score this as blank pen ink. |
 | Sheet tip and `fed` rise, `sdkBegin` stays zero | Framework events reached the helper; no SDK drawing begin delivered. `handled` does **not** prove an SF point. |
-| `sdkActivePoints/Begin/Move/List/ListPoints/End` vs `strokes/listStrokes/samples` | SDK delivery vs a nonempty final vector. BEGIN without END is not a committed stroke. `cancels`, `discardedDrafts`, `down`, `stopped/reason` distinguish a discarded/interrupted run. |
-| `strokes` advances, but `finalDrawnThrough` or `finalPostedThrough` does not | Committed but not yet drawn/submitted. Check `awaitingLiftPost` and recontact. Holder posts are counted after unlock; the normal View counts a new final post on Android's HWUI **frame-commit callback**. If `hwui=false`, only the View draw can be confirmed. |
+| `sdkBegin`, `sdkMove`, `sdkList`, `sdkListPoints` and `sdkEnd` vs `strokes`, `listStrokes` and `samples` | Callbacks can arrive without a nonempty commit, even at END. `strokes` counts committed vectors, `listStrokes` the subset that used a cumulative list, `samples` the retained points across **all** committed vectors. `cancels`, `discardedDrafts`, `down`, `stopped/reason` distinguish a discarded/interrupted run. |
+| `strokes` advances; `finalDrawnThrough` or `finalPostedThrough` trails the new total | The vector is committed. The markers say **through which committed stroke count**, not how many times a frame was drawn. The first is set in View draw; the second advances on a matching HWUI **frame-commit callback**. `finalPosts` counts those advances, not strokes. Check `awaitingLiftPost` and recontact. With `hwui=false` no such callback is registered: a missing post marker does not prove no frame went out. |
 | `finalPostedThrough` catches up, no visible mark | The app submitted a frame; layer/compositor/EPD presentation is still unproven. This is not an input-success or latency result. |
 
 No point values, per-MOVE logs, capture files or diagnostics overlay. `surfacePosts` counts actual holder posts; zero is expected for `reference`. Do not run A's `sf-latency` recorder against B.

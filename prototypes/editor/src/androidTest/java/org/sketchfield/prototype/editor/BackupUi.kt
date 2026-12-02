@@ -55,14 +55,24 @@ private class PickerUi(val runner: RedrawCheck) {
         click(await("DocumentsUI drawer") { it.contentDescription?.toString() == "Show roots" })
         select(SyntheticDocuments.TITLE)
     }
-    fun cancelPicker() {
+    fun cancelPicker(editor: Activity) {
         documents()
-        // On a first visit Back may dismiss the keyboard or drawer before the picker itself.
+        // Back may dismiss just the keyboard/drawer. But the accessibility root can also lag a
+        // real cancellation. Do not send a second Back into the returning editor and expose Home.
         repeat(3) {
             automation.waitForIdle(350, 4_000)
-            if (automation.rootInActiveWindow?.packageName?.toString()?.endsWith(".documentsui") != true) return
-            check(automation.performGlobalAction(AccessibilityService.GLOBAL_ACTION_BACK))
+            if (automation.rootInActiveWindow?.packageName?.toString()?.endsWith(".documentsui") == true) {
+                check(automation.performGlobalAction(AccessibilityService.GLOBAL_ACTION_BACK))
+            }
+            val until = SystemClock.uptimeMillis() + 2_000
+            do {
+                var returned = false
+                runner.runOnMainSync { returned = editor.hasWindowFocus() }
+                if (returned) return
+                SystemClock.sleep(50)
+            } while (SystemClock.uptimeMillis() < until)
         }
+        error("Editor did not regain focus after canceling the document picker")
     }
 }
 
@@ -123,7 +133,7 @@ internal fun RedrawCheck.checkBackup(coldReopen: Boolean): String {
     val export = targetContext.getString(R.string.export_saved, 1L)
     val restore = targetContext.getString(R.string.restore_copy)
     menu(original, export)
-    ui.cancelPicker()
+    ui.cancelPicker(original)
     notice(targetContext.getString(R.string.picker_canceled))
     check(savedLine.contentEquals(Files.readAllBytes(originalFile)))
     menu(original, export)
@@ -141,7 +151,7 @@ internal fun RedrawCheck.checkBackup(coldReopen: Boolean): String {
     val beforeRestore = Files.readAllBytes(originalFile)
     check(!savedLine.contentEquals(beforeRestore))
     menu(original, restore)
-    ui.cancelPicker()
+    ui.cancelPicker(original)
     notice(targetContext.getString(R.string.picker_canceled))
     check(!Files.exists(copyFile))
     menu(original, restore)

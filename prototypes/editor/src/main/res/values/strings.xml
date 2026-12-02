@@ -1,6 +1,14 @@
 <resources>
     <string name="app_name">Sketchfield Temporary Editor</string>
-    <string name="temporary_sketch">Temporary sketch · Not saved</string>
+    <string name="temporary_sketch">Synthetic sketch · Not for real notes</string>
+    <string name="inactive">Inactive</string>
+    <string name="opening">Opening…</string>
+    <string name="open_failed">Cannot open · Editing off</string>
+    <string name="new_sheet">New sketch</string>
+    <string name="unsaved">Unsaved</string>
+    <string name="save_failed">Unsaved · Save failed</string>
+    <string name="saved">Saved</string>
+    <string name="retry">Retry</string>
     <string name="undo">Undo</string>
     <string name="redo">Redo</string>
     <string name="sheet_description">Sketch area. Draw with the nib. Use the pen eraser to remove whole strokes. Pan with two fingers.</string>

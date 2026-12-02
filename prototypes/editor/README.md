@@ -1,8 +1,13 @@
 # Temporary stroke editor
 
-Draw with the nib. Flip the pen and sweep its eraser across ink to remove **whole strokes**. One **Undo** restores everything hit by that sweep; **Redo** removes it again. Flip back to draw. Pan with two fingers; fingers do not draw or erase. **Nothing is saved**: recreating the Activity, including rotation, starts a blank sheet. Use synthetic marks, not real notes.
+Draw with the nib. Flip the pen and sweep its eraser across ink to remove **whole strokes**. One **Undo** restores everything hit by that sweep; **Redo** removes it again. Flip back to draw. Pan with two fingers; fingers do not draw or erase. **Synthetic sketch only. Not for real notes.**
 
-A separate [checkpoint/recovery experiment](checkpoint/README.md) uses the same document in host tests. It is **not wired to this editor**.
+### One private checkpoint
+
+- **Open:** editing starts only after the worker checks the app’s private `no_backup/synthetic-sheet/sheet.sf-checkpoint`. No file means **New sketch**. A valid file restores the original marks, painter order and next ID. Activity recreation keeps the same session; a process restart restores the edits’ effects but starts with empty Undo/Redo history and the camera at the origin.
+- **Edit:** each completed add, nonempty erase, Undo or Redo shows **Unsaved**. Only the return from a successful whole-file replacement for the current revision changes it to **Saved**. Saved never includes a pen still down. A preview, cancel, miss, pan or idle screen does not request a save.
+- **Retry:** **Unsaved · Save failed** keeps the edited sheet on screen. You can keep editing; tap **Retry** to save the latest state. If opening fails (including an unknown or truncated file), editing stays off. **Retry** reads the file again; it does not reset or overwrite it.
+- **Close:** drawing does not wait for storage. Leaving the Activity does not flush it; wait for **Saved** before closing if you need the latest marks on reopen. Process death can lose unacknowledged edits. This is not a power-loss guarantee, backup or export. See the [checkpoint tests and limits](checkpoint/README.md).
 
 The sheet recognizes Android `TOOL_TYPE_ERASER` on contact, or `TOOL_TYPE_STYLUS` with `BUTTON_STYLUS_PRIMARY` held at contact. No toolbar toggle is needed. Pressing or releasing the switch after contact does not change modes. If the pointer's tool type changes before lift, the sheet discards that contact and waits for a new one. Hover, mouse buttons and finger contact never select erase. The actual signals from the BOOX pen have not been checked.
 
@@ -26,10 +31,12 @@ For the UI check, **start and unlock your own disposable AVD**. Set `SERIAL` to 
 
 ```sh
 prototypes/editor/check-emulator "${SERIAL:?set the disposable emulator serial}" "${AVD_NAME:?set its AVD name}" && \
-  adb -s "$SERIAL" shell am start -n org.sketchfield.prototype.editor/.EditorActivity   # open a blank sheet
+  adb -s "$SERIAL" shell am start -n org.sketchfield.prototype.editor/.EditorActivity   # open the manual sketch
 ```
 
 The check verifies the AVD name before installing the APKs. It draws, pans, and injects an eraser sweep with just two off-ink contact positions. Screen pixels must show both lines and one dot erased, a nearby dot intact, one-step Undo/Redo, and ordinary nib drawing after erase. It also checks cancellation, a miss at the pre-pan position, and switch-at-contact behavior. An exact mixed-pointer batch delivered to the displayed sheet exercises history and palm suppression. Screenshots stay in memory. Expect `PASS: pen erase, undo/redo, pan and return to nib`.
+
+For the checkpoint UI check, run `prototypes/editor/check-emulator "${SERIAL:?}" "${AVD_NAME:?}" checkpoint`. Three instrumentation launches use the real editor in fresh processes with a **test-only** private directory. They draw a line and dot, wait for the toolbar acknowledgement, and check the restored screen pixels. Holding the writer lock forces a save failure: the edit must remain visible, the previous file unchanged, and the status must not say Saved. Retry, erase and Undo must survive the final reopen. No manual sketch is cleared.
 
 ## Measure finalized replay
 

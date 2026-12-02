@@ -13,12 +13,35 @@
         android:paddingEnd="8dp"
         android:orientation="horizontal">
 
-        <TextView
+        <LinearLayout
             android:layout_width="0dp"
             android:layout_weight="1"
             android:layout_height="wrap_content"
-            android:text="@string/temporary_sketch"
-            android:textAppearance="?android:attr/textAppearanceMedium" />
+            android:orientation="vertical">
+
+            <TextView
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:text="@string/temporary_sketch" />
+
+            <TextView
+                android:id="@+id/status"
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:accessibilityLiveRegion="polite"
+                android:maxLines="1"
+                android:ellipsize="end"
+                android:text="@string/opening" />
+        </LinearLayout>
+
+        <Button
+            android:id="@+id/retry"
+            android:layout_width="wrap_content"
+            android:layout_height="wrap_content"
+            android:minWidth="48dp"
+            android:minHeight="48dp"
+            android:visibility="invisible"
+            android:text="@string/retry" />
 
         <Button
             android:id="@+id/undo"

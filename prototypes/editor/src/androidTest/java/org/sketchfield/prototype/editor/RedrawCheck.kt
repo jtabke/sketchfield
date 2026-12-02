@@ -1,7 +1,9 @@
 package org.sketchfield.prototype.editor
 
 import android.app.Activity
+import android.app.Application
 import android.app.Instrumentation
+import android.content.Context
 import android.content.Intent
 import android.graphics.Color
 import android.graphics.Point
@@ -16,37 +18,64 @@ import android.view.MotionEvent.TOOL_TYPE_FINGER as FINGER
 import android.view.MotionEvent.TOOL_TYPE_MOUSE as MOUSE
 import android.view.MotionEvent.TOOL_TYPE_STYLUS as NIB
 import android.view.View
+import org.sketchfield.prototype.checkpoint.PrototypeCheckpoint
+import java.nio.file.Files
 import java.util.concurrent.FutureTask
 import kotlin.math.min
 
 /** Test APK only. Drive the displayed Activity, then sample the composed screen (not model counts). */
 class RedrawCheck : Instrumentation() {
-    private var replay = false
+    private var mode = "redraw"
+
+    override fun newApplication(cl: ClassLoader, className: String, context: Context): Application =
+        if (className == EditorApplication::class.java.name) newApplication(UiCheckApplication::class.java, context)
+        else super.newApplication(cl, className, context)
 
     override fun onCreate(arguments: Bundle?) {
         super.onCreate(arguments)
-        replay = arguments?.getString("check") == "replay"
+        mode = arguments?.getString("check") ?: "redraw"
         start()
     }
 
     override fun onStart() {
         try {
-            if (replay) {
-                val task = FutureTask { checkReplay(targetContext) { sendStatus(0, message(it)) } }
-                runOnMainSync(task)
-                task.get() // Bring UI-thread check failures back to the instrumentation result.
-                finish(Activity.RESULT_OK, message("PASS: finalized replay after pan and return"))
-            } else {
-                checkEditing(freshSheet())
-                checkPointerRouting(freshSheet())
-                finish(Activity.RESULT_OK, message("PASS: pen erase, undo/redo, pan and return to nib"))
+            val pass = when (mode) {
+                "replay" -> {
+                    val task = FutureTask { checkReplay(targetContext) { sendStatus(0, message(it)) } }
+                    runOnMainSync(task)
+                    task.get() // Bring UI-thread check failures back to the instrumentation result.
+                    "finalized replay after pan and return"
+                }
+                "redraw" -> {
+                    Files.deleteIfExists(scratch().resolve(PrototypeCheckpoint.NAME))
+                    val first = freshSheet()
+                    StatusChanges(this, first).use { it.await(R.string.new_sheet) }
+                    checkEditing(first)
+                    // A second Activity now shares the session. Undo to blank before routing checks.
+                    runOnMainSync {
+                        val undo = first.findViewById<View>(R.id.undo)
+                        var remaining = 32 // More than the completed edits in checkEditing.
+                        while (undo.isEnabled) {
+                            check(remaining-- > 0) { "Could not undo the test marks" }
+                            undo.performClick()
+                        }
+                    }
+                    checkPointerRouting(freshSheet())
+                    "pen erase, undo/redo, pan and return to nib"
+                }
+                "checkpoint-draw", "checkpoint-edit", "checkpoint-reopen" -> checkCheckpoint(mode, scratch())
+                else -> error("Unknown editor check")
             }
+            finish(Activity.RESULT_OK, message("PASS: $pass"))
         } catch (e: Exception) {
             finish(Activity.RESULT_CANCELED, message("FAIL: ${e.cause ?: e}"))
         }
     }
 
-    private fun freshSheet(): Activity = startActivitySync(Intent(targetContext, EditorActivity::class.java).apply {
+    // Fail closed if instrumentation did not substitute its test-only storage root.
+    private fun scratch() = (targetContext.applicationContext as UiCheckApplication).sketchDirectory()
+
+    internal fun freshSheet(): Activity = startActivitySync(Intent(targetContext, EditorActivity::class.java).apply {
         addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TASK)
     }).also { waitForIdleSync() }
 
@@ -170,7 +199,7 @@ class RedrawCheck : Instrumentation() {
         interrupted("pause") { callActivityOnPause(activity); callActivityOnResume(activity) }
     }
 
-    private fun bounds(activity: Activity, id: Int): Rect {
+    internal fun bounds(activity: Activity, id: Int): Rect {
         val bounds = Rect()
         runOnMainSync {
             val view = activity.findViewById<View>(id)
@@ -181,14 +210,14 @@ class RedrawCheck : Instrumentation() {
         return bounds
     }
 
-    private fun grid(activity: Activity): (Int, Int) -> Point {
+    internal fun grid(activity: Activity): (Int, Int) -> Point {
         val sheet = bounds(activity, R.id.sheet)
         val unit = min(sheet.width(), sheet.height()) / 12
         check(unit > 16) { "Sheet too small for the test marks" }
         return { x, y -> Point(sheet.left + unit * x, sheet.top + unit * y) }
     }
 
-    private fun contact(tool: Int, from: Point, to: Point = from, via: Point? = null,
+    internal fun contact(tool: Int, from: Point, to: Point = from, via: Point? = null,
                         downButtons: Int = 0, afterButtons: Int = downButtons) {
         val down = SystemClock.uptimeMillis()
         send(down, MotionEvent.ACTION_DOWN, tool, from, buttons = downButtons)
@@ -196,7 +225,7 @@ class RedrawCheck : Instrumentation() {
         send(down, MotionEvent.ACTION_UP, tool, to, buttons = afterButtons)
     }
 
-    private fun tap(button: Rect) = contact(FINGER, Point(button.centerX(), button.centerY()))
+    internal fun tap(button: Rect) = contact(FINGER, Point(button.centerX(), button.centerY()))
 
     private fun pan(a: Point, b: Point, nextA: Point, nextB: Point) {
         val down = SystemClock.uptimeMillis()
@@ -241,7 +270,7 @@ class RedrawCheck : Instrumentation() {
             0, buttons, 1f, 1f, 0, 0, source, 0)
     }
 
-    private fun expect(step: String, ink: List<Point>, paper: List<Point>) {
+    internal fun expect(step: String, ink: List<Point>, paper: List<Point>) {
         waitForIdleSync() // Idle need not mean the new frame has reached the compositor.
         val deadline = SystemClock.uptimeMillis() + 3_000
         do {

@@ -15,15 +15,24 @@ import org.sketchfield.core.ink.BasicPen
 import org.sketchfield.core.ink.StrokeSample
 
 internal class EditorSheet(context: Context, attrs: AttributeSet) : View(context, attrs) {
-    val document = StrokeDocument()
-    var onEditCommitted: () -> Unit = {}
+    private class Page(val document: StrokeDocument) {
+        val eraser = StrokeEraser(document, radius = 8.0) // World units; fixed scale below.
+    }
+    private var page: Page? = null
+    var commitEdit: ((StrokeDocument) -> Unit) -> Unit = {}
+
+    fun display(document: StrokeDocument?) {
+        if (page?.document === document) return
+        cancelGesture()
+        page = document?.let(::Page)
+        invalidate()
+    }
 
     private val pen = Paint(Paint.ANTI_ALIAS_FLAG).apply {
         color = Color.BLACK
         strokeCap = Paint.Cap.ROUND
     }
     private val live = ArrayList<StrokeSample>()
-    private val eraser = StrokeEraser(document, radius = 8.0) // World units; fixed scale below.
     private var penId = MotionEvent.INVALID_POINTER_ID
     private var penTool = MotionEvent.TOOL_TYPE_UNKNOWN
     private var erasing = false
@@ -37,9 +46,10 @@ internal class EditorSheet(context: Context, attrs: AttributeSet) : View(context
     private var worldTop = 0.0
 
     fun cancelGesture() {
-        val redraw = live.isNotEmpty() || eraser.hasHits
+        val eraser = page?.eraser
+        val redraw = live.isNotEmpty() || eraser?.hasHits == true
         live.clear()
-        eraser.cancel()
+        eraser?.cancel()
         erasing = false
         penId = MotionEvent.INVALID_POINTER_ID
         panning = false
@@ -55,6 +65,7 @@ internal class EditorSheet(context: Context, attrs: AttributeSet) : View(context
     // Continuous pen/pan surface, not a click target. The toolbar uses native Buttons.
     @SuppressLint("ClickableViewAccessibility")
     override fun onTouchEvent(event: MotionEvent): Boolean {
+        val eraser = page?.eraser ?: return true // No editable page during (or after failed) recovery.
         val action = event.actionMasked
         if (action == MotionEvent.ACTION_CANCEL) {
             cancelGesture()
@@ -95,23 +106,21 @@ internal class EditorSheet(context: Context, attrs: AttributeSet) : View(context
             return true
         }
         if (down || action == MotionEvent.ACTION_MOVE || up) {
-            val redraw = appendSamples(event, i)
+            val redraw = appendSamples(event, i, eraser)
             if (ending) {
-                val changed = if (erasing) eraser.commit() else {
-                    document.addStroke(live)
-                    live.clear() // This buffer is never the source of a final stroke.
-                    true
+                commitEdit { document ->
+                    if (erasing) eraser.commit() else document.addStroke(live)
                 }
+                live.clear() // The document now owns any committed samples.
                 penId = MotionEvent.INVALID_POINTER_ID
                 erasing = false
-                if (changed) onEditCommitted()
             }
             if (redraw) invalidate()
         }
         return true
     }
 
-    private fun appendSamples(event: MotionEvent, i: Int): Boolean {
+    private fun appendSamples(event: MotionEvent, i: Int, eraser: StrokeEraser): Boolean {
         fun append(x: Float, y: Float, time: Long, pressure: Float): Boolean {
             val wx = worldLeft + x
             val wy = worldTop + y
@@ -152,6 +161,8 @@ internal class EditorSheet(context: Context, attrs: AttributeSet) : View(context
 
     override fun onDraw(canvas: Canvas) {
         super.onDraw(canvas)
+        val page = page ?: return
+        val document = page.document
         // One extra view pixel for antialiasing at this sheet's fixed 1:1 scale.
         val left = worldLeft - 1.0
         val top = worldTop - 1.0
@@ -160,7 +171,7 @@ internal class EditorSheet(context: Context, attrs: AttributeSet) : View(context
         for (i in 0 until document.strokeCount) {
             val stroke = document[i]
             if (!stroke.inkBounds.intersects(left, top, right, bottom)) continue
-            if (!erasing || !eraser.hides(stroke)) drawInk(canvas, stroke.samples)
+            if (!erasing || !page.eraser.hides(stroke)) drawInk(canvas, stroke.samples)
         }
         drawInk(canvas, live)
     }

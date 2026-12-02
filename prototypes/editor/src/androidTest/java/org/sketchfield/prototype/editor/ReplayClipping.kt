@@ -5,6 +5,7 @@ import android.graphics.Bitmap
 import android.graphics.Canvas
 import android.graphics.Color
 import android.graphics.Paint
+import org.sketchfield.core.document.StrokeDocument
 import org.sketchfield.core.document.StrokeEraser
 import org.sketchfield.core.ink.BasicPen
 import org.sketchfield.core.ink.StrokeSample
@@ -12,8 +13,8 @@ import org.sketchfield.core.ink.StrokeSample
 /** Compare the actual sheet with unconditional painter-order replay onto the same size bitmap. */
 internal fun checkReplayClipping(context: Context) {
     for (left in listOf(0.0, -1e9, 1e9)) {
-        val sheet = replaySheet(context)
-        val doc = sheet.document
+        val doc = StrokeDocument()
+        val sheet = replaySheet(context, doc)
         val w = sheet.width.toDouble()
         val h = sheet.height.toDouble()
         fun point(x: Double, y: Double, pressure: Float = 1f) = StrokeSample(left + x, y, 0, pressure)

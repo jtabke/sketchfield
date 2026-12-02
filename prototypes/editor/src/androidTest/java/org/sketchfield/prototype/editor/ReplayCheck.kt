@@ -10,6 +10,7 @@ import android.view.InputDevice
 import android.view.LayoutInflater
 import android.view.MotionEvent
 import android.widget.FrameLayout
+import org.sketchfield.core.document.StrokeDocument
 import org.sketchfield.fixtures.populateReplayScene
 import java.util.Locale
 import kotlin.math.ceil
@@ -22,9 +23,9 @@ private val homeIds = (1L..991L step 10).toList()
 
 // Detached so the viewport is exact and no Choreographer frame races the measurement. Use the
 // actual editor View, its pan handler and its draw method, not a second implementation of replay.
-internal fun replaySheet(context: Context): EditorSheet = LayoutInflater.from(context)
+internal fun replaySheet(context: Context, document: StrokeDocument): EditorSheet = LayoutInflater.from(context)
     .inflate(R.layout.editor, FrameLayout(context), false).findViewById<EditorSheet>(R.id.sheet)
-    .apply { layout(0, 0, SIDE, SIDE) }
+    .apply { display(document); layout(0, 0, SIDE, SIDE) }
 
 internal fun panHorizontally(sheet: EditorSheet, from: Float, to: Float) {
     val down = SystemClock.uptimeMillis()
@@ -46,7 +47,8 @@ internal fun panHorizontally(sheet: EditorSheet, from: Float, to: Float) {
 private data class Time(val cpu: Long, val elapsed: Long)
 
 private class Scene(context: Context, val size: Int) {
-    val sheet = replaySheet(context)
+    private val document = StrokeDocument()
+    val sheet = replaySheet(context, document)
     val returnTimes = ArrayList<Time>()
     val emptyTimes = ArrayList<Time>()
     private val canvas = Canvas(Bitmap.createBitmap(SIDE, SIDE, Bitmap.Config.ARGB_8888))
@@ -54,9 +56,9 @@ private class Scene(context: Context, val size: Int) {
     val hash: String
 
     init {
-        hash = populateReplayScene(sheet.document, size)
+        hash = populateReplayScene(document, size)
         for (i in 0 until size) {
-            val stroke = sheet.document[i]
+            val stroke = document[i]
             val first = stroke.samples.first()
             check(starts.put(first.x.toFloat() to first.y.toFloat(), stroke.id) == null)
         }

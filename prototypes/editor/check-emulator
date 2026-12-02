@@ -2,8 +2,8 @@
 # Install only on an explicitly selected disposable AVD. Never pick the first adb device.
 set -euo pipefail
 check=${3:-redraw}
-if [[ ($# != 2 && $# != 3) || ! $1 =~ ^emulator-[0-9]+$ || -z $2 || ! $check =~ ^(redraw|replay)$ ]]; then
-    echo "Usage: $0 emulator-PORT your-disposable-avd-name [redraw|replay]" >&2
+if [[ ($# != 2 && $# != 3) || ! $1 =~ ^emulator-[0-9]+$ || -z $2 || ! $check =~ ^(redraw|replay|checkpoint)$ ]]; then
+    echo "Usage: $0 emulator-PORT your-disposable-avd-name [redraw|replay|checkpoint]" >&2
     exit 2
 fi
 device=(adb -s "$1")
@@ -17,7 +17,14 @@ cd "$(dirname "$0")/build/outputs/apk"
 "${device[@]}" install -r debug/editor-debug.apk
 "${device[@]}" install -t -r androidTest/debug/editor-debug-androidTest.apk
 app=org.sketchfield.prototype.editor
-result=$("${device[@]}" shell am instrument -w -e check "$check" "$app.test/$app.RedrawCheck")
-printf '%s\n' "$result"
-# am instrument can exit zero even if the check failed.
-grep -q '^PASS: ' <<< "$result"
+checks=("$check")
+if [[ $check == checkpoint ]]; then
+    # Each invocation starts a fresh target process. Reopen the test-owned file, not a live document.
+    checks=(checkpoint-draw checkpoint-edit checkpoint-reopen)
+fi
+for phase in "${checks[@]}"; do
+    result=$("${device[@]}" shell am instrument -w -e check "$phase" "$app.test/$app.RedrawCheck")
+    printf '%s\n' "$result"
+    # am instrument can exit zero even if the check failed.
+    grep -q '^PASS: ' <<< "$result"
+done

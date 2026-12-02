@@ -24,6 +24,7 @@ import java.util.zip.CheckedOutputStream
 /** Draft checkpoint for one synthetic sketch per private directory. */
 internal object PrototypeCheckpoint {
     const val NAME = "sheet.sf-checkpoint"
+    const val LOCK_NAME = "writer.sf-lock"
     private const val MAGIC = 0x53464350 // SFCP
     private const val DRAFT = 0 // This record layout AND the current BasicPen dot/arriving-width rule.
     private const val MAX_STROKES = 20_000
@@ -61,7 +62,7 @@ internal object PrototypeCheckpoint {
         atMove: (MoveFence, Path) -> Unit = { _, _ -> },
     ): Long {
         // Do not lock the file we rename. Serialize same-JVM calls; tryLock fences another process.
-        FileChannel.open(directory.resolve("writer.sf-lock"), CREATE, WRITE).use { channel ->
+        FileChannel.open(directory.resolve(LOCK_NAME), CREATE, WRITE).use { channel ->
             val lock = channel.tryLock() ?: throw IOException("Prototype writer busy; retry")
             lock.use {
                 val current = recover(directory)?.revision // Validate the whole old file; no blind overwrite.

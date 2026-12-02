@@ -65,6 +65,7 @@ class RedrawCheck : Instrumentation() {
                     checkPointerRouting(freshSheet())
                     "pen erase, undo/redo, pan and return to nib"
                 }
+                "backup-roundtrip", "backup-reopen" -> checkBackup(coldReopen = mode == "backup-reopen")
                 "checkpoint-draw", "checkpoint-edit", "checkpoint-reopen" -> checkCheckpoint(mode, scratch())
                 "cost-seed", "cost-save", "cost-save-label", "cost-save-settled", "cost-cold", "cost-writer" ->
                     checkCheckpointCost(mode, size) { sendStatus(0, message(it)) }

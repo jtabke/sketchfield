@@ -78,14 +78,34 @@ class PortableBackupTest {
         val unknown = altered { putInt(4, 1) }
         assertThrows(Draft0.UnsupportedVersion::class.java) { PortableBackup.restore(copy) { unknown.inputStream() } }
         for (bad in listOf(good.copyOf(0), good.copyOf(53), good.copyOf(good.size - 1), good + 0,
-            good.copyOf().apply { this[lastIndex]++ }, altered { putInt(0, 12) }, altered { putInt(24, Int.MAX_VALUE) },
-            altered { putInt(36, Int.MAX_VALUE) }, altered { putInt(132, 1_000_000) }, // Total, not per stroke.
+            good.copyOf().apply { this[lastIndex]++ }, altered { putInt(0, 12) },
             altered { putDouble(40, Double.NaN) }, altered { putLong(124, 1L) }, // Duplicate ID.
             altered { putLong(8, Long.MAX_VALUE) })) {
             assertThrows(IOException::class.java) { PortableBackup.restore(copy) { bad.inputStream() } }
             assertNull(Checkpoint.recover(copy))
         }
+        for ((bytes, reason) in listOf(altered { putInt(24, Int.MAX_VALUE) } to "stroke count",
+            altered { putInt(36, Int.MAX_VALUE) } to "sample count",
+            altered { putInt(132, 1_000_000) } to "sample count")) { // Cumulative across both records.
+            val e = assertThrows(IOException::class.java) { PortableBackup.restore(copy) { bytes.inputStream() } }
+            assertTrue("Rejected for the wrong reason: $e", reason in e.message.orEmpty())
+            assertNull(Checkpoint.recover(copy))
+        }
         assertEquals(7L, PortableBackup.restore(copy) { good.inputStream() })
+    }
+
+    @Test fun publicationWhileTheProviderIsOpenCannotMixRevisions() {
+        val source = temp.newFolder().toPath()
+        Files.write(source.resolve(Checkpoint.NAME), golden)
+        val backup = ByteArrayOutputStream()
+        PortableBackup.export(source, 7, { backup.toByteArray().inputStream() }, {
+            val newer = Checkpoint.recover(source)!!
+            newer.addStroke(farDot)
+            Checkpoint.save(source, 7, newer.snapshot())
+            backup
+        })
+        assertArrayEquals(golden, backup.toByteArray())
+        assertEquals(8L, Checkpoint.recover(source)!!.revision)
     }
 
     @Test fun providerReadOrCloseFailureAndInterruptedStageAreNotARecoverableSheet() {

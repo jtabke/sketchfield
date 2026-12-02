@@ -21,8 +21,11 @@ import java.util.concurrent.TimeUnit
 class UiCheckApplication : EditorApplication() {
     // Selected once before starting the Activity. Cost runs cannot replace the small UI-check sheet.
     internal var workloadSize: Int? = null
-    override fun getNoBackupFilesDir() =
-        File(super.getNoBackupFilesDir(), workloadSize?.let { "instrumentation-cost-$it" } ?: "instrumentation")
+    internal var backupTrial = false
+    override fun getNoBackupFilesDir() = File(super.getNoBackupFilesDir(), when {
+        backupTrial -> "instrumentation-backup"
+        else -> workloadSize?.let { "instrumentation-cost-$it" } ?: "instrumentation"
+    })
 }
 
 /** Record every status label, including a transient false acknowledgement. Wait off the UI thread. */

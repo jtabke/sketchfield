@@ -1,0 +1,15 @@
+<manifest xmlns:android="http://schemas.android.com/apk/res/android">
+    <!-- Test APK only: DocumentsUI grants one URI. The editor requests no permissions. -->
+    <application>
+        <provider
+            android:name="org.sketchfield.prototype.editor.SyntheticDocuments"
+            android:authorities="org.sketchfield.prototype.editor.test.backups"
+            android:permission="android.permission.MANAGE_DOCUMENTS"
+            android:exported="true"
+            android:grantUriPermissions="true">
+            <intent-filter>
+                <action android:name="android.content.action.DOCUMENTS_PROVIDER" />
+            </intent-filter>
+        </provider>
+    </application>
+</manifest>

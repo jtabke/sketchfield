@@ -9,7 +9,7 @@ Sketchfield is a local-first, two-dimensional sketchbook for E Ink tablets. The 
 - **Control A (default build below):** the app draws Android stylus samples with Canvas in an ordinary `View`, without the BOOX SDK.
 - **[BOOX lab B (opt-in)](docs/boox-pen-lab.md):** `surface` draws Android samples on a `SurfaceView` without an SDK session. On that same surface, `raw-off` (app-drawn live ink) and `raw-on` (firmware-drawn live ink) share the BOOX SDK reader. B is built and host-tested, not physically validated.
 
-Separate from A/B, the [temporary editor prototype](prototypes/editor/README.md) exercises a plain-Kotlin stroke document with nib input, whole-stroke pen erasing, Undo/Redo, anchored two-finger pan and zoom, and private checkpoints for synthetic marks. Its [experimental backup](prototypes/editor/backup/README.md) can restore one separate editable copy through Android’s document picker. It builds separately and does not change the physical pen gate.
+Separate from A/B, the [temporary editor prototype](prototypes/editor/README.md) exercises a plain-Kotlin stroke document with nib input, whole-stroke pen erasing, Undo/Redo, anchored two-finger pan and zoom, a one-tap Overview, and private checkpoints for synthetic marks. Its [experimental backup](prototypes/editor/backup/README.md) can restore one separate editable copy through Android’s document picker. It builds separately and does not change the physical pen gate.
 
 ## Build on Linux
 

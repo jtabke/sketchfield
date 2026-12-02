@@ -23,9 +23,11 @@ class UiCheckApplication : EditorApplication() {
     internal var workloadSize: Int? = null
     internal var backupTrial = false
     internal var zoomTrial = false
+    internal var overviewTrial = false
     override fun getNoBackupFilesDir() = File(super.getNoBackupFilesDir(), when {
         backupTrial -> "instrumentation-backup"
         zoomTrial -> "instrumentation-zoom"
+        overviewTrial -> "instrumentation-overview"
         else -> workloadSize?.let { "instrumentation-cost-$it" } ?: "instrumentation"
     })
 }
@@ -59,6 +61,10 @@ internal class StatusChanges(private val runner: Instrumentation, activity: Acti
         } while (next != expected)
         return seen
     }
+}
+
+internal fun RedrawCheck.editAndSave(activity: Activity, change: () -> Unit) = StatusChanges(this, activity).use {
+    change(); it.await(R.string.unsaved); it.await(R.string.saved)
 }
 
 /** Each phase runs in a new target process. Check the toolbar and composed pixels, not a cache. */
@@ -97,12 +103,13 @@ internal fun RedrawCheck.checkCheckpoint(phase: String, directory: Path): String
                         expect("failed save keeps the live erasure", listOf(dot), listOf(line))
                     }
                 }
-                tap(bounds(activity, R.id.retry))
+                val ui = EditorUi(this)
+                ui.toolbarAction(activity, R.id.retry, R.string.retry)
                 status.await(R.string.saved)
                 contact(ERASER, dot)
                 status.await(R.string.saved)
                 expect("erased both", emptyList(), listOf(line, dot))
-                tap(bounds(activity, R.id.undo))
+                ui.toolbarAction(activity, R.id.undo, R.string.undo)
                 status.await(R.string.saved)
                 expect("saved undo of second erasure", listOf(dot), listOf(line))
             }

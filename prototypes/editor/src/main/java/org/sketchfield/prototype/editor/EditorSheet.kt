@@ -38,6 +38,16 @@ internal class EditorSheet(context: Context, attrs: AttributeSet) : View(context
     private var penId = MotionEvent.INVALID_POINTER_ID
     private var penTool = MotionEvent.TOOL_TYPE_UNKNOWN
 
+    fun overview() {
+        // A toolbar accessibility action can arrive even while the sheet owns the pointer stream.
+        if (penId != MotionEvent.INVALID_POINTER_ID) return
+        val ink = document?.inkBounds()
+        if (camera.fitInk(ink, paddingLeft, paddingTop, width - paddingRight, height - paddingBottom)) {
+            navigation.cancel() // Do not bridge a resting pair's old centroid across this camera change.
+            invalidate()
+        }
+    }
+
     fun cancelGesture() {
         val redraw = live.isNotEmpty() || eraser?.hasHits == true
         live.clear()

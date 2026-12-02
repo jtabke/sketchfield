@@ -2,7 +2,8 @@
     <string name="app_name">Sketchfield Temporary Editor</string>
     <string name="temporary_sketch">Synthetic sketch · Not for real notes</string>
     <string name="recovered_title">Recovered copy · Not for real notes</string>
-    <string name="backup_menu">Experimental backup menu</string>
+    <string name="more_actions">More actions</string>
+    <string name="overview">Overview</string>
     <string name="backup_heading">Experimental backup · synthetic ink only</string>
     <string name="export_saved">Export Saved r%1$d to new file…</string>
     <string name="export_disabled">Export needs an acknowledged Saved revision</string>

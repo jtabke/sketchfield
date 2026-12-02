@@ -12,9 +12,8 @@ import org.sketchfield.prototype.checkpoint.PrototypeCheckpoint
 import java.io.DataInputStream
 import java.nio.file.Files
 
-/** API 31 DocumentsUI, not an intercepted Intent or a direct URI-adapter call. Use accessibility
- * actions for the menu, drawer, document and Save; never grant shell access to the document. */
-private class PickerUi(val runner: RedrawCheck) {
+/** Drive the real toolbar, overflow and API 31 document picker, not an intercepted Intent. */
+internal class EditorUi(val runner: RedrawCheck) {
     private val automation = runner.uiAutomation.apply {
         serviceInfo = serviceInfo.apply { flags = flags or AccessibilityServiceInfo.FLAG_REPORT_VIEW_IDS }
     }
@@ -47,6 +46,15 @@ private class PickerUi(val runner: RedrawCheck) {
     fun select(label: String) = click(await(label) {
         it.isVisibleToUser && it.text?.toString().equals(label, ignoreCase = true) && button(it) != null
     })
+    fun toolbarAction(activity: Activity, id: Int, label: Int) {
+        var shown = false
+        runner.runOnMainSync { shown = activity.findViewById<View>(id).isShown }
+        if (shown) runner.tap(runner.bounds(activity, id)) else {
+            runner.tap(runner.bounds(activity, R.id.more))
+            select(runner.targetContext.getString(label))
+        }
+    }
+
     fun filename(revision: Long): String = await("synthetic filename") { it.className == "android.widget.EditText" }
         .text.toString().also { check(it.startsWith("synthetic-r$revision-") && it.endsWith(".sf-backup")) }
     fun documents() = await("system picker") { it.packageName?.toString()?.endsWith(".documentsui") == true }
@@ -83,7 +91,7 @@ internal fun RedrawCheck.checkBackup(coldReopen: Boolean): String {
     val copyFile = app.sketchDirectory(Sheet.RECOVERED).resolve(PrototypeCheckpoint.NAME)
     if (!coldReopen) { Files.deleteIfExists(originalFile); Files.deleteIfExists(copyFile) }
     var original = freshSheet()
-    val ui = PickerUi(this)
+    val ui = EditorUi(this)
     val at = grid(original)
     val line = at(3, 3)
     val originalDot = at(6, 6)

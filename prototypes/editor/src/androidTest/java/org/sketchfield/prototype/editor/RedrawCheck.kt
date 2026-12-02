@@ -66,6 +66,7 @@ class RedrawCheck : Instrumentation() {
                     "pen erase, undo/redo, pan and return to nib"
                 }
                 "zoom" -> checkZoom()
+                "overview" -> checkOverview()
                 "backup-roundtrip", "backup-reopen" -> checkBackup(coldReopen = mode == "backup-reopen")
                 "checkpoint-draw", "checkpoint-edit", "checkpoint-reopen" -> checkCheckpoint(mode, scratch())
                 "cost-seed", "cost-save", "cost-save-label", "cost-save-settled", "cost-cold", "cost-writer" ->

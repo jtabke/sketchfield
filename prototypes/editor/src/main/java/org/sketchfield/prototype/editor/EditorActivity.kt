@@ -19,6 +19,8 @@ open class EditorActivity : Activity() {
     private var picker = 0
     private var exportRevision = -1L
     private lateinit var sheet: EditorSheet
+    private lateinit var toolbar: EditorToolbar
+    private lateinit var overview: Button
     private lateinit var status: TextView
     private lateinit var retry: Button
     private lateinit var undo: Button
@@ -29,6 +31,9 @@ open class EditorActivity : Activity() {
         super.onCreate(savedInstanceState)
         setContentView(R.layout.editor)
         sheet = findViewById(R.id.sheet)
+        toolbar = findViewById(R.id.toolbar)
+        overview = findViewById(R.id.overview)
+        overview.setOnClickListener { sheet.overview() }
         status = findViewById(R.id.status)
         retry = findViewById(R.id.retry)
         undo = findViewById(R.id.undo)
@@ -50,6 +55,15 @@ open class EditorActivity : Activity() {
         val ready = !transfers.busy && picker == 0
         val popup = PopupMenu(this, anchor)
         with(popup.menu) {
+            fun overflow(button: Button) {
+                if (button.visibility == View.GONE) add(button.text).apply {
+                    isEnabled = button.isEnabled
+                    setOnMenuItemClickListener { button.performClick() }
+                }
+            }
+            overflow(undo)
+            overflow(redo)
+            if (toolbar.needsRetry) overflow(retry)
             add(R.string.backup_heading).isEnabled = false
             add(revision?.let { getString(R.string.export_saved, it) } ?: getString(R.string.export_disabled)).apply {
                 isEnabled = ready && revision != null
@@ -123,10 +137,11 @@ open class EditorActivity : Activity() {
     private fun render(editor: Attachment) {
         val doc = editor.document
         sheet.display(doc)
+        overview.isEnabled = doc != null
         undo.isEnabled = doc?.canUndo == true
         redo.isEnabled = doc?.canRedo == true
         val state = editor.status
-        retry.visibility = if (state == Status.OPEN_FAILED || state == Status.SAVE_FAILED) View.VISIBLE else View.INVISIBLE
+        toolbar.needsRetry = state == Status.OPEN_FAILED || state == Status.SAVE_FAILED
         val label = getText(when (state) {
             Status.INACTIVE -> R.string.inactive
             Status.OPENING -> R.string.opening

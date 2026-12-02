@@ -11,9 +11,16 @@ import org.sketchfield.prototype.checkpoint.PrototypeCheckpoint
 import org.sketchfield.prototype.editor.RedrawCheck.Pointer
 import java.io.ByteArrayOutputStream
 import java.nio.file.Files
+import java.nio.file.Path
 import kotlin.math.abs
 
 private fun Point.shift(dx: Int, dy: Int) = Point(x + dx, y + dy)
+
+internal fun exportedBytes(dir: Path, revision: Long): ByteArray {
+    val bytes = ByteArrayOutputStream()
+    PortableBackup.export(dir, revision, { bytes.toByteArray().inputStream() }, { bytes })
+    return bytes.toByteArray()
+}
 
 /** Observe the real sheet after a combined pinch/pan. Read only this runner's synthetic Saved file. */
 internal fun RedrawCheck.checkZoom(): String {
@@ -24,15 +31,9 @@ internal fun RedrawCheck.checkZoom(): String {
     Files.deleteIfExists(file)
     val activity = freshSheet()
     StatusChanges(this, activity).use { it.await(R.string.new_sheet) }
-    fun edit(change: () -> Unit) = StatusChanges(this, activity).use { status ->
-        change(); status.await(R.string.unsaved); status.await(R.string.saved)
-    }
+    fun edit(change: () -> Unit) = editAndSave(activity, change)
     fun stored() = checkNotNull(PrototypeCheckpoint.recover(dir)).snapshot()
-    fun backup(revision: Long): ByteArray {
-        val bytes = ByteArrayOutputStream()
-        PortableBackup.export(dir, revision, { bytes.toByteArray().inputStream() }, { bytes })
-        return bytes.toByteArray()
-    }
+    fun backup(revision: Long) = exportedBytes(dir, revision)
 
     val at = grid(activity)
     val origin = bounds(activity, R.id.sheet)

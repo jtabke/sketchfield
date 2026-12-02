@@ -1,11 +1,11 @@
 # Temporary stroke editor
 
-Draw with the nib. Flip the pen and sweep its eraser across ink to remove **whole strokes**. One **Undo** restores everything hit by that sweep; **Redo** removes it again. Flip back to draw. Drag with two fingers to pan, or pinch to zoom. Fingers do not draw or erase. **Synthetic sketch only. Not for real notes.**
+Draw with the nib. Flip the pen and sweep its eraser across ink to remove **whole strokes**. One **Undo** restores everything hit by that sweep; **Redo** removes it again. Flip back to draw. Drag with two fingers to pan, or pinch to zoom. Tap **Overview** in the top row to find the drawing again. Fingers do not draw or erase. **Synthetic sketch only. Not for real notes.**
 
 ### Autosave: one private checkpoint per sheet
 
 - **Open:** editing starts only after the worker checks the app’s private `no_backup/synthetic-sheet/sheet.sf-checkpoint`. No file means **New sketch**. A valid file restores the original marks, painter order and next ID. Activity recreation keeps the same session; a process restart restores the edits’ effects but starts with empty Undo/Redo history and the camera at the origin at 1×.
-- **Edit:** each completed add, nonempty erase, Undo or Redo shows **Unsaved**. Only the return from a successful whole-file replacement for the current revision changes it to **Saved**. Saved never includes a pen still down. A preview, cancel, miss, pan, pinch or idle screen does not request a save.
+- **Edit:** each completed add, nonempty erase, Undo or Redo shows **Unsaved**. Only the return from a successful whole-file replacement for the current revision changes it to **Saved**. Saved never includes a pen still down. A preview, cancel, miss, pan, pinch, Overview or idle screen does not request a save.
 - **Retry:** **Unsaved · Save failed** keeps the edited sheet on screen. You can keep editing; tap **Retry** to save the latest state. If opening fails (including an unknown or truncated file), editing stays off. **Retry** reads the file again; it does not reset or overwrite it.
 - **Close:** drawing does not wait for storage. Leaving the Activity does not flush it; wait for **Saved** before closing if you need the latest marks on reopen. Process death can lose unacknowledged edits. Autosave is not a power-loss guarantee or a backup. See the [checkpoint tests and limits](checkpoint/README.md).
 
@@ -16,6 +16,10 @@ From the top-row menu, **Export Saved r… to new file…** writes the named rev
 The sheet recognizes Android `TOOL_TYPE_ERASER` on contact, or `TOOL_TYPE_STYLUS` with `BUTTON_STYLUS_PRIMARY` held at contact. No toolbar toggle is needed. Pressing or releasing the switch after contact does not change modes. If the pointer's tool type changes before lift, the sheet discards that contact and waits for a new one. Hover, mouse buttons and finger contact never select erase. The actual signals from the BOOX pen have not been checked.
 
 This APK (`org.sketchfield.prototype.editor`) depends on [the JVM core](../../core/), not on the control or the BOOX SDK. Navigation moves the camera, not the samples. It starts at one view pixel per world unit. The world point under the fingers’ old midpoint moves to their new midpoint, even at the 0.125× and 16× zoom limits. Camera position and scale are not edits and are never saved.
+
+**Overview** centers the current ink in the writable rectangle below the toolbar, after insets and sheet padding. It uses the union of the committed strokes’ existing bounds (including round caps), not just the last viewport. It computes this union only on request; it does not copy samples, change history or write a checkpoint. In a narrow window or with large text, Overview stays in the row; look in **More actions** for any missing Undo, Redo or Retry.
+
+Overview leaves at least 5% of the shorter writable side clear at each edge when the zoom range permits. Small drawings, including a single dot, enlarge only up to 16×. If the full extent needs less than 0.125×, Overview centers it at 0.125×: outer marks can stay off-screen, even on both sides of an empty center. Empty sheet, no usable layout, or nib/eraser still down: leave the camera alone. Lift and tap again; there is no queued fit or animated flight.
 
 Exactly two fingers navigate. A third pauses navigation; the two that remain start from their own positions. If the fingers were or are at most one pixel apart, their midpoint can pan without changing scale. Pen or pen-eraser contact freezes the camera. Lift all resting fingers before starting a fresh navigation gesture.
 
@@ -58,6 +62,18 @@ done
 **Observed at `3a61d3c`, API 31 x86_64/KVM, cached image `e4bd9fca37a3`:** the [zoom check](src/androidTest/java/org/sketchfield/prototype/editor/ZoomUi.kt) moved a marked crossing to a new midpoint at 2×. Composed screen pixels showed new nib ink there, an eraser miss at the old position, and a hit at the new one. One Undo restored the original stroke IDs, order and samples; flipping back to the nib drew again. A resting palm did not move the sheet. Navigation alone kept Redo, the Saved revision, checkpoint and exported bytes unchanged.
 
 The [JVM transform tests](../../core/src/test/kotlin/org/sketchfield/core/canvas/TwoFingerNavigationTest.kt) check both clamps, pointer changes, tiny spans and cancellation. At origins ±10⁹ the anchor stayed within 0.01 view pixel over 1,024 pinch/return cycles. These are geometry and emulator checks, not measurements of physical pen latency or E Ink refresh.
+
+### Repeat the Overview check
+
+Build both APKs as above. In the [named, offline API 31 AVD](checkpoint/README.md#repeat-on-a-disposable-avd), replace the cost run with:
+
+```sh
+prototypes/editor/check-emulator emulator-5554 "${AVD_NAME:?}" overview
+```
+
+The [screen check](src/androidTest/java/org/sketchfield/prototype/editor/OverviewUi.kt) draws a thick dot left of the origin and two lines, then pinches and pans to a pixel-checked blank sheet. It taps the button by its accessibility bounds and locates all three marks from the composed pixels, including their margins with asymmetric test padding. It erases the dot there and checks that Undo restores its original ID, samples and painter position. Overview during pen/eraser contact, retained Redo, the Saved revision, checkpoint bytes and exported bytes are checked separately. The [JVM cases](../../core/src/test/kotlin/org/sketchfield/core/canvas/OverviewTest.kt) cover empty/invalid layout, dots, off-origin caps at ±10⁹, erased/undone ink and both scale limits.
+
+This check passed on the disposable API 31 x86_64 AVD at 480 dp width and at 320 dp with 2× system text. To repeat the latter **inside that disposable container only**, set `adb -s emulator-5554 shell wm size 480x960` at 240 dpi and `adb -s emulator-5554 shell settings put system font_scale 2.0`, then rerun `overview` and `checkpoint` (Retry and history in More). No dense-scene timing, BOOX refresh or physical usability claim.
 
 ### Checkpoint regression
 

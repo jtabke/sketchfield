@@ -22,7 +22,7 @@ import org.sketchfield.fixtures.populateReplayScene
 import org.sketchfield.prototype.checkpoint.PrototypeCheckpoint
 import java.nio.file.Files
 import java.util.Locale
-import java.util.concurrent.CountDownLatch
+import java.util.concurrent.CompletableFuture
 import java.util.concurrent.FutureTask
 import java.util.concurrent.LinkedBlockingQueue
 import java.util.concurrent.TimeUnit
@@ -54,10 +54,12 @@ private class Lift {
     var captureCpu = 0L
     var label = 0L
     var commit = 0L
-    val committed = CountDownLatch(1)
 }
 
-private data class Status(val label: String, val acknowledged: Long?, val time: Long)
+private data class Status(val label: String, val acknowledged: Long?, val time: Long, val frame: CompletableFuture<Long>?) {
+    fun awaitFrame(): Long = checkNotNull(frame) { "No frame armed for $label revision $acknowledged" }
+        .get(TIMEOUT_MS, TimeUnit.MILLISECONDS).also { check(it >= time) }
+}
 
 /** Observe the *real* session without replacing its Handler, executor, file operations or view. */
 private class Meter(val activity: Activity, app: UiCheckApplication) {
@@ -68,12 +70,13 @@ private class Meter(val activity: Activity, app: UiCheckApplication) {
     private val original = activity.window.callback
     var lift: Lift? = null // main thread only
     private val saved = activity.getString(R.string.saved)
-    private var forFrame: Lift? = null
+    var frameRevision: Long? = null // Arm on main before the dot or its setup Undo.
+    private var forFrame: CompletableFuture<Long>? = null
     private val beforeDraw = ViewTreeObserver.OnPreDrawListener {
-        forFrame?.let { t ->
+        forFrame?.let { frame ->
+            forFrame = null
             if (status.text.toString() == saved) {
-                forFrame = null
-                status.viewTreeObserver.registerFrameCommitCallback { t.commit = now(); t.committed.countDown() }
+                status.viewTreeObserver.registerFrameCommitCallback { frame.complete(now()) }
             }
         }
         true
@@ -84,10 +87,11 @@ private class Meter(val activity: Activity, app: UiCheckApplication) {
         override fun onTextChanged(s: CharSequence, start: Int, before: Int, count: Int) {
             val at = now()
             val label = s.toString()
-            if (label == saved) forFrame = lift
             // Reading the initial Opening label must not start the session ourselves.
             val ack = if (label == activity.getString(R.string.opening)) null else app.session.acknowledged
-            statuses.add(Status(label, ack, at))
+            // Drop an undrawn candidate if the toolbar changes again before pre-draw.
+            forFrame = if (label == saved && ack != null && ack == frameRevision) CompletableFuture() else null
+            statuses.add(Status(label, ack, at, forFrame))
         }
     }
 
@@ -214,16 +218,18 @@ internal fun RedrawCheck.checkCheckpointCost(phase: String, size: Int, report: (
         "${meter.sheet.width}x${meter.sheet.height}"
     }
     val lifts = ArrayList<Lift>()
+    val awaitResetFrame = phase == "cost-save-settled"
+    val observeReset = awaitResetFrame || phase == "cost-save-label"
     val count = if (cold) 1 else WARMUPS + RUNS
     repeat(count) { i ->
         val t = Lift()
-        main { meter.lift = t }
+        main { meter.lift = t; meter.frameRevision = base + 1 }
         contact(MotionEvent.TOOL_TYPE_STYLUS, point, beforeLift = { t.inject = now() })
         check(meter.await(R.string.unsaved).acknowledged == base)
         val saved = meter.await(R.string.saved)
         check(saved.acknowledged == base + 1)
         t.label = saved.time
-        check(t.committed.await(TIMEOUT_MS, TimeUnit.MILLISECONDS) && t.commit >= t.label) { "No Saved frame committed" }
+        t.commit = saved.awaitFrame()
         check(t.inject <= t.enter && t.enter <= t.exit && t.exit <= t.begin && t.begin <= t.end && t.end <= t.label)
         if (cold) {
             // Stop at UP return; the changed revision and exact post-save records prove it took.
@@ -233,15 +239,21 @@ internal fun RedrawCheck.checkCheckpointCost(phase: String, size: Int, report: (
         if (i == count - 1) verifyMark(app, size, base + 1) // Outside both clocks; before Undo.
         main {
             meter.lift = null
+            // Both dispatch conditions arm the callback. Historical cost-save and cold do not.
+            meter.frameRevision = if (observeReset) base + 2 else null
             check(activity.findViewById<View>(R.id.undo).performClick())
         }
         check(meter.await(R.string.unsaved).acknowledged == base + 1)
         base += 2
-        check(meter.await(R.string.saved).acknowledged == base) // Same 100 visible before each lift/start.
+        val reset = meter.await(R.string.saved)
+        check(reset.acknowledged == base)
+        if (awaitResetFrame) reset.awaitFrame() // Setup only; never pace input in the editor.
     }
     if (!cold) {
-        report("SAVE size=$size viewport=$viewport warmups=$WARMUPS n=$RUNS p50/p95 ms: " +
-            "liftToSaved=${lifts.ranks { it.label - it.inject }} UP=${lifts.ranks { it.exit - it.enter }} " +
+        report("SAVE size=$size viewport=$viewport reset=${if (awaitResetFrame) "frame" else "label"} " +
+            "warmups=$WARMUPS n=$RUNS p50/p95 ms: " +
+            "liftToSaved=${lifts.ranks { it.label - it.inject }} injectToUP=${lifts.ranks { it.enter - it.inject }} " +
+            "UP=${lifts.ranks { it.exit - it.enter }} " +
             "upCPU=${lifts.ranks { it.upCpu }} queued=${lifts.ranks { it.begin - it.exit }} " +
             "queuedCPU=${lifts.ranks { it.queuedCpu }} captureBracket=${lifts.ranks { it.end - it.begin }} captureCPU=${lifts.ranks { it.captureCpu }} " +
             "tailToLabel=${lifts.ranks { it.label - it.end }} labelToFrame=${lifts.ranks { it.commit - it.label }} " +

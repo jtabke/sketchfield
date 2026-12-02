@@ -2,8 +2,8 @@
 # Install only on an explicitly selected disposable AVD. Never pick the first adb device.
 set -euo pipefail
 check=${3:-redraw}
-if [[ ($# != 2 && $# != 3) || ! $1 =~ ^emulator-[0-9]+$ || -z $2 || ! $check =~ ^(redraw|replay|checkpoint|checkpoint-cost)$ ]]; then
-    echo "Usage: $0 emulator-PORT your-disposable-avd-name [redraw|replay|checkpoint|checkpoint-cost]" >&2
+if [[ ($# != 2 && $# != 3) || ! $1 =~ ^emulator-[0-9]+$ || -z $2 || ! $check =~ ^(redraw|replay|checkpoint|checkpoint-cost|checkpoint-dispatch)$ ]]; then
+    echo "Usage: $0 emulator-PORT your-disposable-avd-name [redraw|replay|checkpoint|checkpoint-cost|checkpoint-dispatch]" >&2
     exit 2
 fi
 device=(adb -s "$1")
@@ -18,7 +18,7 @@ cd "$(dirname "$0")/build/outputs/apk"
 "${device[@]}" install -t -r androidTest/debug/editor-debug-androidTest.apk
 app=org.sketchfield.prototype.editor
 launch=("${device[@]}")
-if [[ $check == checkpoint-cost ]]; then launch=(timeout 120 "${device[@]}"); fi
+if [[ $check == checkpoint-cost || $check == checkpoint-dispatch ]]; then launch=(timeout 120 "${device[@]}"); fi
 run() {
     if ! result=$("${launch[@]}" shell am instrument -w -e check "$@" "$app.test/$app.RedrawCheck"); then
         printf '%s\nFailed or timed out: %s\n' "$result" "$*" >&2
@@ -28,6 +28,18 @@ run() {
     # am instrument can exit zero even if the check failed. Stop on the first failure/timeout.
     grep -q '^PASS: ' <<< "$result"
 }
+if [[ $check == checkpoint-dispatch ]]; then
+    # Start each condition from the same bytes and revision; reverse the order for W2.
+    phases=(cost-save-label cost-save-settled)
+    for size in 1000 10000; do
+        for phase in "${phases[@]}"; do
+            run cost-seed -e size "$size"
+            run "$phase" -e size "$size"
+        done
+        phases=(cost-save-settled cost-save-label)
+    done
+    exit 0
+fi
 if [[ $check == checkpoint-cost ]]; then
     for size in 1000 10000; do
         run cost-seed -e size "$size"

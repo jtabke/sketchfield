@@ -40,21 +40,16 @@ body:has(> .first-session) { margin: 0; }
 .first-session :focus-visible { outline: 2px solid currentColor; outline-offset: -4px; }
 .first-session [aria-disabled="true"] { color: var(--quiet); cursor: default; }
 .pen-state {
-  flex: 1;
-  min-inline-size: 0;
+  flex: none;
   display: flex;
-  flex-direction: column;
   align-items: center;
-  justify-content: center;
-  gap: 2px;
-  padding: 2px 3px;
+  gap: .4em;
+  padding-inline: 6px;
   font-size: .75em;
   font-weight: 650;
-  line-height: 1.08;
-  text-align: center;
-  overflow-wrap: anywhere;
+  line-height: 1.1;
 }
-.swatch { inline-size: 26px; block-size: 14px; border: 1px solid currentColor; flex: none; }
+.swatch { inline-size: 19px; block-size: 10px; flex: none; }
 .app-bar .action {
   flex: none;
   display: inline-flex;
@@ -69,28 +64,32 @@ body:has(> .first-session) { margin: 0; }
 }
 .action svg { inline-size: 22px; block-size: 22px; flex: none; }
 .app-bar .action[aria-disabled="true"] svg { opacity: .6; }
-.app-bar .overview { border-inline-start: 1px solid var(--rule); }
-.action-word { display: none; }
+.pen-word, .action-word { display: none; }
+/* Give Overview the first label as space becomes available. */
 @container editor (20em <= width < 29em) {
   .overview .action-word { display: inline; }
   .overview svg { display: none; }
 }
+@container editor (width >= 22em) {
+  .pen-word { display: inline; }
+}
 @container editor (width >= 29em) {
   .action-word { display: inline; }
-  .pen-state { flex-direction: row; justify-content: start; gap: .55em; padding-inline: .8em; }
 }
-/* Reserve the width and three possible lines of “Save failed / Retry” in every state. */
+/* Push the receipt to the end and reserve the two failed-save lines in every state. */
 .receipt {
   position: relative;
-  flex: 0 0 min(7em, 29cqi);
+  flex: 0 0 min(8.5em, 44cqi);
+  margin-inline-start: auto;
+  min-inline-size: 0;
   display: grid;
   grid-template-columns: minmax(0, 1fr);
-  min-block-size: max(48px, 3.3em + 10px);
+  min-block-size: max(48px, 2.2em + 8px);
   border-inline-start: 1px solid var(--rule);
   font-size: .75em;
   line-height: 1.1;
 }
-.receipt-text, .receipt button { display: grid; align-content: center; padding: 4px; text-align: center; }
+.receipt-text, .receipt button { display: grid; align-content: center; padding: 3px; text-align: center; }
 .receipt button { border: 0; box-shadow: inset 0 0 0 2px currentColor; }
 .receipt button strong { text-decoration: underline; text-underline-offset: .13em; }
 
@@ -111,8 +110,8 @@ body:has(> .first-session) { margin: 0; }
   overflow: auto;
   background: var(--mask);
 }
-.more-actions { inline-size: min(100%, 21rem); padding: .65rem; background: var(--paper); border: 1px solid currentColor; }
-.more-actions header { display: flex; justify-content: space-between; align-items: start; gap: .4em; }
+.more-actions { inline-size: min(100%, 15rem); padding: .65rem; background: var(--paper); border: 1px solid currentColor; }
+.more-actions header { display: flex; flex-wrap: wrap; justify-content: space-between; align-items: start; gap: .4em; }
 .more-actions h2 { margin: 0; font-size: 1em; line-height: 1.2; }
 .more-actions p { margin: 0; }
 .more-actions .kicker { margin-block-end: .35em; }
@@ -154,7 +153,8 @@ body:has(> .first-session) { margin: 0; }
         <svg class="swatch" viewBox="0 0 24 12" aria-hidden="true">
           <path fill="currentColor" d="M2 8C8 8 11 3 18 3Q21 3 22 5Q18 4 13 7Q8 10 2 8Z"/>
         </svg>
-        <span>Pen ready</span>
+        <span class="pen-word" aria-hidden="true">Pen</span>
+        <span class="sr-only">Pen ready</span>
       </div>
       <button class="action undo" type="button" id="undo" aria-label="Undo" aria-disabled="true" title="Undo">
         <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
@@ -233,17 +233,17 @@ body:has(> .first-session) { margin: 0; }
       <ol>
         <li>On opening, point to where you would make a mark and how you know the pen is ready. Add a test stroke, then remove it without moving the view.</li>
         <li>Pan off-screen. Find the sketch again without opening More. One tap on Overview fits the glider and the earlier study to its left; it does not change what is saved.</li>
-        <li>After an edit, choose Fail save. Can you tell if it is safe to leave? Try Retry, then Acknowledge save. Check the canvas edge and control positions at every state.</li>
-        <li>Repeat with 320 px / 2× text. Tab or Shift+Tab, then Enter or Space. Check the focus outline; open More, try Redo after Undo, and close with Escape or Close. Focus returns to More. The sheet must stay put and look paused while More is open.</li>
+        <li>After an edit, choose Fail save. Can you tell if it is safe to leave? Try Retry, then Acknowledge save. The save cell, controls and canvas edge should stay in place.</li>
+        <li>Repeat with 320 px / 2× text. Check that the toolbar stays in one row, with “Save failed” on one line above Retry. Tab or Shift+Tab, then Enter or Space. Check the focus outline; open More, try Redo after Undo, and close with Escape or Close. Focus returns to More. The sheet must stay put and look paused while More is open.</li>
       </ol>
       <h2>From editable prototype <code>a5cf0a8</code> to this proposal</h2>
       <ul>
-        <li><strong>Ready is separate from Saved.</strong> <code>EditorActivity</code> opens the private checkpoint already. The XML shows a test title and status; “Use nib” is only the new-sheet state. Keep direct open at the normal starting camera with empty history after a cold reopen. Add a labeled, outlined pressure sample for the one pen, not a button or a hardware-attachment indicator. Borrow the <a href="board.html#pen-choice">Concepts sample</a>, not the wheel or a width selector. Keep the synthetic-ink warning in trial builds. A compatible pen’s eraser, or its primary button held before contact, still removes whole strokes at lift.</li>
-        <li><strong>Undo and Overview stay in reach.</strong> <code>EditorToolbar</code> can overflow both history actions; here only Redo goes in More. Overview retains <code>EditorPage</code>'s immediate fit of committed marks (within the existing zoom limits, no move during pen contact). <a href="board.html#return-view">Freeform scenes and Notes anchors</a> are examples of returning to content, not additions to this row. No named views or minimap. More pauses input without re-laying out the sheet.</li>
-        <li><strong>Reserve the receipt cell.</strong> Today long status text can truncate and Retry has a reserved slot only if it fits; otherwise Retry is in More. Here the cell reads Saved or Not saved, or shows Save failed with a direct Retry button. Failed writes leave edits visible and editable; Retry writes the latest state. Saved means the latest <em>completed</em> edit was acknowledged, not the in-progress stroke or a backup. A failed <em>open</em> is separate (not shown): editing stays off, no blank replacement sheet, and Retry only rereads.</li>
+        <li><strong>Ready is separate from Saved.</strong> <code>EditorActivity</code> opens the private checkpoint already. The XML shows a test title and status; “Use nib” is only the new-sheet state. Keep direct open at the normal starting camera with empty history after a cold reopen. Show a small, borderless ink sample for the one pen. It is read-only, labeled “Pen” where it fits and “Pen ready” for assistive technology at every width. It does not indicate hardware attachment. Borrow the <a href="board.html#pen-choice">Concepts sample</a>, not the wheel or a width selector. Keep the synthetic-ink warning in trial builds. A compatible pen’s eraser, or its primary button held before contact, still removes whole strokes at lift.</li>
+        <li><strong>Undo and Overview stay in reach.</strong> <code>EditorToolbar</code> can overflow both history actions; here only Redo goes in More. Group the sample, Undo, Overview and More at the start of the row. Show the Overview label first as width allows. Overview retains <code>EditorPage</code>'s immediate fit of committed marks (within the existing zoom limits, no move during pen contact). <a href="board.html#return-view">Freeform scenes and Notes anchors</a> are examples of returning to content, not additions to this row. No named views or minimap. More opens a compact overlay that pauses input without re-laying out the sheet.</li>
+        <li><strong>Reserve the receipt cell.</strong> Today long status text can truncate and Retry has a reserved slot only if it fits; otherwise Retry is in More. Here the cell stays at the end of the row with room for two lines in every state. It reads Saved or Not saved, or shows Save failed above a direct Retry action. Failed writes leave edits visible and editable; Retry writes the latest state. Saved means the latest <em>completed</em> edit was acknowledged, not the in-progress stroke or a backup. A failed <em>open</em> is separate (not shown): editing stays off, no blank replacement sheet, and Retry only rereads.</li>
       </ul>
       <h2>What to verify next</h2>
-      <p><strong>Without the tablet:</strong> bind to the existing status and commands. Measure translated labels at the actual width and system text scale, not these web breakpoints. Keep ≥48 dp targets, <a href="https://developer.android.com/guide/topics/ui/accessibility/views/apps-views">purposeful accessibility names</a>, polite save announcements and visible focus. Check one row and inset-adjusted canvas bounds in both orientations and at 320 dp / 2×; let the row grow vertically, never shrink the targets. At the tightest size Undo and Overview are icons with full names. Check TalkBack, Back, and focus return from More and Retry. A small review can ask the <a href="../validation.md#proposed-gates">first-session tasks</a> without coaching; it cannot score first visible ink.</p>
+      <p><strong>Without the tablet:</strong> bind to the existing status and commands. Measure translated labels at the actual width and system text scale, not these web breakpoints. Keep ≥48 dp targets, <a href="https://developer.android.com/guide/topics/ui/accessibility/views/apps-views">purposeful accessibility names</a>, polite save announcements and visible focus. Check one row and inset-adjusted canvas bounds in both orientations and at 320 dp / 2×; let the row grow vertically, never shrink the targets or text. At the tightest size Undo and Overview are icons with full names. Check TalkBack, Back, and focus return from More and Retry. A small review can ask the <a href="../validation.md#proposed-gates">first-session tasks</a> without coaching; it cannot score first visible ink.</p>
       <p><strong>On the tablet:</strong> mark just below the row, tap the toolbar and paused sheet with the pen, then pan away and back. Check exclusion and fresh contact after dismissal, palm and eraser feel with both hands, and film first visible ink and the live-to-settled handoff. Check whether masking the sheet on More adds a visible flash or ghosting. Keep two-finger rotation behind the visible, editable pen gate.</p>
       <p><strong>Design hypotheses:</strong> the sample reads as ready rather than as a menu, the fit icon alone is recognized at large text, and the Retry wording keeps people from leaving with unsaved marks. The trade-offs are a reserved status cell, a taller row at large text, and one extra tap for Redo. No storage, renderer or brush change is proposed.</p>
     </div>

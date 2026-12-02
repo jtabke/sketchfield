@@ -68,6 +68,14 @@ git archive HEAD | docker run --rm -i --pull=never --platform linux/amd64 --netw
 ```
 </details>
 
+## Draft-0 stroke fence (host)
+
+**Undo then Retry recovered; Retry alone did not.** At `9fcb742` in the pinned offline JVM, add 20,000 one-sample dots to an empty document, save it to a fresh private directory, and open it in the real session. Add dot 20,001 through `Attachment.edit`, then dispatch the deferred capture, real write and receipt as in the [host session check](EditorSessionTest.kt). The live revision reached 20001, but `Draft0` threw `IOException: Prototype stroke limit exceeded`. One unchanged Retry with free space failed the same way. Both failures kept acknowledgement at 20000, left its 800,032-byte file byte-identical, and left no stage.
+
+Undo removed only the extra dot and left the session in `SAVE_FAILED`. Retry published revision 20002, but the session stayed `UNSAVED` until it received the matching receipt. Reopen matched every original ID and sample in painter order and preserved `nextId` 20002. Local repeat from the repo root: `bash captures/checkpoint-stroke-fence-9fcb742/run.sh` (ignored test and log; the runner uses a disposable archive of the measured commit).
+
+By source inspection, the [toolbar](../src/main/java/org/sketchfield/prototype/editor/EditorToolbar.kt) shows **Save failed** with a clickable **Retry**, just as for low space. A limit-specific message should tell the tester to Undo the extra mark before retrying. Do not turn this experiment fence into a product edit-admission rule without deciding the supported document capacity. The total-sample fence and Android UI were not tested here.
+
 ## Cost of a full replacement
 
 To repeat only the cost check, select `--tests '*CheckpointWorkloadTest'` instead. Its test-result XML contains the `CHECKPOINT host` measurements.

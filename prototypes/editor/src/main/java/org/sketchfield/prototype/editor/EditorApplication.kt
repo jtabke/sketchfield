@@ -5,27 +5,39 @@ import android.os.Handler
 import android.os.Looper
 import org.sketchfield.prototype.checkpoint.EditorSession
 import org.sketchfield.prototype.checkpoint.PrototypeCheckpoint
+import java.io.IOException
 import java.nio.file.Files
 import java.util.concurrent.ArrayBlockingQueue
 import java.util.concurrent.Executor
 import java.util.concurrent.ThreadPoolExecutor
 import java.util.concurrent.TimeUnit
 
-/** Process lifetime; neither the file owner nor its posted work belongs to an Activity. */
+internal enum class Sheet(val directory: String) { ORIGINAL("synthetic-sheet"), RECOVERED("recovered-sheet") }
+
+/** Each session owns one fixed directory for its lifetime. A late receipt or save can never
+ * follow the screen to a different file. No active-file pointer, intent path or gallery. */
 open class EditorApplication : Application() {
-    internal fun sketchDirectory() = noBackupFilesDir.toPath().resolve("synthetic-sheet")
+    internal fun sketchDirectory(sheet: Sheet = Sheet.ORIGINAL) = noBackupFilesDir.toPath().resolve(sheet.directory)
+
+    internal val backups by lazy(LazyThreadSafetyMode.NONE) { DocumentBackups(this) }
+    internal val session by lazy(LazyThreadSafetyMode.NONE) { newSession(Sheet.ORIGINAL) }
+    internal val recoveredSession by lazy(LazyThreadSafetyMode.NONE) { newSession(Sheet.RECOVERED) }
 
     // First accessed on the main thread. Even obtaining the private directory can touch storage:
     // resolve and create it only inside recovery on the one worker.
-    internal val session: EditorSession by lazy(LazyThreadSafetyMode.NONE) {
+    private fun newSession(sheet: Sheet): EditorSession {
         val main = Handler(Looper.getMainLooper())
         // A receipt can reach main just before its worker task returns. One queue slot suffices.
         val writer = ThreadPoolExecutor(1, 1, 0L, TimeUnit.MILLISECONDS, ArrayBlockingQueue(1)) {
             Thread(it, "synthetic-checkpoint")
         }
-        val directory by lazy(LazyThreadSafetyMode.NONE) { Files.createDirectories(sketchDirectory()) }
-        EditorSession(Executor { main.post(it) }, writer,
-            recover = { PrototypeCheckpoint.recover(directory) },
+        val directory by lazy(LazyThreadSafetyMode.NONE) { Files.createDirectories(sketchDirectory(sheet)) }
+        return EditorSession(Executor { main.post(it) }, writer,
+            recover = {
+                val doc = PrototypeCheckpoint.recover(directory)
+                if (doc == null && sheet == Sheet.RECOVERED) throw IOException("No restored copy")
+                doc
+            },
             save = { base, capture -> PrototypeCheckpoint.save(directory, base, capture) })
     }
 }

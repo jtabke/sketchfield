@@ -6,6 +6,7 @@
         android:theme="@android:style/Theme.Material.Light.NoActionBar"
         android:allowBackup="false"
         android:supportsRtl="true">
+        <activity android:name=".RecoveredActivity" android:exported="false" />
         <activity android:name=".EditorActivity" android:exported="true">
             <intent-filter>
                 <action android:name="android.intent.action.MAIN" />

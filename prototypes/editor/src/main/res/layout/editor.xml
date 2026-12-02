@@ -22,6 +22,7 @@
             <TextView
                 android:layout_width="wrap_content"
                 android:layout_height="wrap_content"
+                android:id="@+id/sheet_title"
                 android:text="@string/temporary_sketch" />
 
             <TextView
@@ -58,6 +59,15 @@
             android:minWidth="48dp"
             android:minHeight="48dp"
             android:text="@string/redo" />
+
+        <ImageButton
+            android:id="@+id/more"
+            android:layout_width="48dp"
+            android:layout_height="48dp"
+            android:background="?android:attr/selectableItemBackgroundBorderless"
+            android:src="@android:drawable/ic_menu_more"
+            android:tint="?android:attr/textColorPrimary"
+            android:contentDescription="@string/backup_menu" />
     </LinearLayout>
 
     <org.sketchfield.prototype.editor.EditorSheet

@@ -9,6 +9,8 @@ import android.view.View
 import android.widget.Button
 import android.widget.PopupMenu
 import android.widget.TextView
+import java.io.FileDescriptor
+import java.io.PrintWriter
 import org.sketchfield.core.document.StrokeDocument
 import org.sketchfield.prototype.checkpoint.EditorSession.Attachment
 import org.sketchfield.prototype.checkpoint.EditorSession.Status
@@ -18,7 +20,7 @@ open class EditorActivity : Activity() {
     private val app get() = application as EditorApplication
     private var picker = 0
     private var exportRevision = -1L
-    private lateinit var sheet: EditorSheet
+    private lateinit var sheet: EditorPane
     private lateinit var toolbar: EditorToolbar
     private lateinit var overview: Button
     private lateinit var status: TextView
@@ -30,7 +32,7 @@ open class EditorActivity : Activity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         setContentView(R.layout.editor)
-        sheet = findViewById(R.id.sheet)
+        sheet = findViewById<View>(R.id.sheet) as EditorPane
         toolbar = findViewById(R.id.toolbar)
         overview = findViewById(R.id.overview)
         overview.setOnClickListener { sheet.overview() }
@@ -42,7 +44,7 @@ open class EditorActivity : Activity() {
         picker = savedInstanceState?.getInt("picker") ?: 0
         exportRevision = savedInstanceState?.getLong("exportRevision", -1L) ?: -1L
         findViewById<View>(R.id.more).setOnClickListener(::showMenu)
-        sheet.commitEdit = { change -> attachment?.edit(change) }
+        sheet.page.commitEdit = { change -> attachment?.edit(change) }
         retry.setOnClickListener { attachment?.retry() }
         undo.setOnClickListener { history(StrokeDocument::undo) }
         redo.setOnClickListener { history(StrokeDocument::redo) }
@@ -81,6 +83,8 @@ open class EditorActivity : Activity() {
             } else add(R.string.back_to_original).setOnMenuItemClickListener { finish(); true }
             transfers.notice?.let { add(it).isEnabled = false }
         }
+        popup.setOnDismissListener { sheet.menuVisible(false) }
+        sheet.menuVisible(true)
         popup.show()
     }
 
@@ -131,7 +135,7 @@ open class EditorActivity : Activity() {
     private fun history(change: (StrokeDocument) -> Unit) {
         sheet.cancelGesture()
         attachment?.edit(change)
-        sheet.invalidate()
+        sheet.page.redraw()
     }
 
     private fun render(editor: Attachment) {
@@ -166,6 +170,13 @@ open class EditorActivity : Activity() {
         attachment?.detach()
         attachment = null
         super.onPause()
+    }
+
+    override fun dump(prefix: String, fd: FileDescriptor?, writer: PrintWriter, args: Array<out String>?) {
+        if (args?.firstOrNull() == "sf-pen" && ::sheet.isInitialized) {
+            sheet.penDiagnostics()?.let { writer.println(it); return }
+        }
+        super.dump(prefix, fd, writer, args)
     }
 
     private companion object { const val EXPORT = 10; const val RESTORE = 11 }

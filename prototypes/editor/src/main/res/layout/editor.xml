@@ -85,10 +85,5 @@
             android:contentDescription="@string/more_actions" />
     </org.sketchfield.prototype.editor.EditorToolbar>
 
-    <org.sketchfield.prototype.editor.EditorSheet
-        android:id="@+id/sheet"
-        android:layout_width="match_parent"
-        android:layout_height="match_parent"
-        android:background="@android:color/white"
-        android:contentDescription="@string/sheet_description" />
+    <include layout="@layout/editor_sheet" />
 </LinearLayout>

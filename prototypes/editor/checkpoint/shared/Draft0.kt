@@ -23,6 +23,7 @@ internal object Draft0 {
     private const val MAX_SAMPLES = 1_000_000 // Total across all strokes, not per record.
 
     class UnsupportedVersion(version: Int) : IOException("Unsupported prototype checkpoint version: $version")
+    class StrokeLimitExceeded : IOException("Prototype stroke limit exceeded")
 
     fun read(input: InputStream): StrokeDocument = try {
         decode(input)
@@ -42,7 +43,7 @@ internal object Draft0 {
         out.writeLong(snapshot.revision)
         out.writeLong(snapshot.nextId)
         val count = snapshot.strokes.size
-        if (count > MAX_STROKES) throw IOException("Prototype stroke limit exceeded")
+        if (count > MAX_STROKES) throw StrokeLimitExceeded()
         out.writeInt(count)
         var remaining = MAX_SAMPLES
         for (stroke in snapshot.strokes) {

@@ -11,19 +11,19 @@ internal class EditorSession(
     private val recover: () -> StrokeDocument?,
     private val save: (Long?, StrokeDocument.Snapshot) -> Long,
 ) {
-    enum class Status { INACTIVE, OPENING, OPEN_FAILED, NEW, UNSAVED, SAVE_FAILED, SAVED }
+    enum class Status { INACTIVE, OPENING, OPEN_FAILED, NEW, UNSAVED, SAVE_FAILED, STROKE_LIMIT, SAVED }
 
     private var document: StrokeDocument? = null
     private var attached: Attachment? = null
     private var busy = false // Includes the posted capture, I/O and its as-yet-undelivered receipt.
-    private var failed = false
+    private var failure: Status? = null
     var acknowledged: Long? = null // null means no recovered file and no successful write.
         private set
 
     private val status: Status get() {
-        val doc = document ?: return if (failed) Status.OPEN_FAILED else Status.OPENING
+        failure?.let { return it }
+        val doc = document ?: return Status.OPENING
         return when {
-            failed -> Status.SAVE_FAILED
             acknowledged == doc.revision -> Status.SAVED
             acknowledged == null && doc.revision == 0L -> Status.NEW
             else -> Status.UNSAVED
@@ -56,8 +56,8 @@ internal class EditorSession(
         }
 
         fun retry() {
-            if (attached !== this || !failed) return
-            failed = false
+            if (attached !== this || failure == null) return
+            failure = null
             if (document == null) open() else requestSave()
             refresh()
         }
@@ -100,10 +100,15 @@ internal class EditorSession(
         writer.execute {
             val value = try {
                 work()
-            } catch (_: Exception) {
+            } catch (error: Exception) {
                 owner.execute {
                     busy = false
-                    failed = true // Keep edits/base. Do not spin or retry on another pen event.
+                    // Keep edits/base. Do not spin or retry on another pen event.
+                    failure = when {
+                        document == null -> Status.OPEN_FAILED
+                        error is Draft0.StrokeLimitExceeded -> Status.STROKE_LIMIT
+                        else -> Status.SAVE_FAILED
+                    }
                     attached?.refresh()
                 }
                 return@execute

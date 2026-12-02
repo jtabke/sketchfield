@@ -6,7 +6,7 @@ Repeat the host recovery checks from the repository root in the [pinned environm
 
 ```sh
 ./scripts/lab-build --offline :core:test --tests '*CheckpointCrashTest' --tests '*CheckpointFailureTest' \
-  --tests '*CheckpointRoundTripTest' --tests '*EditorSessionTest' --rerun
+  --tests '*CheckpointRoundTripTest' --tests '*EditorSessionTest' --tests '*CheckpointStrokeFenceTest' --rerun
 grep 'CHECKPOINT ' core/build/test-results/test/TEST-org.sketchfield.prototype.checkpoint.CheckpointCrashTest.xml
 ```
 
@@ -74,7 +74,9 @@ git archive HEAD | docker run --rm -i --pull=never --platform linux/amd64 --netw
 
 Undo removed only the extra dot and left the session in `SAVE_FAILED`. Retry published revision 20002, but the session stayed `UNSAVED` until it received the matching receipt. Reopen matched every original ID and sample in painter order and preserved `nextId` 20002. Local repeat from the repo root: `bash captures/checkpoint-stroke-fence-9fcb742/run.sh` (ignored test and log; the runner uses a disposable archive of the measured commit).
 
-By source inspection, the [toolbar](../src/main/java/org/sketchfield/prototype/editor/EditorToolbar.kt) shows **Save failed** with a clickable **Retry**, just as for low space. A limit-specific message should tell the tester to Undo the extra mark before retrying. Do not turn this experiment fence into a product edit-admission rule without deciding the supported document capacity. The total-sample fence and Android UI were not tested here.
+**Feedback follow-up:** the [JVM regression](CheckpointStrokeFenceTest.kt) reuses those dots and the real writer. It passed in the pinned offline build. Both failures now deliver `STROKE_LIMIT` via a typed write exception, after preserving the prior bytes and acknowledgement and removing the attempted stage. Undo still leaves the last failure visible. Retry after Undo still gives `UNSAVED` until the matching receipt; reopen matches all 20,000 original dots in order, including the unclamped pressures, and keeps the next ID at 20002.
+
+Only this write fence maps to the [Stroke limit receipt](../README.md#stroke-limit-receipt). Ordinary save failures and failed reads keep their existing feedback. The total-sample fence keeps ordinary save feedback and was not exercised here. Nothing about edit admission, draft bytes, or Saved-only backup eligibility changed.
 
 ## Cost of a full replacement
 

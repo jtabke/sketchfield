@@ -30,6 +30,9 @@
     <string name="new_sheet">Use nib</string>
     <string name="unsaved">Not saved</string>
     <string name="save_failed">Save failed\n<u>Retry</u></string>
+    <string name="stroke_limit">Stroke limit\nUndo or erase, then <u>Retry</u></string>
+    <string name="stroke_limit_compact">Stroke limit\nUndo. <u>Retry</u></string>
+    <string name="stroke_limit_accessibility">Stroke limit reached. Undo or erase strokes, then retry saving.</string>
     <string name="saved">Saved</string>
     <string name="undo">Undo</string>
     <string name="redo">Redo</string>

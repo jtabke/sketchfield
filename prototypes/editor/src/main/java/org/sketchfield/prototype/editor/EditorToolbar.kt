@@ -24,6 +24,9 @@ internal class EditorToolbar(context: Context, attrs: AttributeSet) : LinearLayo
     private val overview by lazy { findViewById<View>(R.id.overview) }
     private val more by lazy { findViewById<View>(R.id.more) }
     private val labels by lazy { Status.entries.associateWith { resources.getText(label(it)) } }
+    private val compactLabels by lazy {
+        labels + (Status.STROKE_LIMIT to resources.getText(R.string.stroke_limit_compact))
+    }
     private val titles by lazy {
         val modes = listOf(null) + resources.getTextArray(R.array.editor_pen_labels).toList()
         listOf(R.string.temporary_sketch, R.string.recovered_title).flatMap { sheet ->
@@ -32,6 +35,9 @@ internal class EditorToolbar(context: Context, attrs: AttributeSet) : LinearLayo
     }
     private var identity = R.string.temporary_sketch
     private var penLabel: CharSequence? = null
+    private var state = Status.OPENING
+    private var compactReceipt = true
+    private val receiptLabels get() = if (compactReceipt) compactLabels else labels
     private var lastWidthSpec = -1
 
     var onRetry: () -> Unit = {}
@@ -50,6 +56,7 @@ internal class EditorToolbar(context: Context, attrs: AttributeSet) : LinearLayo
         Status.NEW -> R.string.new_sheet
         Status.UNSAVED -> R.string.unsaved
         Status.SAVE_FAILED -> R.string.save_failed
+        Status.STROKE_LIMIT -> R.string.stroke_limit
         Status.SAVED -> R.string.saved
     }
 
@@ -73,7 +80,9 @@ internal class EditorToolbar(context: Context, attrs: AttributeSet) : LinearLayo
     }
 
     fun display(state: Status) {
-        val failed = state == Status.OPEN_FAILED || state == Status.SAVE_FAILED
+        this.state = state
+        val limited = state == Status.STROKE_LIMIT
+        val failed = state == Status.OPEN_FAILED || state == Status.SAVE_FAILED || limited
         if (!failed && receipt.hasFocus()) (if (overview.isEnabled) overview else more).requestFocus()
         if (receipt.isClickable != failed) {
             receipt.isClickable = failed
@@ -81,7 +90,13 @@ internal class EditorToolbar(context: Context, attrs: AttributeSet) : LinearLayo
             receipt.isActivated = failed
             receipt.gravity = (if (failed) Gravity.CENTER_HORIZONTAL else Gravity.END) or Gravity.CENTER_VERTICAL
         }
-        val text = labels.getValue(state)
+        val name = if (limited) resources.getText(R.string.stroke_limit_accessibility) else null
+        if (!TextUtils.equals(receipt.contentDescription, name)) receipt.contentDescription = name
+        updateReceiptText()
+    }
+
+    private fun updateReceiptText() {
+        val text = receiptLabels.getValue(state)
         if (!TextUtils.equals(receipt.text, text)) receipt.text = text
     }
 
@@ -110,10 +125,16 @@ internal class EditorToolbar(context: Context, attrs: AttributeSet) : LinearLayo
             lastWidthSpec = widthMeasureSpec
             val actionWidth = (0 until actions.childCount).sumOf { actions.getChildAt(it).layoutParams.width }
             val titleWidth = title.preferredWidth(titles)
-            val receiptWidth = receipt.preferredWidth(labels.values)
+            val fullReceiptWidth = receipt.preferredWidth(labels.values)
             val available = if (MeasureSpec.getMode(widthMeasureSpec) == MeasureSpec.UNSPECIFIED) {
-                actionWidth + titleWidth + receiptWidth
+                actionWidth + titleWidth + fullReceiptWidth
             } else MeasureSpec.getSize(widthMeasureSpec) - paddingLeft - paddingRight
+
+            // Shorten the limit receipt before moving the identity or adding height. Choose once
+            // for this width, not when the receipt arrives, so neither controls nor ink move.
+            compactReceipt = actionWidth + titleWidth + fullReceiptWidth > available
+            val texts = receiptLabels.values
+            val receiptWidth = if (compactReceipt) receipt.preferredWidth(texts) else fullReceiptWidth
 
             // Give the receipt the space for failure and Retry first. At large type the identity
             // can wrap above the same three targets, not into a second row of controls.
@@ -122,7 +143,8 @@ internal class EditorToolbar(context: Context, attrs: AttributeSet) : LinearLayo
             val left = if (beside) titleWidth else maxOf(actionWidth, available - receiptWidth)
             title.reserve(left, titles)
             val rest = available - left - (if (beside) actionWidth else 0)
-            receipt.reserve(minOf(receiptWidth, maxOf(receipt.minWidth, rest)), labels.values)
+            receipt.reserve(minOf(receiptWidth, maxOf(receipt.minWidth, rest)), texts)
+            updateReceiptText()
         }
         super.onMeasure(widthMeasureSpec, heightMeasureSpec)
     }

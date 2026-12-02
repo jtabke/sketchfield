@@ -100,6 +100,19 @@ All three icon targets measured 72 × 72 px (48 × 48 dp). At 320 dp / 2× the R
 
 The fit icon has a name and tooltip, but neither proves a first-time pen user will recognize it. Test find-my-drawing unprompted before deciding whether it needs a visible **Fit** label. The framework More popup still ellipsizes sufficiently long transfer notices. Keyboard focus and accessibility nodes were checked on the emulator, not TalkBack speech, physical pen exclusion, or E Ink refresh. The optional BOOX lab is 48 dp high at 480 dp / 1× but 178 px (118.7 dp) at 320 dp / 2× to keep the pen-backend label readable alongside the correct test-sheet identity. The canvas gain above is for the generic editor, not that narrow lab layout.
 
+#### Stroke limit receipt
+
+The [host stroke-fence check](checkpoint/README.md#draft-0-stroke-fence-host) establishes when Retry can save. The toolbar shows **Stroke limit** and **Undo or erase, then Retry** when there is room. The narrow line reads **Undo. Retry** to keep the same height at large type. Only **Retry** is underlined; the outlined button only retries. Its accessibility name is “Stroke limit reached. Undo or erase strokes, then retry saving.”
+
+On one offline API 31 x86_64 AVD at 240 dpi, the existing compact APKs at `a0d59ca` and the new generic build gave these pre-draw bounds:
+
+| Width / text scale | Toolbar height, before → after | Sheet top, before → after | Retry target, before → after |
+| --- | ---: | ---: | ---: |
+| 480 dp / 1× | 72 → 72 px (48 dp) | 135 → 135 px | 117 × 72 → 246 × 72 px |
+| 320 dp / 2× | 129 → 129 px (86 dp) | 192 → 192 px | 224 × 106 → 228 × 106 px |
+
+At both sizes, all four checkpoint phases passed. The draw phase also puts a synthetic limit receipt in the real toolbar. It checks the visible copy, polite button name and role, one direct Retry callback, and stable bounds with no clipping. The three icons stayed 48 × 48 dp and Undo stayed available. This step does not hit the storage fence on Android or check spoken TalkBack. The cached BOOX variant compiled the shared UI but was not installed. Local build, display and preservation logs are in ignored `captures/stroke-limit-feedback-6feb8c0/`.
+
 ### Checkpoint regression
 
 For the checkpoint UI check, run `prototypes/editor/check-emulator "${SERIAL:?}" "${AVD_NAME:?}" checkpoint`. Four launches use the real editor in fresh processes with a **test-only** private directory. The check records the toolbar, status, controls and writable sheet bounds before and after status changes. Holding the writer lock forces a failed save: the sheet must stay editable, the previous file unchanged, and Retry must be visible in the row. One tap saves the latest edits. The retried edits and Undo must survive a cold reopen. A separate corrupt test copy must block edits; its Retry reads without replacing the checkpoint. More must return keyboard focus on Back and dismiss on a verified outside nib tap without writing a mark. No manual sketch is cleared.

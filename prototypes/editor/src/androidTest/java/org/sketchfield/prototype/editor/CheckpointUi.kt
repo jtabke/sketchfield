@@ -15,6 +15,7 @@ import android.view.View
 import android.view.ViewTreeObserver
 import android.view.accessibility.AccessibilityNodeInfo.AccessibilityAction.ACTION_CLICK
 import android.widget.TextView
+import org.sketchfield.prototype.checkpoint.EditorSession.Status
 import org.sketchfield.prototype.checkpoint.PrototypeCheckpoint
 import java.io.File
 import java.nio.channels.FileChannel
@@ -105,14 +106,17 @@ private fun RedrawCheck.chrome(activity: Activity, state: Int, baseline: Map<Int
         toolbar.postInvalidateOnAnimation()
     }
     check(frame.await(5, TimeUnit.SECONDS)) { "No toolbar frame" }
-    val items = FutureTask {
+    val strokeLimit = state == R.string.stroke_limit
+    val (label, items) = FutureTask {
         val status = activity.findViewById<TextView>(R.id.status)
-        check(status.text.toString() == activity.getString(state) &&
+        val label = status.text.toString()
+        check((label == activity.getString(state) ||
+            (strokeLimit && label == activity.getString(R.string.stroke_limit_compact))) &&
             status.accessibilityLiveRegion == View.ACCESSIBILITY_LIVE_REGION_POLITE) {
-            "Expected polite ${activity.getText(state)}; found ${status.text}"
+            "Expected polite ${activity.getText(state)}; found $label"
         }
         check(activity.findViewById<View>(R.id.overview).tooltipText == activity.getText(R.string.overview))
-        listOf(R.id.toolbar, R.id.sheet, R.id.sheet_title, R.id.undo, R.id.overview, R.id.more, R.id.status).associateWith { id ->
+        label to listOf(R.id.toolbar, R.id.sheet, R.id.sheet_title, R.id.undo, R.id.overview, R.id.more, R.id.status).associateWith { id ->
             val view = activity.findViewById<View>(id)
             val (x, y) = IntArray(2).also(view::getLocationOnScreen)
             val box = Rect(x, y, x + view.width, y + view.height).apply {
@@ -133,7 +137,7 @@ private fun RedrawCheck.chrome(activity: Activity, state: Int, baseline: Map<Int
         }
     }.also(::runOnMainSync).get()
     sendStatus(0, Bundle().apply {
-        putString(Instrumentation.REPORT_KEY_STREAMRESULT, "\n${activity.getString(state).replace('\n', '/')} " +
+        putString(Instrumentation.REPORT_KEY_STREAMRESULT, "\n${label.replace('\n', '/')} " +
             "(font=${activity.resources.configuration.fontScale}, density=${activity.resources.displayMetrics.density}): " +
             items.entries.joinToString { (id, item) ->
                 "${activity.resources.getResourceEntryName(id)}=${item.box.flattenToString()}" +
@@ -141,10 +145,11 @@ private fun RedrawCheck.chrome(activity: Activity, state: Int, baseline: Map<Int
                     (if (!item.enabled) " disabled" else "") + (if (item.click) " click" else "")
             } + "\n")
     })
-    val failed = state == R.string.save_failed || state == R.string.open_failed
+    val failed = state == R.string.save_failed || state == R.string.open_failed || strokeLimit
     val blocked = state == R.string.open_failed || state == R.string.opening
     val status = items.getValue(R.id.status)
-    check(!status.clipped && status.visibleToUser && status.name == activity.getString(state) &&
+    val expectedName = activity.getString(if (strokeLimit) R.string.stroke_limit_accessibility else state)
+    check(!status.clipped && status.visibleToUser && status.name == expectedName &&
         status.click == failed && status.focusable == failed &&
         status.role == (if (failed) "android.widget.Button" else "android.widget.TextView")) { "Invalid receipt: $status" }
     val icons = listOf(R.id.undo to R.string.undo, R.id.overview to R.string.overview, R.id.more to R.string.more_actions)
@@ -229,6 +234,30 @@ private fun RedrawCheck.checkMoreDismissal(
     chrome(activity, R.string.saved, baseline)
 }
 
+/** Show a synthetic limit receipt in the real toolbar. The host test covers the real writer. */
+private fun RedrawCheck.checkStrokeLimitReceipt(activity: Activity, baseline: Map<Int, ChromeItem>) {
+    val toolbar = activity.findViewById<EditorToolbar>(R.id.toolbar)
+    var retries = 0
+    val retry = FutureTask {
+        toolbar.onRetry.also {
+            toolbar.onRetry = { retries++; toolbar.display(Status.UNSAVED) }
+            toolbar.display(Status.STROKE_LIMIT)
+        }
+    }.also(::runOnMainSync).get()
+    try {
+        val limited = chrome(activity, R.string.stroke_limit, baseline)
+        check(limited.getValue(R.id.undo).enabled) { "The limit receipt must leave Undo available" }
+        tap(limited.getValue(R.id.status).box)
+        chrome(activity, R.string.unsaved, baseline)
+        check(FutureTask { retries }.also(::runOnMainSync).get() == 1) { "Expected one direct Retry" }
+    } finally {
+        runOnMainSync {
+            toolbar.onRetry = retry
+            toolbar.display(Status.SAVED)
+        }
+    }
+}
+
 /** Each phase runs in a new target process. Check the toolbar and composed pixels, not a cache. */
 internal fun RedrawCheck.checkCheckpoint(phase: String, directory: Path): String {
     val file = directory.resolve(PrototypeCheckpoint.NAME)
@@ -259,6 +288,7 @@ internal fun RedrawCheck.checkCheckpoint(phase: String, directory: Path): String
                 chrome(activity, R.string.saved, ready)
                 expect("acknowledged line and dot", listOf(line, dot), emptyList())
                 checkMoreDismissal(activity, ui, status, file, ready, listOf(line, dot))
+                checkStrokeLimitReceipt(activity, ready)
             }
             "checkpoint-edit" -> {
                 expect("cold restored both marks", listOf(line, dot), emptyList())

@@ -120,8 +120,10 @@ internal class RawPen(
 
     /** Reference only. No Android point from this event goes into TrialInk. In 1.5.9 with
      * listener=false the APP branch processes the event but does not forward point callbacks. */
-    fun feed(event: MotionEvent) {
+    fun feed(event: MotionEvent, contactDown: Boolean = false, contactUp: Boolean = false) {
         val h = helper ?: return
+        if (contactDown) ink.contactDown(epoch)
+        if (contactUp) ink.contactUp(epoch)
         counts.fed++
         if (h.onTouchEvent(event)) counts.handled++ // handled is not proof of a mark
     }

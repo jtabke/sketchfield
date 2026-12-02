@@ -275,7 +275,9 @@ internal class TrialSheet(context: Context, private val mode: TrialMode, private
                 if (down) view.requestUnbufferedDispatch(e)
                 androidPen(e, up)
             } else if (reference && session != null) {
-                guarded({ session.feed(e) }) { error -> revoke(); stop("SDK feed failed", error) }
+                guarded({ session.feed(e, contactDown = down && penAction, contactUp = up && penAction) }) { error ->
+                    revoke(); stop("SDK feed failed", error)
+                }
                 if (up) submitLiftIfIdle()
             }
             return true

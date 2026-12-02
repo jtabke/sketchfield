@@ -38,6 +38,9 @@ class RawPenCallbackTest {
     // The helper never reads this mockable-android.jar event. Start at feed(), not window dispatch.
     private fun event() = MotionEvent::class.java.getDeclaredConstructor().apply { isAccessible = true }.newInstance()
 
+    private fun RawPen.down() { lift.androidDown(); feed(event(), contactDown = true) }
+    private fun RawPen.up() { lift.androidUp(); feed(event(), contactUp = true); submitLiftIfIdle() }
+
     private fun assertReported(vararg fields: String) {
         val report = counts.report().split(' ')
         for (field in fields) assertTrue("$field missing from $report", field in report)
@@ -49,7 +52,7 @@ class RawPenCallbackTest {
         }
         val flags = pen.diagnostics().split(' ')
         assertTrue("$flags", flags.containsAll(listOf("helperCreated=true", "helperInput=true", "helperRender=true")))
-        lift.androidDown(); pen.feed(event()); lift.androidUp(); pen.feed(event())
+        pen.down(); pen.up()
         assertReported("fed=2", "handled=0", "sdkBegin=0", "sdkEnd=0")
         assertFalse(ink.down); assertEquals(0, ink.count); assertTrue(frameRequests.isEmpty())
     }
@@ -76,23 +79,62 @@ class RawPenCallbackTest {
 
     @Test fun reproduceTwoContactsWithTheFirstSdkEndMissing() {
         val (pen, callback) = attach(ink.newSession())
-        lift.androidDown(); pen.feed(event()); callback.onBeginRawDrawing(false, a)
-        lift.androidUp(); pen.feed(event()) // no SDK END for this contact
+        pen.down(); callback.onBeginRawDrawing(false, a)
+        pen.up() // no SDK END for this contact
         assertTrue(ink.down); assertEquals(0, ink.count)
-        lift.androidDown(); pen.feed(event()); callback.onBeginRawDrawing(false, b)
+        pen.down(); assertFalse(ink.down); callback.onBeginRawDrawing(false, b)
         callback.onRawDrawingTouchPointListReceived(TouchPointList(listOf(b)))
-        lift.androidUp(); pen.feed(event()); callback.onEndRawDrawing(false, b)
+        pen.up(); callback.onEndRawDrawing(false, b)
         assertReported("fed=4", "sdkBegin=2", "sdkEnd=1", "sdkListPoints=1")
-        assertEquals(1, ink.count); assertEquals(1, ink.listCount); assertEquals(0L, ink.discardedDrafts)
-        assertEquals("second one-point list should be its own dot", 1, ink.takeFrame(true)!!.strokes.single().points.size)
+        callback.onEndRawDrawing(false, b); callback.onPenUpRefresh(null); settle()
+        assertEquals(1, ink.count); assertEquals(1, ink.listCount); assertEquals(1L, ink.discardedDrafts)
+        assertEquals(listOf(true), frameRequests)
+        assertEquals(listOf(Sample(4.0, 5.0, 6f, 20)), frames.single().strokes.single().points)
+    }
+
+    @Test fun sdkBeginAndListBeforeAndroidRecontactKeepOnlyTheNewSuffixAndEarlierCommit() {
+        val (pen, callback) = attach(ink.newSession())
+        callback.onBeginRawDrawing(false, a); callback.onEndRawDrawing(false, a) // valid SDK-only dot
+        pen.down(); callback.onBeginRawDrawing(false, a); pen.up() // missing END
+        callback.onBeginRawDrawing(false, null)
+        callback.onRawDrawingTouchPointListReceived(TouchPointList(listOf(b)))
+        pen.down(); pen.up(); callback.onEndRawDrawing(false, null)
+        callback.onPenUpRefresh(null)
+        assertEquals(1L, ink.discardedDrafts); assertEquals(1, ink.listCount)
+        assertEquals(listOf(true, true), frameRequests)
+        assertEquals(listOf(Sample(1.0, 2.0, 3f, 10), Sample(4.0, 5.0, 6f, 20)),
+            frames.single().strokes.map { it.points.single() })
+    }
+
+    @Test fun earlySdkBeginKeepsItsMovesButNotThePreviousContactsList() {
+        val (pen, callback) = attach(ink.newSession())
+        pen.down(); callback.onBeginRawDrawing(false, a)
+        callback.onRawDrawingTouchPointListReceived(TouchPointList(listOf(a))); pen.up()
+        callback.onBeginRawDrawing(false, b)
+        callback.onRawDrawingTouchPointMoveReceived(TouchPoint(7f, 8f, 9f, 0f, 30L))
+        pen.down(); callback.onEndRawDrawing(false, null); pen.up(); settle()
+        assertEquals(0, ink.listCount); assertEquals(1L, ink.discardedDrafts)
+        assertEquals(listOf(Sample(4.0, 5.0, 6f, 20), Sample(7.0, 8.0, 9f, 30)),
+            frames.single().strokes.single().points)
+    }
+
+    @Test fun sdkFirstContactAndRepeatedBeginWithoutRecontactKeepTheMoveStream() {
+        val (pen, callback) = attach(ink.newSession())
+        callback.onBeginRawDrawing(false, a); callback.onRawDrawingTouchPointMoveReceived(b)
+        pen.down(); callback.onBeginRawDrawing(false, b)
+        pen.up(); callback.onBeginRawDrawing(false, b) // queued repeat, not a confirmed new contact
+        callback.onEndRawDrawing(false, b); callback.onPenUpRefresh(null)
+        assertEquals(0L, ink.discardedDrafts); assertEquals(listOf(true), frameRequests)
+        assertEquals(listOf(Sample(1.0, 2.0, 3f, 10), Sample(4.0, 5.0, 6f, 20)),
+            frames.single().strokes.single().points)
     }
 
     @Test fun emptyEndReleasesAnAlreadyReadyFrameOnce() {
-        val (_, callback) = attach(ink.newSession())
+        val (pen, callback) = attach(ink.newSession())
         callback.onBeginRawDrawing(false, a); callback.onEndRawDrawing(false, a)
-        lift.androidDown(); callback.onBeginRawDrawing(false, null)
+        pen.down(); callback.onBeginRawDrawing(false, null)
         settle() // A's one-shot timeout fires during B
-        lift.androidUp(); submitLiftIfIdle() // B's SDK draft is still open
+        pen.up() // B's SDK draft is still open
         assertTrue(lift.pending); assertTrue(frames.isEmpty())
         callback.onEndRawDrawing(false, null)
         assertFalse(ink.down); assertFalse("empty END left A's ready frame pending", lift.pending)

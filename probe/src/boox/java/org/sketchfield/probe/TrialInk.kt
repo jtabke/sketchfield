@@ -39,6 +39,8 @@ internal class TrialInk {
     private class Draft(val pose: Pose, val first: Sample?) {
         val stream = ArrayList<Sample>()
         var authoritative: List<Sample>? = null
+        var sawContactUp = false
+        var afterUpBegin: Draft? = null
     }
 
     private val camera = Camera()
@@ -66,6 +68,14 @@ internal class TrialInk {
         return true
     }
 
+    @Synchronized fun contactUp(id: Long) { if (id == epoch) draft?.sawContactUp = true }
+
+    @Synchronized fun contactDown(id: Long) {
+        // DOWN alone may be the Android side of an SDK draft that just began.
+        val old = draft ?: return
+        if (old.sawContactUp && discardDraft(id)) draft = old.afterUpBegin
+    }
+
     // Old callbacks cannot commit into a new viewport, even if the SDK delivers a late END.
     @Synchronized fun newSession(): Long {
         discardDraft(epoch)
@@ -79,13 +89,16 @@ internal class TrialInk {
     @Synchronized fun begin(id: Long, p: Nib?, preview: Boolean): Boolean {
         if (id != epoch) return false
         val d = draft ?: Draft(pose, p?.let(pose::sample)).also { draft = it }
-        // Some firmware repeats BEGIN. Do not start a second stroke or lose earlier points.
+        // After an observed UP, this may be a repeated BEGIN or the next SDK BEGIN ahead of
+        // Android DOWN. Keep its SDK suffix separately until DOWN confirms a new contact.
+        if (d.sawContactUp && d.afterUpBegin == null) d.afterUpBegin = Draft(d.pose, p?.let(d.pose::sample))
         if (p != null) append(d, p, preview)
         return true
     }
 
     private fun append(d: Draft, p: Nib, preview: Boolean) {
         val s = d.pose.sample(p)
+        d.afterUpBegin?.stream?.let { if (s != it.lastOrNull()) it.add(s) }
         val previous = d.stream.lastOrNull()
         if (s == previous) return // timestamp alone is not a duplicate test
         d.stream.add(s)
@@ -100,7 +113,7 @@ internal class TrialInk {
         val d = draft ?: return
         if (id != epoch) return
         val copied = points.map(d.pose::sample) // consume SDK-backed iteration before its callback returns
-        if (copied.isNotEmpty()) d.authoritative = copied
+        if (copied.isNotEmpty()) { d.authoritative = copied; d.afterUpBegin?.authoritative = copied }
     }
 
     @Synchronized fun end(id: Long, p: Nib?, preview: Boolean): Boolean {

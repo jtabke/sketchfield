@@ -1,18 +1,21 @@
-<resources>
+<resources xmlns:tools="http://schemas.android.com/tools">
     <string name="app_name">Sketchfield</string>
     <string name="temporary_sketch">Test only</string>
     <string name="recovered_title">Test copy</string>
     <string name="more_actions">More actions</string>
-    <string name="overview">Overview</string>
-    <string name="backup_heading">Experimental backup · synthetic ink only</string>
-    <string name="export_saved">Export Saved r%1$d to new file…</string>
-    <string name="export_disabled">Export needs an acknowledged Saved revision</string>
-    <string name="restore_copy">Restore backup as separate copy…</string>
-    <string name="open_copy">Open recovered copy</string>
+    <string name="overview">Overview: fit all marks</string>
+    <string name="editor_pen_title">%1$s\n%2$s</string>
+    <!-- Only the BOOX variant has backend labels. This array is a variant overlay, not a translation. -->
+    <string-array name="editor_pen_labels" tools:ignore="InconsistentArrays" />
+    <string name="backup_heading">Test backups only</string>
+    <string name="export_saved">Export Saved r%1$d…</string>
+    <string name="export_disabled">Export needs Saved</string>
+    <string name="restore_copy">Restore as copy…</string>
+    <string name="open_copy">Open test copy</string>
     <string name="back_to_original">Return to original</string>
     <string name="backup_busy">Backup operation in progress</string>
     <string name="export_ok">Verified backup of Saved r%1$d.</string>
-    <string name="restore_ok">Restored r%1$d. Choose Open recovered copy. Original unchanged.</string>
+    <string name="restore_ok">Restored r%1$d. Choose Open test copy. Original unchanged.</string>
     <string name="export_changed">Saved revision changed. Choose Export again.</string>
     <string name="export_not_empty">Destination is not empty. Choose a new file.</string>
     <string name="export_failed">Backup not verified. A partial file may remain. Retry with a new file.</string>
@@ -23,12 +26,11 @@
     <string name="picker_canceled">Canceled. No transfer started.</string>
     <string name="inactive">Inactive</string>
     <string name="opening">Opening…</string>
-    <string name="open_failed">Open failed</string>
+    <string name="open_failed">Open failed\n<u>Retry</u></string>
     <string name="new_sheet">Use nib</string>
-    <string name="unsaved">Unsaved</string>
-    <string name="save_failed">Save failed</string>
+    <string name="unsaved">Not saved</string>
+    <string name="save_failed">Save failed\n<u>Retry</u></string>
     <string name="saved">Saved</string>
-    <string name="retry">Retry</string>
     <string name="undo">Undo</string>
     <string name="redo">Redo</string>
     <string name="sheet_description">Sketch area. Draw with the nib. Use the pen eraser to remove whole strokes. Pan or pinch to zoom with two fingers.</string>

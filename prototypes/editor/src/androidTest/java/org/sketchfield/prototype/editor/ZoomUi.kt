@@ -38,7 +38,7 @@ internal fun RedrawCheck.checkZoom(): String {
     val at = grid(activity)
     val origin = bounds(activity, R.id.sheet)
     val undo = bounds(activity, R.id.undo)
-    val redo = bounds(activity, R.id.redo)
+    val ui = EditorUi(this)
     val old = at(3, 4)
     val now = at(7, 7)
     val keep = now.shift(12, 14) // At 2×, full-pressure ink radius 6 + eraser radius 8 = 14 view px.
@@ -103,12 +103,13 @@ internal fun RedrawCheck.checkZoom(): String {
     interrupted("pause") { runOnMainSync { callActivityOnPause(activity); callActivityOnResume(activity) } }
     runOnMainSync {
         check(app.session.acknowledged == revision)
-        check(activity.findViewById<View>(R.id.undo).isEnabled && activity.findViewById<View>(R.id.redo).isEnabled)
+        check(activity.findViewById<View>(R.id.undo).isEnabled)
     }
+    ui.checkRedo(activity, enabled = true)
     check(before.contentEquals(Files.readAllBytes(file)) && exported.contentEquals(backup(revision))) {
         "Navigation changed the Saved checkpoint or the exported backup"
     }
-    edit { tap(redo) }
+    edit { ui.redo(activity) }
     expect("Redo still adds the same world dot", crossing + keep + at(9, 9), listOf(old))
     edit { tap(undo) }
     expect("Undo removes only the redone dot", crossing + keep, listOf(at(9, 9)))

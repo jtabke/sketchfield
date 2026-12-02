@@ -5,12 +5,14 @@ import android.accessibilityservice.AccessibilityServiceInfo
 import android.app.Activity
 import android.os.SystemClock
 import android.provider.DocumentsContract
+import android.view.KeyEvent
 import android.view.MotionEvent.TOOL_TYPE_STYLUS as NIB
 import android.view.View
 import android.view.accessibility.AccessibilityNodeInfo as Node
 import org.sketchfield.prototype.checkpoint.PrototypeCheckpoint
 import java.io.DataInputStream
 import java.nio.file.Files
+import java.util.concurrent.FutureTask
 
 /** Drive the real toolbar, overflow and API 31 document picker, not an intercepted Intent. */
 internal class EditorUi(val runner: RedrawCheck) {
@@ -46,13 +48,35 @@ internal class EditorUi(val runner: RedrawCheck) {
     fun select(label: String) = click(await(label) {
         it.isVisibleToUser && it.text?.toString().equals(label, ignoreCase = true) && button(it) != null
     })
-    fun toolbarAction(activity: Activity, id: Int, label: Int) {
-        var shown = false
-        runner.runOnMainSync { shown = activity.findViewById<View>(id).isShown }
-        if (shown) runner.tap(runner.bounds(activity, id)) else {
-            runner.tap(runner.bounds(activity, R.id.more))
-            select(runner.targetContext.getString(label))
-        }
+    fun undo(activity: Activity) = runner.tap(runner.bounds(activity, R.id.undo))
+
+    fun more(activity: Activity) = runner.tap(runner.bounds(activity, R.id.more))
+
+    fun redo(activity: Activity) {
+        more(activity)
+        select(runner.targetContext.getString(R.string.redo))
+        awaitEditor(activity)
+    }
+
+    fun awaitEditor(activity: Activity, focusId: Int? = null) {
+        val until = SystemClock.uptimeMillis() + 5_000
+        do {
+            val focused = FutureTask {
+                activity.hasWindowFocus() && (focusId == null || activity.currentFocus?.id == focusId)
+            }.also(runner::runOnMainSync).get()
+            if (focused) return
+            SystemClock.sleep(20)
+        } while (SystemClock.uptimeMillis() < until)
+        error("Editor did not regain focus after More (expected view ID $focusId)")
+    }
+
+    fun checkRedo(activity: Activity, enabled: Boolean) {
+        more(activity)
+        val label = runner.targetContext.getString(R.string.redo)
+        val node = await(label) { it.text?.toString() == label && it.isVisibleToUser }
+        check((button(node) != null) == enabled) { "Redo enabled when expected $enabled: $node" }
+        runner.sendKeyDownUpSync(KeyEvent.KEYCODE_BACK)
+        awaitEditor(activity)
     }
 
     fun filename(revision: Long): String = await("synthetic filename") { it.className == "android.widget.EditText" }
@@ -170,7 +194,8 @@ internal fun RedrawCheck.checkBackup(coldReopen: Boolean): String {
     check(beforeRestore.contentEquals(Files.readAllBytes(originalFile)))
     expect("restore did not switch the original", listOf(line, originalDot), listOf(copyDot))
     val recovered = openCopy()
-    runOnMainSync { check(!recovered.findViewById<View>(R.id.undo).isEnabled && !recovered.findViewById<View>(R.id.redo).isEnabled) }
+    runOnMainSync { check(!recovered.findViewById<View>(R.id.undo).isEnabled) }
+    ui.checkRedo(recovered, enabled = false)
     expect("recovered Saved r1", listOf(line), listOf(originalDot, copyDot))
     contact(NIB, copyDot)
     saved(recovered)

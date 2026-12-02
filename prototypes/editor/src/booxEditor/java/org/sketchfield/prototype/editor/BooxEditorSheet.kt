@@ -9,7 +9,6 @@ import android.util.AttributeSet
 import android.view.MotionEvent
 import android.view.SurfaceHolder
 import android.view.SurfaceView
-import android.widget.TextView
 import org.sketchfield.core.document.StrokeDocument
 import org.sketchfield.core.document.StrokeEraser
 import org.sketchfield.core.ink.BasicPen
@@ -130,14 +129,13 @@ internal class BooxEditorSheet @JvmOverloads constructor(
     }
 
     private fun label() {
-        val title = rootView.findViewById<TextView>(R.id.sheet_title) ?: return
-        val text = resources.getText(when {
+        val toolbar = rootView.findViewById<EditorToolbar>(R.id.toolbar) ?: return
+        toolbar.showPenLabel(when {
             stopped != null -> R.string.raw_stopped
             fallback != null -> R.string.raw_fallback
             preview != null -> R.string.raw_attached
-            else -> R.string.temporary_sketch
-        })
-        if (title.text != text) title.text = text // never update the toolbar on raw MOVEs
+            else -> null
+        }) // never update the toolbar on raw MOVEs
     }
 
     override fun display(document: StrokeDocument?) {

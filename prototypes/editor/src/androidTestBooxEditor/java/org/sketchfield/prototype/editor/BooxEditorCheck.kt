@@ -64,7 +64,7 @@ class BooxEditorCheck : RedrawCheck() {
     override fun onStart() {
         if (!stream) { super.onStart(); return } // existing redraw / checkpoint checks on actual fallback
         val result = try { checkStream(); "PASS: SDK-stream handoff to the editable, saved page (fake preview)" }
-        catch (e: Exception) { "FAIL: ${e.cause ?: e}" }
+        catch (e: Exception) { "FAIL: ${(e.cause ?: e).stackTraceToString()}" }
         finish(if (result.startsWith("PASS:")) Activity.RESULT_OK else Activity.RESULT_CANCELED,
             Bundle().apply { putString(REPORT_KEY_STREAMRESULT, "\n$result\n") })
     }
@@ -91,6 +91,11 @@ class BooxEditorCheck : RedrawCheck() {
         val stray = point(at(4,6), 4096f, 10)
         fun sample(p: PenPoint) = StrokeSample(p.x.toDouble(), p.y.toDouble(), p.timeMs, p.force / 4096f)
         fun stored() = checkNotNull(PrototypeCheckpoint.recover(dir))
+        fun checkTitle(editor: Activity, label: Int) {
+            val text = main { editor.findViewById<TextView>(R.id.sheet_title).text.toString() }
+            check(text == editor.getString(R.string.editor_pen_title, editor.getText(R.string.temporary_sketch), editor.getText(label)))
+            check(bounds(editor, R.id.sheet) == area) { "Pen label moved the writable sheet" }
+        }
         fun diag() = main { sheet.penDiagnostics() }
         fun field(key: String) = diag().substringAfter("$key=").substringBefore(' ')
         fun awaitReader(want: String) {
@@ -105,6 +110,7 @@ class BooxEditorCheck : RedrawCheck() {
             }
         }
         awaitReader("sdk"); waitForIdleSync()
+        checkTitle(activity, R.string.raw_attached)
         val initial = pen
         check(initial.width == 4f)
         val requests = field("requests"); val posts = field("surfacePosts")
@@ -239,7 +245,9 @@ class BooxEditorCheck : RedrawCheck() {
         expect("real page replay after pinch + pan", listOf(at(5,4)), listOf(at(4,3)))
         history(R.id.undo); history(R.id.undo)
         expect("Undo raw vectors", emptyList(), listOf(at(5,4)))
-        history(R.id.redo)
+        val ui = EditorUi(this)
+        editAndSave(activity) { ui.redo(activity) }
+        awaitReader("sdk")
         expect("Redo original vector", listOf(at(5,4)), listOf(at(4,3)))
         check(stored()[0].samples == expected)
         val eraser = point(at(5,4), 1024f, 22)
@@ -249,7 +257,6 @@ class BooxEditorCheck : RedrawCheck() {
         val before = stored()
         check(before.strokeCount == 1 && before[0].samples == expected)
 
-        val ui = EditorUi(this)
         uiAutomation.serviceInfo = uiAutomation.serviceInfo.apply {
             flags = flags or AccessibilityServiceInfo.FLAG_RETRIEVE_INTERACTIVE_WINDOWS
         }
@@ -293,6 +300,7 @@ class BooxEditorCheck : RedrawCheck() {
             failOpen = true
         }
         dismissMore(activity, before.revision, "android")
+        checkTitle(activity, R.string.raw_fallback)
         check(pen !== old && pen.closed && field("fallback").startsWith("attach-"))
         editAndSave(activity) { contact(MotionEvent.TOOL_TYPE_ERASER, at(5,4)) }
         check(stored().let { it.strokeCount == 0 && it.revision == before.revision + 1 })

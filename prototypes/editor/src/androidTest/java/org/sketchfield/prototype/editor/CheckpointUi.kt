@@ -1,7 +1,9 @@
 package org.sketchfield.prototype.editor
 
+import android.accessibilityservice.AccessibilityServiceInfo
 import android.app.Activity
 import android.app.Instrumentation
+import android.graphics.Point
 import android.graphics.Rect
 import android.os.Bundle
 import android.text.Editable
@@ -84,11 +86,9 @@ internal fun RedrawCheck.editAndSave(activity: Activity, change: () -> Unit) = S
 }
 
 private data class ChromeItem(
-    val box: Rect?, val visibility: Int, val text: String?, val description: String?, val clipped: Boolean,
-    val enabled: Boolean, val visibleToUser: Boolean, val click: Boolean,
-) {
-    val name get() = description ?: text
-}
+    val box: Rect, val name: String?, val clipped: Boolean, val role: String,
+    val enabled: Boolean, val visibleToUser: Boolean, val click: Boolean, val focusable: Boolean,
+)
 
 private fun RedrawCheck.chrome(activity: Activity, state: Int, baseline: Map<Int, ChromeItem>? = null): Map<Int, ChromeItem> {
     // A status notification alone does not guarantee its layout has reached a frame.
@@ -111,63 +111,69 @@ private fun RedrawCheck.chrome(activity: Activity, state: Int, baseline: Map<Int
             status.accessibilityLiveRegion == View.ACCESSIBILITY_LIVE_REGION_POLITE) {
             "Expected polite ${activity.getText(state)}; found ${status.text}"
         }
-        listOf(R.id.toolbar, R.id.sheet, R.id.sheet_title, R.id.status, R.id.retry, R.id.undo,
-            R.id.redo, R.id.overview, R.id.more).associateWith { id ->
+        check(activity.findViewById<View>(R.id.overview).tooltipText == activity.getText(R.string.overview))
+        listOf(R.id.toolbar, R.id.sheet, R.id.sheet_title, R.id.undo, R.id.overview, R.id.more, R.id.status).associateWith { id ->
             val view = activity.findViewById<View>(id)
-            val box = if (view.visibility == View.GONE) null else {
-                val (x, y) = IntArray(2).also(view::getLocationOnScreen)
-                Rect(x, y, x + view.width, y + view.height).apply {
-                    if (id == R.id.sheet) set(left + view.paddingLeft, top + view.paddingTop,
-                        right - view.paddingRight, bottom - view.paddingBottom)
-                }
+            val (x, y) = IntArray(2).also(view::getLocationOnScreen)
+            val box = Rect(x, y, x + view.width, y + view.height).apply {
+                if (id == R.id.sheet) set(left + view.paddingLeft, top + view.paddingTop,
+                    right - view.paddingRight, bottom - view.paddingBottom)
             }
+            val visible = Rect()
+            val cutOff = !view.getGlobalVisibleRect(visible) || visible.width() != view.width || visible.height() != view.height
             val label = view as? TextView
             val layout = label?.layout
-            val clipped = view.visibility == View.VISIBLE && layout != null && (layout.lineCount == 0 ||
+            val textClipped = label != null && (layout == null || layout.lineCount == 0 ||
                 layout.height + label.compoundPaddingTop + label.compoundPaddingBottom > label.height ||
                 layout.getLineEnd(layout.lineCount - 1) != layout.text.length ||
                 (0 until layout.lineCount).any { layout.getEllipsisCount(it) != 0 || layout.getLineMax(it) > layout.width + 1 })
             val node = view.createAccessibilityNodeInfo()
-            ChromeItem(box, view.visibility, node.text?.toString(), node.contentDescription?.toString(), clipped,
-                node.isEnabled, node.isVisibleToUser, ACTION_CLICK in node.actionList)
+            ChromeItem(box, (node.contentDescription ?: node.text)?.toString(), cutOff || textClipped,
+                node.className.toString(), node.isEnabled, node.isVisibleToUser, ACTION_CLICK in node.actionList, node.isFocusable)
         }
     }.also(::runOnMainSync).get()
     sendStatus(0, Bundle().apply {
-        putString(Instrumentation.REPORT_KEY_STREAMRESULT, "\n${activity.getText(state)} " +
-            "(font=${activity.resources.configuration.fontScale}): " + items.entries.joinToString { (id, item) ->
-                "${activity.resources.getResourceEntryName(id)}=${item.box?.flattenToString() ?: "gone"}" +
-                    (item.name?.let { " '$it'" } ?: "") + (if (item.clipped) " clipped" else "") +
-                    (if (item.description != null) " described" else "") +
-                    (if (item.visibility == View.INVISIBLE) " invisible" else "") +
+        putString(Instrumentation.REPORT_KEY_STREAMRESULT, "\n${activity.getString(state).replace('\n', '/')} " +
+            "(font=${activity.resources.configuration.fontScale}, density=${activity.resources.displayMetrics.density}): " +
+            items.entries.joinToString { (id, item) ->
+                "${activity.resources.getResourceEntryName(id)}=${item.box.flattenToString()}" +
+                    (item.name?.let { " '${it.replace('\n', '/')}'" } ?: "") + (if (item.clipped) " clipped" else "") +
                     (if (!item.enabled) " disabled" else "") + (if (item.click) " click" else "")
             } + "\n")
     })
-    val retry = items.getValue(R.id.retry)
     val failed = state == R.string.save_failed || state == R.string.open_failed
     val blocked = state == R.string.open_failed || state == R.string.opening
-    val overview = items.getValue(R.id.overview)
-    val more = items.getValue(R.id.more)
     val status = items.getValue(R.id.status)
-    check(!status.clipped && status.visibleToUser && status.name == activity.getString(state)) {
-        "Status was clipped, hidden or mislabeled: $status"
+    check(!status.clipped && status.visibleToUser && status.name == activity.getString(state) &&
+        status.click == failed && status.focusable == failed &&
+        status.role == (if (failed) "android.widget.Button" else "android.widget.TextView")) { "Invalid receipt: $status" }
+    val icons = listOf(R.id.undo to R.string.undo, R.id.overview to R.string.overview, R.id.more to R.string.more_actions)
+    for ((id, label) in icons) with(items.getValue(id)) {
+        check(!clipped && visibleToUser && name == activity.getString(label) && role == "android.widget.ImageButton" && focusable)
+        check(click == enabled && (id != R.id.overview || enabled == !blocked) && (id != R.id.more || enabled))
     }
-    check(items.getValue(R.id.redo).box == null || items.getValue(R.id.undo).box != null) { "Undo overflowed before Redo" }
-    check(retry.name == activity.getString(R.string.retry) && !retry.clipped &&
-        retry.visibility == (if (failed) View.VISIBLE else View.INVISIBLE) &&
-        retry.visibleToUser == failed && retry.enabled == failed && retry.click == failed) { "Invalid Retry: $retry" }
-    check(overview.name.equals(activity.getString(R.string.overview), ignoreCase = true) &&
-        !overview.clipped && overview.visibleToUser && overview.enabled == !blocked && overview.click == !blocked)
-    check(more.name == activity.getString(R.string.more_actions) && more.visibleToUser && more.enabled && more.click)
-    val bar = checkNotNull(items.getValue(R.id.toolbar).box)
-    check(bar.bottom <= checkNotNull(items.getValue(R.id.sheet).box).top)
+    val bar = items.getValue(R.id.toolbar).box
+    val title = items.getValue(R.id.sheet_title)
+    check(bar.bottom == items.getValue(R.id.sheet).box.top && bar.contains(title.box) && !title.clipped && title.visibleToUser)
     val minimum = (activity.resources.displayMetrics.density * 48).roundToInt()
-    val targets = listOf(R.id.retry, R.id.undo, R.id.redo, R.id.overview, R.id.more).mapNotNull { items.getValue(it).box }
+    val iconBoxes = icons.map { (id, _) -> items.getValue(id).box }
+    val targets = iconBoxes + status.box
     check(targets.all { bar.contains(it) && it.width() >= minimum && it.height() >= minimum } &&
-        targets.zipWithNext().all { (a, b) -> a.right <= b.left }) { "Unusable row: $targets in $bar" }
+        targets.sortedBy { it.left }.zipWithNext().all { (a, b) -> a.right <= b.left } &&
+        iconBoxes.all { it.top == iconBoxes.first().top && it.bottom == iconBoxes.first().bottom } &&
+        targets.none { Rect.intersects(it, title.box) }) { "Unusable row: $targets in $bar" }
     if (baseline != null) check(items.mapValues { it.value.box } == baseline.mapValues { it.value.box }) {
         "Chrome or writable sheet moved in ${activity.getText(state)}"
     }
     return items
+}
+
+private fun ChromeItem.checkTitle(activity: Activity, title: Int) {
+    val base = activity.getString(title)
+    val labels = activity.resources.getTextArray(R.array.editor_pen_labels).map {
+        activity.getString(R.string.editor_pen_title, base, it)
+    }
+    check(!clipped && (name == base || name in labels)) { "Invalid sheet identity: $this" }
 }
 
 private fun RedrawCheck.startOpeningSheet(recovered: Boolean = false): Pair<Activity, Map<Int, ChromeItem>> {
@@ -183,6 +189,46 @@ private fun RedrawCheck.startOpeningSheet(recovered: Boolean = false): Pair<Acti
     }
 }
 
+private fun RedrawCheck.checkMoreDismissal(
+    activity: Activity, ui: EditorUi, status: StatusChanges, file: Path, baseline: Map<Int, ChromeItem>, marks: List<Point>,
+) {
+    uiAutomation.serviceInfo = uiAutomation.serviceInfo.apply {
+        flags = flags or AccessibilityServiceInfo.FLAG_RETRIEVE_INTERACTIVE_WINDOWS
+    }
+    val restore = activity.getString(R.string.restore_copy)
+    val more = activity.getString(R.string.more_actions)
+    fun popup() = Rect().also { box ->
+        val item = ui.await("focused More popup") {
+            it.text?.toString() == restore && it.isVisibleToUser && it.window?.isFocused == true
+        }
+        checkNotNull(item.window).getBoundsInScreen(box)
+    }
+    fun focus() = FutureTask { activity.currentFocus?.id }.also(::runOnMainSync).get()
+    val saved = Files.readAllBytes(file)
+    repeat(5) { if (focus() != R.id.more) sendKeyDownUpSync(KeyEvent.KEYCODE_TAB) }
+    check(focus() == R.id.more) { "Keyboard cannot reach More" }
+    sendKeyDownUpSync(KeyEvent.KEYCODE_ENTER)
+    popup()
+    sendKeyDownUpSync(KeyEvent.KEYCODE_BACK)
+    ui.awaitEditor(activity, R.id.more)
+    ui.await("keyboard focus returned to More") { it.contentDescription?.toString() == more && it.isVisibleToUser && it.isFocused }
+
+    ui.more(activity)
+    val menu = popup()
+    val sheet = bounds(activity, R.id.sheet)
+    val outside = Point(sheet.centerX(), (maxOf(sheet.top, menu.bottom) + sheet.bottom) / 2)
+    check(sheet.contains(outside.x, outside.y) && !menu.contains(outside.x, outside.y)) {
+        "Not an outside contact: $outside, sheet=$sheet, More=$menu"
+    }
+    contact(NIB, outside) // Dismiss the actual popup, not a menu item or an app-level callback.
+    ui.await("editor after stylus dismissal") { it.contentDescription?.toString() == more && it.isVisibleToUser }
+    ui.awaitEditor(activity)
+    expect("Back and outside nib dismiss More without ink", marks, listOf(outside))
+    status.expectQuiet()
+    check(saved.contentEquals(Files.readAllBytes(file))) { "More dismissal changed the checkpoint" }
+    chrome(activity, R.string.saved, baseline)
+}
+
 /** Each phase runs in a new target process. Check the toolbar and composed pixels, not a cache. */
 internal fun RedrawCheck.checkCheckpoint(phase: String, directory: Path): String {
     val file = directory.resolve(PrototypeCheckpoint.NAME)
@@ -193,10 +239,10 @@ internal fun RedrawCheck.checkCheckpoint(phase: String, directory: Path): String
     StatusChanges(this, activity).use { status ->
         status.await(if (phase == "checkpoint-draw") R.string.new_sheet else R.string.saved)
         runOnMainSync {
-            check(!activity.findViewById<View>(R.id.undo).isEnabled && !activity.findViewById<View>(R.id.redo).isEnabled) {
-                "A cold open must not reuse the prior edit session"
-            }
+            check(!activity.findViewById<View>(R.id.undo).isEnabled) { "A cold open must not reuse the prior edit session" }
         }
+        val ui = EditorUi(this)
+        ui.checkRedo(activity, enabled = false)
         val at = grid(activity)
         val line = at(3, 4)
         val dot = at(7, 7)
@@ -204,8 +250,7 @@ internal fun RedrawCheck.checkCheckpoint(phase: String, directory: Path): String
         when (phase) {
             "checkpoint-draw" -> {
                 val ready = chrome(activity, R.string.new_sheet, checkNotNull(opening))
-                val title = ready.getValue(R.id.sheet_title)
-                check(!title.clipped && title.name == activity.getString(R.string.temporary_sketch))
+                ready.getValue(R.id.sheet_title).checkTitle(activity, R.string.temporary_sketch)
                 expect("new sheet", emptyList(), listOf(line, dot))
                 contact(NIB, at(2, 4), at(4, 4), via = line, beforeLift = status::expectQuiet)
                 status.await(R.string.saved)
@@ -213,6 +258,7 @@ internal fun RedrawCheck.checkCheckpoint(phase: String, directory: Path): String
                 status.await(R.string.saved)
                 chrome(activity, R.string.saved, ready)
                 expect("acknowledged line and dot", listOf(line, dot), emptyList())
+                checkMoreDismissal(activity, ui, status, file, ready, listOf(line, dot))
             }
             "checkpoint-edit" -> {
                 expect("cold restored both marks", listOf(line, dot), emptyList())
@@ -237,7 +283,7 @@ internal fun RedrawCheck.checkCheckpoint(phase: String, directory: Path): String
                     }
                 }
                 synchronized(PrototypeCheckpoint) {
-                    tap(checkNotNull(failed.getValue(R.id.retry).box)) // Never go through More.
+                    tap(failed.getValue(R.id.status).box) // Message and Retry share the direct target.
                     check(activity.getString(R.string.saved) !in status.await(R.string.unsaved))
                     chrome(activity, R.string.unsaved, saved)
                     check(prior.contentEquals(Files.readAllBytes(file)))
@@ -252,7 +298,7 @@ internal fun RedrawCheck.checkCheckpoint(phase: String, directory: Path): String
                 contact(ERASER, dot)
                 status.await(R.string.saved)
                 expect("erased both original marks", listOf(latest), listOf(line, dot))
-                EditorUi(this).toolbarAction(activity, R.id.undo, R.string.undo)
+                ui.undo(activity)
                 status.await(R.string.saved)
                 expect("saved undo of second erasure", listOf(dot, latest), listOf(line))
             }
@@ -270,27 +316,32 @@ internal fun RedrawCheck.checkOpenFailure(original: Path): String {
     val copyFile = Files.createDirectories(app.sketchDirectory(Sheet.RECOVERED)).resolve(PrototypeCheckpoint.NAME)
     val broken = byteArrayOf(0)
     Files.write(copyFile, broken)
+    val savedOriginal = freshSheet().let { activity ->
+        StatusChanges(this, activity).use { it.await(R.string.saved) }
+        chrome(activity, R.string.saved).also { it.getValue(R.id.sheet_title).checkTitle(activity, R.string.temporary_sketch) }
+    }
     val (copy, opening) = startOpeningSheet(recovered = true)
     StatusChanges(this, copy).use { status ->
         status.await(R.string.open_failed)
         val failed = chrome(copy, R.string.open_failed, opening)
-        val title = failed.getValue(R.id.sheet_title)
-        check(!title.clipped && title.name == copy.getString(R.string.recovered_title))
+        check(failed.mapValues { it.value.box } == savedOriginal.mapValues { it.value.box }) { "Recovered sheet moved the chrome" }
+        failed.getValue(R.id.sheet_title).checkTitle(copy, R.string.recovered_title)
         val at = grid(copy)
         val attempted = at(3, 4)
         contact(NIB, attempted)
         expect("failed open blocks nib edits", emptyList(), listOf(attempted))
         status.expectQuiet()
-        tap(checkNotNull(failed.getValue(R.id.retry).box))
+        tap(failed.getValue(R.id.status).box)
         status.await(R.string.opening)
         status.await(R.string.open_failed)
+        chrome(copy, R.string.open_failed, opening)
         check(Files.readAllBytes(copyFile).contentEquals(broken)) { "Retry wrote over an unreadable copy" }
 
         val saved = Files.readAllBytes(original.resolve(PrototypeCheckpoint.NAME))
         Files.write(copyFile, saved)
         fun focus() = FutureTask { copy.currentFocus?.id }.also(::runOnMainSync).get()
-        repeat(5) { if (focus() != R.id.retry) sendKeyDownUpSync(KeyEvent.KEYCODE_TAB) }
-        check(focus() == R.id.retry) { "Keyboard cannot reach Retry" }
+        repeat(5) { if (focus() != R.id.status) sendKeyDownUpSync(KeyEvent.KEYCODE_TAB) }
+        check(focus() == R.id.status) { "Keyboard cannot reach Retry" }
         sendKeyDownUpSync(KeyEvent.KEYCODE_ENTER)
         status.await(R.string.opening)
         status.await(R.string.saved)

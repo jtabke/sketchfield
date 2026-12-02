@@ -8,83 +8,77 @@
         android:id="@+id/toolbar"
         android:layout_width="match_parent"
         android:layout_height="wrap_content"
-        android:minHeight="48dp"
+        android:background="@color/editor_paper"
+        android:baselineAligned="false"
         android:gravity="center_vertical"
+        android:orientation="horizontal"
         android:paddingStart="8dp"
-        android:paddingEnd="8dp"
-        android:orientation="horizontal">
+        android:paddingEnd="8dp">
 
         <LinearLayout
-            android:layout_width="0dp"
-            android:layout_weight="1"
+            android:id="@+id/toolbar_start"
+            android:layout_width="wrap_content"
             android:layout_height="wrap_content"
-            android:orientation="vertical">
+            android:baselineAligned="false"
+            android:gravity="start|center_vertical"
+            android:orientation="horizontal">
 
             <TextView
+                android:id="@+id/sheet_title"
                 android:layout_width="wrap_content"
                 android:layout_height="wrap_content"
-                android:id="@+id/sheet_title"
-                android:maxLines="1"
-                android:ellipsize="end"
-                android:text="@string/temporary_sketch" />
+                android:gravity="start|center_vertical"
+                android:text="@string/temporary_sketch"
+                android:textColor="@color/editor_ink"
+                android:textDirection="locale" />
 
-            <TextView
-                android:id="@+id/status"
-                android:layout_width="match_parent"
+            <LinearLayout
+                android:id="@+id/toolbar_actions"
+                android:layout_width="wrap_content"
                 android:layout_height="wrap_content"
-                android:accessibilityLiveRegion="polite"
-                android:text="@string/opening" />
+                android:orientation="horizontal">
+
+                <ImageButton
+                    android:id="@+id/undo"
+                    style="@style/EditorAction"
+                    android:contentDescription="@string/undo"
+                    android:src="@drawable/ic_undo"
+                    android:tooltipText="@string/undo" />
+
+                <ImageButton
+                    android:id="@+id/overview"
+                    style="@style/EditorAction"
+                    android:contentDescription="@string/overview"
+                    android:src="@drawable/ic_overview"
+                    android:tooltipText="@string/overview" />
+
+                <ImageButton
+                    android:id="@+id/more"
+                    style="@style/EditorAction"
+                    android:contentDescription="@string/more_actions"
+                    android:src="@drawable/ic_more"
+                    android:tooltipText="@string/more_actions" />
+            </LinearLayout>
         </LinearLayout>
 
-        <Button
-            android:id="@+id/retry"
+        <Space
+            android:layout_width="0dp"
+            android:layout_height="0dp"
+            android:layout_weight="1" />
+
+        <org.sketchfield.prototype.editor.EditorReceipt
+            android:id="@+id/status"
             android:layout_width="wrap_content"
             android:layout_height="wrap_content"
             android:minWidth="48dp"
             android:minHeight="48dp"
-            android:paddingHorizontal="6dp"
-            android:enabled="false"
-            android:visibility="invisible"
-            android:textAllCaps="false"
-            android:text="@string/retry" />
-
-        <Button
-            android:id="@+id/undo"
-            android:layout_width="wrap_content"
-            android:layout_height="wrap_content"
-            android:minWidth="48dp"
-            android:minHeight="48dp"
-            android:text="@string/undo" />
-
-        <Button
-            android:id="@+id/redo"
-            android:layout_width="wrap_content"
-            android:layout_height="wrap_content"
-            android:minWidth="48dp"
-            android:minHeight="48dp"
-            android:text="@string/redo" />
-
-        <Button
-            android:id="@+id/overview"
-            android:background="@android:drawable/btn_default"
-            android:foregroundGravity="center"
-            android:stateListAnimator="@null"
-            android:layout_width="wrap_content"
-            android:layout_height="wrap_content"
-            android:minWidth="48dp"
-            android:minHeight="48dp"
-            android:maxLines="1"
-            android:ellipsize="end"
-            android:text="@string/overview" />
-
-        <ImageButton
-            android:id="@+id/more"
-            android:layout_width="48dp"
-            android:layout_height="48dp"
-            android:background="?android:attr/selectableItemBackgroundBorderless"
-            android:src="@android:drawable/ic_menu_more"
-            android:tint="?android:attr/textColorPrimary"
-            android:contentDescription="@string/more_actions" />
+            android:accessibilityLiveRegion="polite"
+            android:background="@drawable/editor_action_background"
+            android:gravity="end|center_vertical"
+            android:paddingHorizontal="4dp"
+            android:text="@string/opening"
+            android:textColor="@color/editor_ink"
+            android:textDirection="locale" />
     </org.sketchfield.prototype.editor.EditorToolbar>
 
     <include layout="@layout/editor_sheet" />

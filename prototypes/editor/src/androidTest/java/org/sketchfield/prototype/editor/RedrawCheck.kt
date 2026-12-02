@@ -76,7 +76,7 @@ open class RedrawCheck : Instrumentation() {
             }
             finish(Activity.RESULT_OK, message("PASS: $pass"))
         } catch (e: Exception) {
-            finish(Activity.RESULT_CANCELED, message("FAIL: ${e.cause ?: e}"))
+            finish(Activity.RESULT_CANCELED, message("FAIL: ${(e.cause ?: e).stackTraceToString()}"))
         }
     }
 
@@ -95,14 +95,14 @@ open class RedrawCheck : Instrumentation() {
         // At full pressure the ink radius is 3 px. This dot sits just outside the 8 + 3 px reach.
         fun neighbor(p: Point) = Point(p.x, p.y + 15)
         val undo = bounds(activity, R.id.undo)
-        val redo = bounds(activity, R.id.redo)
+        val ui = EditorUi(this)
         expect("empty", emptyList(), listOf(a, b))
         contact(NIB, at(2, 3), at(4, 3), via = a)
         contact(NIB, at(7, 2), at(7, 4), via = b)
         expect("draw two", listOf(a, b), emptyList())
         tap(undo)
         expect("undo ink", listOf(a), listOf(b))
-        tap(redo)
+        ui.redo(activity)
         expect("redo ink", listOf(a, b), emptyList())
         contact(NIB, dot)
         contact(NIB, neighbor(dot))
@@ -129,8 +129,8 @@ open class RedrawCheck : Instrumentation() {
         expect("cancel restores preview", all, noTrail)
         contact(ERASER, at(1, 3), at(10, 3)) // Same sweep at the pre-pan position: must miss.
         expect("old location misses", all, old)
-        runOnMainSync { check(activity.findViewById<View>(R.id.redo).isEnabled) { "Cancel or miss cleared Redo" } }
-        tap(redo)
+        ui.checkRedo(activity, enabled = true)
+        ui.redo(activity)
         expect("redo survived cancel and miss", listOf(keep), hits + noTrail)
 
         val ink = listOf(at(2, 9), at(5, 9), at(9, 9))

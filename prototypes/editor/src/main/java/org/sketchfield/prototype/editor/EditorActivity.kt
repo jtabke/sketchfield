@@ -5,9 +5,7 @@ import android.content.ActivityNotFoundException
 import android.content.Intent
 import android.os.Bundle
 import android.view.View
-import android.widget.Button
 import android.widget.PopupMenu
-import android.widget.TextView
 import java.io.FileDescriptor
 import java.io.PrintWriter
 import org.sketchfield.core.document.StrokeDocument
@@ -21,9 +19,8 @@ open class EditorActivity : Activity() {
     private var exportRevision = -1L
     private lateinit var sheet: EditorPane
     private lateinit var toolbar: EditorToolbar
-    private lateinit var overview: Button
-    private lateinit var undo: Button
-    private lateinit var redo: Button
+    private lateinit var overview: View
+    private lateinit var undo: View
     private var attachment: Attachment? = null
 
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -34,15 +31,13 @@ open class EditorActivity : Activity() {
         overview = findViewById(R.id.overview)
         overview.setOnClickListener { sheet.overview() }
         undo = findViewById(R.id.undo)
-        redo = findViewById(R.id.redo)
-        if (slot == Sheet.RECOVERED) findViewById<TextView>(R.id.sheet_title).setText(R.string.recovered_title)
+        if (slot == Sheet.RECOVERED) toolbar.showRecoveredTitle()
         picker = savedInstanceState?.getInt("picker") ?: 0
         exportRevision = savedInstanceState?.getLong("exportRevision", -1L) ?: -1L
         findViewById<View>(R.id.more).setOnClickListener(::showMenu)
         sheet.page.commitEdit = { change -> attachment?.edit(change) }
-        findViewById<View>(R.id.retry).setOnClickListener { attachment?.retry() }
+        toolbar.onRetry = { attachment?.retry() }
         undo.setOnClickListener { history(StrokeDocument::undo) }
-        redo.setOnClickListener { history(StrokeDocument::redo) }
     }
 
     private fun showMenu(anchor: View) {
@@ -52,14 +47,10 @@ open class EditorActivity : Activity() {
         val ready = !transfers.busy && picker == 0
         val popup = PopupMenu(this, anchor)
         with(popup.menu) {
-            fun overflow(button: Button) {
-                if (button.visibility == View.GONE) add(button.text).apply {
-                    isEnabled = button.isEnabled
-                    setOnMenuItemClickListener { button.performClick() }
-                }
+            add(R.string.redo).apply {
+                isEnabled = editor.document?.canRedo == true
+                setOnMenuItemClickListener { history(StrokeDocument::redo); true }
             }
-            overflow(undo)
-            overflow(redo)
             add(R.string.backup_heading).isEnabled = false
             add(revision?.let { getString(R.string.export_saved, it) } ?: getString(R.string.export_disabled)).apply {
                 isEnabled = ready && revision != null
@@ -137,7 +128,6 @@ open class EditorActivity : Activity() {
         sheet.display(doc)
         overview.isEnabled = doc != null
         undo.isEnabled = doc?.canUndo == true
-        redo.isEnabled = doc?.canRedo == true
         toolbar.display(editor.status)
     }
 

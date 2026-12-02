@@ -1,7 +1,11 @@
 <resources>
     <string name="app_name">Sketchfield BOOX Editor Lab</string>
-    <string name="temporary_sketch">BOOX lab · Test marks only</string>
-    <string name="raw_attached">SDK attached · Test marks only</string>
-    <string name="raw_fallback">Android pen · BOOX lab</string>
-    <string name="raw_stopped">Pen stopped · Check lab</string>
+    <string name="raw_attached">SDK pen</string>
+    <string name="raw_fallback">Android pen</string>
+    <string name="raw_stopped">Pen error</string>
+    <string-array name="editor_pen_labels">
+        <item>@string/raw_attached</item>
+        <item>@string/raw_fallback</item>
+        <item>@string/raw_stopped</item>
+    </string-array>
 </resources>

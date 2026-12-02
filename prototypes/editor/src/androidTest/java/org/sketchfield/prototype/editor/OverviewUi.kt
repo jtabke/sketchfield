@@ -66,7 +66,7 @@ internal fun RedrawCheck.checkOverview(): String {
         val label = targetContext.getString(R.string.overview)
         val node = ui.await(label) {
             (it.contentDescription ?: it.text)?.toString().equals(label, ignoreCase = true) &&
-                it.isVisibleToUser && it.isClickable && it.isEnabled && it.className == "android.widget.Button"
+                it.isVisibleToUser && it.isClickable && it.isEnabled && it.className == "android.widget.ImageButton"
         }
         val button = Rect().also(node::getBoundsInScreen)
         val target = (targetContext.resources.displayMetrics.density * 48).roundToInt()
@@ -76,8 +76,8 @@ internal fun RedrawCheck.checkOverview(): String {
         if (accessibilityClick) check(node.performAction(Node.ACTION_CLICK)) else tap(button)
         waitForIdleSync()
     }
-    fun undo() = ui.toolbarAction(activity, R.id.undo, R.string.undo)
-    fun redo() = ui.toolbarAction(activity, R.id.redo, R.string.redo)
+    fun undo() = ui.undo(activity)
+    fun redo() = ui.redo(activity)
     fun edit(change: () -> Unit) = editAndSave(activity, change)
     fun stored() = checkNotNull(PrototypeCheckpoint.recover(dir)).snapshot()
     val at = grid(activity)
@@ -93,9 +93,11 @@ internal fun RedrawCheck.checkOverview(): String {
     edit(::undo)
     val baseline = stored()
     val order = baseline.strokes.map { it.id to it.samples }
-    check(order.map { it.first } == listOf(1L, 2L, 3L) && order[1].second.first().x < 0)
+    check(order.map { it.first } == listOf(1L, 2L, 3L) && order[1].second.first().x < 0) {
+        "Overview fixture lost its left-of-origin dot or stroke order: ${order.map { (id, samples) -> id to samples.first().x }}"
+    }
     val before = Files.readAllBytes(file)
-    check(before.contentEquals(exportedBytes(dir, baseline.revision)))
+    check(before.contentEquals(exportedBytes(dir, baseline.revision))) { "Fixture export differs from Saved" }
 
     val events = SheetEvents(activity)
     val rubber = Pointer(12, ERASER, dot)
@@ -118,15 +120,12 @@ internal fun RedrawCheck.checkOverview(): String {
     check(abs((ink.left - writable.left) - margin) <= 2 && abs((writable.right - ink.right) - margin) <= 2 &&
         ink.top - writable.top >= margin - 2 && writable.bottom - ink.bottom >= margin - 2 &&
         abs(ink.exactCenterY() - writable.exactCenterY()) <= 2) { "Paint $ink not fitted to $writable" }
-    var savedWithRedo = false
-    var redoInMenu = false
     runOnMainSync {
-        val redoButton = activity.findViewById<View>(R.id.redo)
-        redoInMenu = !redoButton.isShown
-        savedWithRedo = app.session.acknowledged == baseline.revision && redoButton.isEnabled &&
+        check(app.session.acknowledged == baseline.revision &&
             activity.findViewById<TextView>(R.id.status).text.toString() == targetContext.getString(R.string.saved)
+        ) { "Overview changed the save state" }
     }
-    check(savedWithRedo) { "Overview changed the save state or cleared Redo" }
+    ui.checkRedo(activity, enabled = true)
     check(before.contentEquals(Files.readAllBytes(file)) && before.contentEquals(exportedBytes(dir, baseline.revision)))
     edit(::redo)
     val redone = stored()
@@ -141,5 +140,5 @@ internal fun RedrawCheck.checkOverview(): String {
     expect("Undo at the fitted camera", keep + hit, emptyList())
     check(stored().strokes.map { it.id to it.samples } == order)
     return "one-tap Overview of off-screen ink, fitted erase/ordered Undo and unchanged navigation-only saves " +
-        "(writable=$writable, ink=$ink; Redo in ${if (redoInMenu) "More" else "row"})"
+        "(writable=$writable, ink=$ink; direct Undo, Redo in More)"
 }

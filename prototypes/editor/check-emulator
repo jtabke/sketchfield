@@ -27,6 +27,7 @@ if [[ $check == checkpoint-cost ]]; then
     for size in 1000 10000; do
         run cost-seed -e size "$size"
         run cost-save -e size "$size"
+        run cost-writer -e size "$size"
     done
     cold=()
     for ((i=0; i<20; i++)); do

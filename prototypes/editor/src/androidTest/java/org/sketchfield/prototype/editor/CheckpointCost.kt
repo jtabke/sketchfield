@@ -12,14 +12,17 @@ import android.text.Editable
 import android.text.TextWatcher
 import android.view.MotionEvent
 import android.view.View
+import android.view.ViewTreeObserver
 import android.view.Window
 import android.widget.TextView
 import org.sketchfield.core.document.StrokeDocument
+import org.sketchfield.core.ink.StrokeSample
 import org.sketchfield.fixtures.checkReplayPrefix
 import org.sketchfield.fixtures.populateReplayScene
 import org.sketchfield.prototype.checkpoint.PrototypeCheckpoint
 import java.nio.file.Files
 import java.util.Locale
+import java.util.concurrent.CountDownLatch
 import java.util.concurrent.FutureTask
 import java.util.concurrent.LinkedBlockingQueue
 import java.util.concurrent.TimeUnit
@@ -34,15 +37,24 @@ private fun now() = SystemClock.elapsedRealtimeNanos()
 private fun ms(ns: Long) = String.format(Locale.ROOT, "%.3f", ns / 1e6)
 private fun <T> RedrawCheck.main(block: () -> T): T = FutureTask(block).also { runOnMainSync(it) }.get()
 
+private fun <T> List<T>.ranks(select: (T) -> Long): String {
+    val sorted = map(select).sorted()
+    fun rank(p: Double) = ms(sorted[ceil(size * p).toInt() - 1])
+    return "${rank(0.50)}/${rank(0.95)}"
+}
+
 private class Lift {
     var inject = 0L
     var enter = 0L
     var exit = 0L
     var upCpu = 0L
+    var queuedCpu = 0L
     var begin = 0L
     var end = 0L
     var captureCpu = 0L
     var label = 0L
+    var commit = 0L
+    val committed = CountDownLatch(1)
 }
 
 private data class Status(val label: String, val acknowledged: Long?, val time: Long)
@@ -55,16 +67,32 @@ private class Meter(val activity: Activity, app: UiCheckApplication) {
     val sheet = activity.findViewById<View>(R.id.sheet)
     private val original = activity.window.callback
     var lift: Lift? = null // main thread only
+    private val saved = activity.getString(R.string.saved)
+    private var forFrame: Lift? = null
+    private val beforeDraw = ViewTreeObserver.OnPreDrawListener {
+        forFrame?.let { t ->
+            if (status.text.toString() == saved) {
+                forFrame = null
+                status.viewTreeObserver.registerFrameCommitCallback { t.commit = now(); t.committed.countDown() }
+            }
+        }
+        true
+    }
     private val watch = object : TextWatcher {
         override fun beforeTextChanged(s: CharSequence?, start: Int, count: Int, after: Int) {}
         override fun afterTextChanged(s: Editable?) {}
         override fun onTextChanged(s: CharSequence, start: Int, before: Int, count: Int) {
             val at = now()
-            statuses.add(Status(s.toString(), app.session.acknowledged, at))
+            val label = s.toString()
+            if (label == saved) forFrame = lift
+            // Reading the initial Opening label must not start the session ourselves.
+            val ack = if (label == activity.getString(R.string.opening)) null else app.session.acknowledged
+            statuses.add(Status(label, ack, at))
         }
     }
 
     init {
+        status.viewTreeObserver.addOnPreDrawListener(beforeDraw)
         status.addTextChangedListener(watch)
         watch.onTextChanged(status.text, 0, 0, status.length())
         activity.window.callback = object : Window.Callback by original {
@@ -75,11 +103,13 @@ private class Meter(val activity: Activity, app: UiCheckApplication) {
                 // The real session posts its capture during UP. Enclose it (including submission to
                 // the single writer) in two main-queue markers, not a second call to snapshot().
                 var cpu = 0L
-                handler.post { t.begin = now(); cpu = Debug.threadCpuTimeNanos() }
+                var exitCpu = 0L
+                handler.post { t.begin = now(); cpu = Debug.threadCpuTimeNanos(); t.queuedCpu = cpu - exitCpu }
                 t.enter = now()
                 val startCpu = Debug.threadCpuTimeNanos()
                 val handled = original.dispatchTouchEvent(event)
-                t.upCpu = Debug.threadCpuTimeNanos() - startCpu
+                exitCpu = Debug.threadCpuTimeNanos()
+                t.upCpu = exitCpu - startCpu
                 t.exit = now()
                 handler.post { t.captureCpu = Debug.threadCpuTimeNanos() - cpu; t.end = now() }
                 return handled
@@ -98,6 +128,7 @@ private class Meter(val activity: Activity, app: UiCheckApplication) {
     }
 
     fun remove() {
+        status.viewTreeObserver.removeOnPreDrawListener(beforeDraw)
         status.removeTextChangedListener(watch)
         activity.window.callback = original
     }
@@ -126,6 +157,32 @@ internal fun RedrawCheck.checkCheckpointCost(phase: String, size: Int, report: (
         return "seed=$size sha256=$hash bytes=${Files.size(file)}"
     }
 
+    if (phase == "cost-writer") {
+        // Attribution only, separate from the Activity measurement. Replace equal-sized valid ink.
+        val dir = app.sketchDirectory()
+        val doc = checkNotNull(PrototypeCheckpoint.recover(dir))
+        checkReplayPrefix(doc, size)
+        var base = doc.revision
+        val times = ArrayList<LongArray>()
+        repeat(WARMUPS + RUNS) { i ->
+            doc.addStroke(listOf(StrokeSample(0.0, 0.0, 0L, 1f)))
+            doc.undo()
+            val capture = doc.snapshot()
+            val edges = LongArray(4)
+            edges[0] = now()
+            base = PrototypeCheckpoint.save(dir, base, capture, openStage = {
+                edges[1] = now()
+                Files.newOutputStream(it)
+            }, atMove = { fence, _ -> if (fence == PrototypeCheckpoint.MoveFence.BEFORE) edges[2] = now() })
+            edges[3] = now()
+            if (i >= WARMUPS) times.add(edges)
+        }
+        report("WRITER size=$size warmups=$WARMUPS n=$RUNS p50/p95 ms: " +
+            "lockValidateOldCreateStage=${times.ranks { it[1] - it[0] }} " +
+            "writeCloseVerify=${times.ranks { it[2] - it[1] }} moveReturn=${times.ranks { it[3] - it[2] }}")
+        return "$phase size=$size"
+    }
+
     val cold = phase == "cost-cold"
     val processStart = Process.getStartElapsedRealtime() * 1_000_000 // Same clock, ms resolution.
     // Do not wait for startActivitySync's animation/idle barrier before trying the first mark.
@@ -151,6 +208,8 @@ internal fun RedrawCheck.checkCheckpointCost(phase: String, size: Int, report: (
     val viewport = main {
         // All 100 home strokes fit; even the nearest offscreen stroke starts at x >= 1024.
         check(meter.sheet.width in (X + 1)..1000 && meter.sheet.height > Y)
+        val label = activity.findViewById<TextView>(R.id.status)
+        check(label.isShown && label.isHardwareAccelerated && label.width >= label.paint.measureText(label.text.toString()))
         check(!activity.findViewById<View>(R.id.undo).isEnabled)
         "${meter.sheet.width}x${meter.sheet.height}"
     }
@@ -164,6 +223,7 @@ internal fun RedrawCheck.checkCheckpointCost(phase: String, size: Int, report: (
         val saved = meter.await(R.string.saved)
         check(saved.acknowledged == base + 1)
         t.label = saved.time
+        check(t.committed.await(TIMEOUT_MS, TimeUnit.MILLISECONDS) && t.commit >= t.label) { "No Saved frame committed" }
         check(t.inject <= t.enter && t.enter <= t.exit && t.exit <= t.begin && t.begin <= t.end && t.end <= t.label)
         if (cold) {
             // Stop at UP return; the changed revision and exact post-save records prove it took.
@@ -180,16 +240,12 @@ internal fun RedrawCheck.checkCheckpointCost(phase: String, size: Int, report: (
         check(meter.await(R.string.saved).acknowledged == base) // Same 100 visible before each lift/start.
     }
     if (!cold) {
-        fun ranks(select: (Lift) -> Long): String {
-            val values = lifts.map(select).sorted()
-            fun rank(p: Double) = ms(values[ceil(values.size * p).toInt() - 1])
-            return "${rank(0.50)}/${rank(0.95)}"
-        }
         report("SAVE size=$size viewport=$viewport warmups=$WARMUPS n=$RUNS p50/p95 ms: " +
-            "liftToSaved=${ranks { it.label - it.inject }} UP=${ranks { it.exit - it.enter }} " +
-            "upCPU=${ranks { it.upCpu }} queued=${ranks { it.begin - it.exit }} " +
-            "captureBracket=${ranks { it.end - it.begin }} captureCPU=${ranks { it.captureCpu }} " +
-            "tailToLabel=${ranks { it.label - it.end }}")
+            "liftToSaved=${lifts.ranks { it.label - it.inject }} UP=${lifts.ranks { it.exit - it.enter }} " +
+            "upCPU=${lifts.ranks { it.upCpu }} queued=${lifts.ranks { it.begin - it.exit }} " +
+            "queuedCPU=${lifts.ranks { it.queuedCpu }} captureBracket=${lifts.ranks { it.end - it.begin }} captureCPU=${lifts.ranks { it.captureCpu }} " +
+            "tailToLabel=${lifts.ranks { it.label - it.end }} labelToFrame=${lifts.ranks { it.commit - it.label }} " +
+            "liftToFrame=${lifts.ranks { it.commit - it.inject }}")
     }
     main { meter.remove(); activity.finish() }
     return "$phase size=$size finalAcknowledged=$base"

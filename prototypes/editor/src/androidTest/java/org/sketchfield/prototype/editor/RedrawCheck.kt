@@ -66,7 +66,7 @@ class RedrawCheck : Instrumentation() {
                     "pen erase, undo/redo, pan and return to nib"
                 }
                 "checkpoint-draw", "checkpoint-edit", "checkpoint-reopen" -> checkCheckpoint(mode, scratch())
-                "cost-seed", "cost-save", "cost-cold" -> checkCheckpointCost(mode, size) { sendStatus(0, message(it)) }
+                "cost-seed", "cost-save", "cost-cold", "cost-writer" -> checkCheckpointCost(mode, size) { sendStatus(0, message(it)) }
                 else -> error("Unknown editor check")
             }
             finish(Activity.RESULT_OK, message("PASS: $pass"))

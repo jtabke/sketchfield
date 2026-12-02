@@ -1,0 +1,192 @@
+package org.sketchfield.prototype.editor
+
+import android.app.Activity
+import android.graphics.Point
+import android.graphics.Rect
+import android.os.Bundle
+import android.os.SystemClock
+import android.view.InputDevice
+import android.view.LayoutInflater
+import android.view.MotionEvent
+import android.view.View
+import android.widget.TextView
+import org.sketchfield.core.ink.StrokeSample
+import org.sketchfield.prototype.checkpoint.PrototypeCheckpoint
+import java.nio.file.Files
+import java.util.concurrent.FutureTask
+
+/** Substitute the SDK connection at inflation in the TEST process only. The sheet, SurfaceHolder,
+ * toolbar, session, document, brush and checkpoint writer are the application's actual ones. */
+class BooxEditorCheck : RedrawCheck() {
+    private var stream = false
+    private var failOpen = false
+    private var lateErase: PenPoint? = null
+    private lateinit var pen: Fake
+    private inner class Fake : PenPreview {
+        override val pressureMax = 4096f
+        lateinit var events: RawContact
+        var width = 0f
+        var closed = false
+        var renderCalls = 0
+        override fun open(view: View, limit: Rect, width: Float, input: RawContact) {
+            check(limit == Rect(0, 0, view.width, view.height))
+            events = input; this.width = width
+            if (failOpen) {
+                val hit = checkNotNull(lateErase)
+                input.begin(true, hit); input.end(true, hit)
+                error("synthetic partial attach")
+            }
+        }
+        override fun render(enabled: Boolean) { check(!closed); renderCalls++ }
+        override fun close() {
+            check(!closed); closed = true
+            lateErase?.let { events.begin(true, it); events.end(true, it) } // stale even within close()
+        }
+    }
+
+    override fun onCreate(arguments: Bundle?) {
+        stream = arguments?.getString("check") == "raw-stream"
+        super.onCreate(arguments)
+    }
+    override fun callActivityOnCreate(activity: Activity, icicle: Bundle?) {
+        if (stream && activity is EditorActivity) {
+            activity.layoutInflater.factory = LayoutInflater.Factory { name, context, attrs ->
+                if (name == BooxEditorSheet::class.java.name)
+                    BooxEditorSheet(context, attrs) { Fake().also { pen = it } } else null
+            }
+        }
+        super.callActivityOnCreate(activity, icicle)
+    }
+
+    override fun onStart() {
+        if (!stream) { super.onStart(); return } // existing redraw / checkpoint checks on actual fallback
+        val result = try { checkStream(); "PASS: SDK-stream handoff to the editable, saved page (fake preview)" }
+        catch (e: Exception) { "FAIL: ${e.cause ?: e}" }
+        finish(if (result.startsWith("PASS:")) Activity.RESULT_OK else Activity.RESULT_CANCELED,
+            Bundle().apply { putString(REPORT_KEY_STREAMRESULT, "\n$result\n") })
+    }
+
+    private fun <T> main(action: () -> T): T = FutureTask(action).also(::runOnMainSync).get()
+
+    private fun checkStream() {
+        val app = targetContext.applicationContext as UiCheckApplication
+        val dir = app.sketchDirectory()
+        Files.deleteIfExists(dir.resolve(PrototypeCheckpoint.NAME))
+        val activity = freshSheet()
+        StatusChanges(this, activity).use { it.await(R.string.new_sheet) }
+        var sheet = activity.findViewById<BooxEditorSheet>(R.id.sheet)
+        val at = grid(activity)
+        val area = bounds(activity, R.id.sheet)
+        check(bounds(activity, R.id.toolbar).bottom <= area.top)
+        fun point(p: Point, force: Float, t: Long) = PenPoint((p.x-area.left).toFloat(), (p.y-area.top).toFloat(), force, t)
+        val a = point(at(2,3), 1024f, 9); val b = point(at(4,3), 2048f, 10); val c = point(at(6,3), 3072f, 10)
+        val dot = point(at(9,6), 4096f, 12)
+        val stray = point(at(4,6), 4096f, 10)
+        fun stored() = checkNotNull(PrototypeCheckpoint.recover(dir))
+        fun diag() = main { sheet.penDiagnostics() }
+        fun field(key: String) = diag().substringAfter("$key=").substringBefore(' ')
+        fun awaitReader(want: String) {
+            val until = SystemClock.uptimeMillis() + 4000
+            while (field("reader") != want) {
+                check(SystemClock.uptimeMillis() < until) {
+                    "Wanted $want: ${diag()} focus/attached/doc=" + main {
+                        "${sheet.hasWindowFocus()}/${sheet.isAttachedToWindow}/${sheet.page.document != null}"
+                    }
+                }
+                waitForIdleSync(); SystemClock.sleep(15)
+            }
+        }
+        awaitReader("sdk"); waitForIdleSync()
+        val initial = pen
+        check(initial.width == 4f)
+        val requests = field("requests"); val posts = field("surfacePosts")
+        main {
+            initial.events.begin(false, a)
+            repeat(30) { initial.events.move(false, stray.copy(timeMs = it.toLong())) }
+            initial.events.list(false, listOf(b))
+        }
+        contact(MotionEvent.TOOL_TYPE_STYLUS, at(4,6), at(6,6), via = at(5,6)) // competing Android stream
+        expect("no app live track", emptyList(), listOf(at(2,3), at(4,3), at(4,6), at(6,6)))
+        check(field("requests") == requests && field("surfacePosts") == posts && initial.renderCalls == 0)
+        check(main { sheet.page.document!!.revision == 0L &&
+            activity.findViewById<TextView>(R.id.status).text == activity.getText(R.string.new_sheet) })
+
+        // The second BEGIN beats the queued post. The first lift is saved but not painted through it.
+        editAndSave(activity) { main {
+            initial.events.end(false, c); initial.events.end(false, c)
+            initial.events.begin(false, stray)
+        } }
+        waitForIdleSync()
+        check(field("rawAdds") == "1" && field("surfacePosts") == posts)
+        val expected = listOf(a,b,c).map { StrokeSample(it.x.toDouble(), it.y.toDouble(), it.timeMs, it.force / 4096f) }
+        check(stored()[0].samples == expected)
+
+        editAndSave(activity) { main {
+            val t = SystemClock.uptimeMillis()
+            val cancel = MotionEvent.obtain(t, t, MotionEvent.ACTION_CANCEL, 1,
+                arrayOf(MotionEvent.PointerProperties().apply { id=2; toolType=MotionEvent.TOOL_TYPE_STYLUS }),
+                arrayOf(MotionEvent.PointerCoords()), 0, 0, 1f, 1f, 0, 0, InputDevice.SOURCE_STYLUS, 0)
+            try { sheet.dispatchTouchEvent(cancel) } finally { cancel.recycle() }
+            check(initial.closed && pen !== initial)
+            pen.events.begin(false, dot)
+            initial.events.begin(false, stray); initial.events.list(false, listOf(stray)); initial.events.end(false, stray)
+            pen.events.end(false, dot)
+        } }
+        check(stored().let { it.revision == 2L && it.strokeCount == 2 && it[0].samples == expected })
+        expect("lift plus immediate cancel/recontact", listOf(at(4,3), at(9,6)), listOf(at(4,6), at(5,6)))
+
+        val prePinch = pen
+        movePair(at(2,3), at(4,3), at(1,4), at(5,4)) // 2x about column 3; also pan down one row
+        awaitReader("sdk")
+        check(prePinch.closed && pen.width == 8f)
+        expect("real page replay after pinch + pan", listOf(at(5,4)), listOf(at(4,3)))
+        fun history(id: Int) = editAndSave(activity) { main { activity.findViewById<View>(id).performClick() } }
+        history(R.id.undo); history(R.id.undo)
+        expect("Undo raw vectors", emptyList(), listOf(at(5,4)))
+        history(R.id.redo)
+        expect("Redo original vector", listOf(at(5,4)), listOf(at(4,3)))
+        check(stored()[0].samples == expected)
+        val eraser = point(at(5,4), 1024f, 22)
+        editAndSave(activity) { main { pen.events.begin(true, eraser); pen.events.end(true, eraser) } }
+        check(field("rawErases") == "1" && stored().strokeCount == 0)
+        history(R.id.undo)
+        val before = stored()
+        check(before.strokeCount == 1 && before[0].samples == expected)
+
+        // Pause/focus/menu paths retire the receiver. A failed replacement must close its partial
+        // helper, never let a synchronous or late eraser callback mutate the recovered document.
+        val old = pen
+        main {
+            lateErase = eraser
+            activity.findViewById<View>(R.id.more).performClick()
+            check(old.closed)
+            old.events.begin(true, eraser); old.events.end(true, eraser)
+            failOpen = true
+        }
+        val restore = targetContext.getString(R.string.restore_copy)
+        EditorUi(this).await("open popup") { it.text?.toString() == restore && it.isVisibleToUser }
+        contact(MotionEvent.TOOL_TYPE_FINGER, at(1,10)) // dismiss outside, not Back into the editor
+        awaitReader("android")
+        check(pen.closed && field("fallback").startsWith("attach-"))
+        check(main { sheet.page.document!!.revision == before.revision })
+        editAndSave(activity) { contact(MotionEvent.TOOL_TYPE_ERASER, at(5,4)) }
+        check(stored().let { it.strokeCount == 0 && it.revision == before.revision + 1 })
+        history(R.id.undo)
+        expect("portable eraser undone, SDK ink intact", listOf(at(5,4)), listOf(at(4,3)))
+
+        // A framework-only flipped tip may race the SDK. Drop this whole gesture and retire its
+        // receiver. A second CLEAN eraser contact on the original vector is portable and editable.
+        main { failOpen = false }
+        val reopened = freshSheet()
+        sheet = reopened.findViewById(R.id.sheet)
+        awaitReader("sdk")
+        val rev = stored().revision
+        val connection = pen
+        contact(MotionEvent.TOOL_TYPE_ERASER, at(4,3))
+        check(field("fallback") == "framework-eraser" && connection.closed)
+        main { connection.events.begin(true, b); connection.events.end(true, b) }
+        check(main { sheet.page.document!!.revision == rev })
+        editAndSave(reopened) { contact(MotionEvent.TOOL_TYPE_ERASER, at(4,3)) }
+        check(stored().let { it.revision == rev + 1 && it.strokeCount == 0 })
+    }
+}

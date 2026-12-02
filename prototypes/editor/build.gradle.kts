@@ -5,6 +5,8 @@ plugins {
     kotlin("android")
 }
 
+val booxEditorLab = providers.gradleProperty("booxEditorLab").orNull == "true"
+
 android {
     namespace = "org.sketchfield.prototype.editor"
     compileSdk = 35
@@ -18,6 +20,17 @@ android {
         versionName = "0.0.1-prototype"
         testInstrumentationRunner = "org.sketchfield.prototype.editor.RedrawCheck"
     }
+    if (booxEditorLab) {
+        buildTypes.create("booxEditor") {
+            initWith(buildTypes.getByName("debug"))
+            applicationIdSuffix = ".booxlab"
+            versionNameSuffix = "-boox-editor-lab"
+            matchingFallbacks += "debug"
+            ndk.abiFilters += "arm64-v8a"
+        }
+        testBuildType = "booxEditor"
+        defaultConfig.testInstrumentationRunner = "org.sketchfield.prototype.editor.BooxEditorCheck"
+    }
     sourceSets["main"].java.srcDirs("checkpoint/shared", "backup/shared")
     sourceSets["androidTest"].java.srcDir(rootProject.file("tests/fixtures/kotlin"))
     compileOptions {
@@ -29,4 +42,17 @@ kotlin.compilerOptions { jvmTarget.set(JvmTarget.JVM_17) }
 
 dependencies {
     implementation(project(":core"))
+    if (booxEditorLab) {
+        // Exact evaluation inputs from lab B (a4ad4fa); no transitives from a BOOX AAR.
+        val config = "booxEditorImplementation"
+        listOf("pen:1.5.9", "base:1.8.10", "baselite:1.1.2", "device:1.3.7",
+            "penbrush:1.1.2", "geometry:1.1.8").forEach {
+            add(config, "com.onyx.android.sdk:onyxsdk-$it") { isTransitive = false }
+        }
+        add(config, "org.greenrobot:eventbus:3.0.0")
+        add(config, "io.reactivex.rxjava2:rxjava:2.2.0")
+        add(config, "io.reactivex.rxjava2:rxandroid:2.1.0")
+        add(config, "com.alibaba.fastjson2:fastjson2:2.0.48.android8")
+        add("testBooxEditorImplementation", "junit:junit:4.13.2")
+    }
 }

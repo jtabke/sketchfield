@@ -24,7 +24,7 @@ import java.util.concurrent.FutureTask
 import kotlin.math.min
 
 /** Test APK only. Drive the displayed Activity, then sample the composed screen (not model counts). */
-class RedrawCheck : Instrumentation() {
+open class RedrawCheck : Instrumentation() {
     private var mode = "redraw"
     private var size = 0
 

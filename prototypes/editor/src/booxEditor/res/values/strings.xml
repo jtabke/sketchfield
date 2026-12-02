@@ -1,0 +1,7 @@
+<resources>
+    <string name="app_name">Sketchfield BOOX Editor Lab</string>
+    <string name="temporary_sketch">BOOX lab · Test marks only</string>
+    <string name="raw_attached">SDK attached · Test marks only</string>
+    <string name="raw_fallback">Android pen · BOOX lab</string>
+    <string name="raw_stopped">Pen stopped · Check lab</string>
+</resources>

@@ -1,5 +1,7 @@
 # Temporary stroke editor
 
+The normal editor below has no vendor dependency. The optional [BOOX editor lab](boox-preview.md) tests a firmware-owned preview with this same editable page; it is a separate app, not an update.
+
 ### Two-minute pen test
 
 To install without a terminal, copy the editor debug APK to the tablet and open it in the file manager. If Android refuses an update, stop rather than uninstalling or clearing the existing editor.

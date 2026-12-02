@@ -8,36 +8,76 @@ class Stroke internal constructor(val id: Long, input: List<StrokeSample>) {
     val samples: List<StrokeSample> = Collections.unmodifiableList(ArrayList(input))
 }
 
-/** Add-only edits: the visible prefix is painter order; the suffix is the redo branch. */
+/** Visible strokes are in painter order. History keeps edit deltas, never copies of the samples. */
 class StrokeDocument {
-    private val history = ArrayList<Stroke>()
+    private val strokes = ArrayList<Stroke>()
+    private val history = ArrayList<Edit>()
+    private var cursor = 0 // Next edit to redo.
     private var nextId = 1L
-    var strokeCount = 0
-        private set
 
-    val canUndo: Boolean get() = strokeCount > 0
-    val canRedo: Boolean get() = strokeCount < history.size
+    val strokeCount: Int get() = strokes.size
+    val canUndo: Boolean get() = cursor > 0
+    val canRedo: Boolean get() = cursor < history.size
 
-    operator fun get(index: Int): Stroke {
-        if (index !in 0 until strokeCount) throw IndexOutOfBoundsException("No visible stroke at $index")
-        return history[index]
-    }
+    operator fun get(index: Int): Stroke = strokes[index]
 
     /** Commit once at lift. The caller can immediately clear and reuse its input buffer. */
     fun addStroke(samples: List<StrokeSample>): Stroke {
         require(samples.isNotEmpty()) { "An empty gesture is not a stroke" }
         val stroke = Stroke(nextId++, samples)
-        if (canRedo) history.subList(strokeCount, history.size).clear()
-        history.add(stroke)
-        strokeCount++
+        commit(Add(stroke))
         return stroke
     }
 
+    internal fun erase(hits: Set<Stroke>): Boolean {
+        if (hits.isEmpty()) return false
+        val removed = ArrayList<IndexedValue<Stroke>>(hits.size)
+        strokes.forEachIndexed { index, stroke ->
+            if (stroke in hits) removed.add(IndexedValue(index, stroke))
+        }
+        if (removed.isEmpty()) return false
+        commit(Erase(removed))
+        return true
+    }
+
+    private fun commit(edit: Edit) {
+        if (canRedo) history.subList(cursor, history.size).clear()
+        history.add(edit)
+        redo()
+    }
+
     fun undo() {
-        if (canUndo) strokeCount--
+        if (canUndo) {
+            cursor--
+            history[cursor].undo(strokes)
+        }
     }
 
     fun redo() {
-        if (canRedo) strokeCount++
+        if (canRedo) {
+            history[cursor].redo(strokes)
+            cursor++
+        }
+    }
+
+    private interface Edit {
+        fun undo(strokes: MutableList<Stroke>)
+        fun redo(strokes: MutableList<Stroke>)
+    }
+
+    private class Add(val stroke: Stroke) : Edit {
+        override fun undo(strokes: MutableList<Stroke>) { strokes.removeAt(strokes.lastIndex) }
+        override fun redo(strokes: MutableList<Stroke>) { strokes.add(stroke) }
+    }
+
+    private class Erase(val removed: List<IndexedValue<Stroke>>) : Edit {
+        override fun undo(strokes: MutableList<Stroke>) {
+            for ((index, stroke) in removed) strokes.add(index, stroke)
+        }
+
+        override fun redo(strokes: MutableList<Stroke>) {
+            // Removing back to front keeps each remaining index valid.
+            for (i in removed.lastIndex downTo 0) strokes.removeAt(removed[i].index)
+        }
     }
 }

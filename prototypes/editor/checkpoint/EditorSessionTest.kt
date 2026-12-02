@@ -19,19 +19,22 @@ import java.util.concurrent.LinkedBlockingQueue
 import java.util.concurrent.TimeUnit.SECONDS
 import java.util.concurrent.atomic.AtomicBoolean
 
-class EditorSessionTest {
+/** The input/test thread dispatches the real session's posts. A second pending post fails,
+ * rather than stalling either thread. [jobs] counts submissions, including the opening read. */
+internal abstract class SessionWorkerTest {
     @get:Rule val temp = TemporaryFolder()
     private val owner = Thread.currentThread()
-    private val posted = LinkedBlockingQueue<Runnable>()
-    private val worker = Executors.newSingleThreadExecutor()
-    private var jobs = 0
+    protected val posted = LinkedBlockingQueue<Runnable>(1)
+    protected val worker = Executors.newSingleThreadExecutor()
+    protected var jobs = 0
+        private set
 
     @After fun stopWorker() {
         worker.shutdownNow()
         assertTrue(worker.awaitTermination(10, SECONDS))
     }
 
-    private fun start(dir: Path, write: (Long?, StrokeDocument.Snapshot) -> Long = { base, capture ->
+    protected fun start(dir: Path, write: (Long?, StrokeDocument.Snapshot) -> Long = { base, capture ->
         PrototypeCheckpoint.save(dir, base, capture)
     }) = EditorSession(Executor { posted.add(it) }, Executor { task ->
         assertSame(owner, Thread.currentThread())
@@ -45,10 +48,12 @@ class EditorSessionTest {
         write(base, capture)
     })
 
-    private fun next() = checkNotNull(posted.poll(10, SECONDS)) { "Missing session callback" }
-    private fun step() = next().run()
-    private fun saveAndReceive() { step(); step() } // Deferred capture, then the real writer's receipt.
+    protected fun next() = checkNotNull(posted.poll(10, SECONDS)) { "Missing session callback" }
+    protected fun step() = next().run()
+    protected fun saveAndReceive() { step(); step() } // Deferred capture, then the real writer's receipt.
+}
 
+internal class EditorSessionTest : SessionWorkerTest() {
     private fun line(id: Int): List<StrokeSample> {
         val x = 1e9 + id * 100.0
         return listOf(StrokeSample(x, -1e9, 8_000_000_000 + id.toLong(), -0.25f),

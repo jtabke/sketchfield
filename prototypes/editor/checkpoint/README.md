@@ -35,6 +35,39 @@ A successful rename is the publication boundary. Death between rename and acknow
 
 The [fault check](CheckpointFailureTest.kt) injects an IOException after a partial write, silently shortens a write, and removes its own closed stage to make the **real move** fail. The prior bytes and acknowledgement stay unchanged; retrying the same capture succeeds. It also attempts stale saves and tries both read and save over files with unsupported tags, truncation, bad checksums or invalid records. No case resets the file to an empty sheet. These are deterministic failures, not a full-disk or 100-random-kill trial.
 
+## Writing through autosave and a full filesystem (host)
+
+**All 100 new marks survived a W2 writing burst; one Undo removed only the last mark.** The opt-in [writing check](CheckpointWritingTest.kt) starts from the Saved seed-31 sketch (10,000 strokes × 64 samples). It sends alternating dots and three-point lines to the editor's real `RawContact`, with synthetic SDK coordinates, timestamps and pressures. At END it connects the nib samples to `Attachment.edit { it.addStroke(samples) }` as the sheet does. The input thread dispatches available session posts between contacts without waiting for a receipt. Recovery and replacement use the real checkpoint on a different thread.
+
+- **Deliberately stalled:** after the first lift, the worker waited before rename. All 99 further lifts committed while it waited. No further worker job or capture was queued. On release, revision **10001** reopened with just the first new dot. Delivering that receipt left the live revision **10100 Unsaved**. One more capture and write sufficed; only delivery of the matching receipt made it **Saved**.
+- **Unstalled:** without holding the worker or pacing the input, 99/100 lifts overlapped the writer call in the observed run. The writer again saved 10001 and 10100. Two writes are an observation here, **not** a bound on writes for a slower input stream. The check enforces at most one submitted job awaiting its receipt, not a FIFO of snapshots.
+
+After each burst the test reopens the file, checks the original fixture digest and compares all new IDs in painter order, coordinates, times and pressures with the offered contacts. The complete file's SHA-256 is `912195e808aa2532f69a42ae24f3e62fbf8e54c57f98ff8a4653ba75193a36f1`. Undo in the live session saved revision 10101 with the first 99 marks, next ID 10101, and SHA-256 `682a76c9bca858c9e7a051ac22acf99449a86904f5a0b163c5d2ac0ac539e19f`. This checks input, coalescing and receipts on the host JVM, not Android event/Handler delivery, the toolbar, native reader, physical writing latency or pigment response. No MOVE clocks or speed threshold.
+
+**Actual ENOSPC:** on a fresh, private 4 MiB Docker `/dev/shm`, W1's Saved file was 1,804,032 bytes long. Reserving a fixed 1 MiB left 1,339,392 bytes free. The unmodified writer failed to replace the file after the next dot: `java.io.IOException: No space left on device`. The prior bytes reopened unchanged and the receipt stayed at 1000. The session stayed **Save failed** while accepting a further line. Deleting only the test reservation and selecting Retry saved both marks at revision 1002. There was no abandoned stage in this fresh slot, and the failed writer removed its own stage. Stages left by a killed process could reduce headroom; no sweep was needed or tested. This is a Linux tmpfs result, not Android flash or power-loss evidence.
+
+<details><summary>Repeat only these three checks in the cached, pinned Linux build environment</summary>
+
+From the committed revision at the repo root. Use a **new container with private IPC** as below, not a host or shared mount. The test has no configurable filler path; it checks for Docker and a completely empty `shm` tmpfs of exactly 4 MiB before creating its directory. The source archive keeps prior build and audit outputs out of the run. No device, installation or downloads.
+
+```bash
+(
+set -euo pipefail
+image=ghcr.io/cirruslabs/android-sdk@sha256:54e4ef10f19c211052851736dfb783ee26935a089b06bb1f9019a311cdc38af0
+cache=${XDG_CACHE_HOME:-$HOME/.cache}/sketchfield-lab
+git archive HEAD | docker run --rm -i --pull=never --platform linux/amd64 --network none \
+  --ipc=private --shm-size=4m --userns=host --user "$(id -u):$(id -g)" --cap-drop=ALL --security-opt=no-new-privileges \
+  --mount "type=bind,src=$cache,dst=/cache" -e HOME=/cache -e JAVA_TOOL_OPTIONS=-Duser.home=/cache \
+  -e GRADLE_USER_HOME=/cache/gradle -e ANDROID_USER_HOME=/cache/android -e LC_ALL=C \
+  -e SKETCHFIELD_W2_BURST=1 -e SKETCHFIELD_PRIVATE_4M_SHM=1 "$image" bash -euc '
+    cd "$(mktemp -d)"; tar -xf -
+    echo "498495120a03b9a6ab5d155f5de3c8f0d986a449153702fb80fc80e134484f17  gradle/wrapper/gradle-wrapper.jar" | sha256sum -c -
+    ./gradlew --offline --no-daemon :core:test --tests "*CheckpointWritingTest" --rerun
+    grep "CHECKPOINT " core/build/test-results/test/*CheckpointWritingTest.xml'
+)
+```
+</details>
+
 ## Cost of a full replacement
 
 To repeat only the cost check, select `--tests '*CheckpointWorkloadTest'` instead. Its test-result XML contains the `CHECKPOINT host` measurements.
@@ -48,7 +81,7 @@ Historical host results recorded in `9e922e0`: one run per [W1/W2 fixture](../..
 
 These are single **host** observations, not percentiles, cold starts, Android I/O measurements or lift-to-saved budgets. A save processes the whole document even for one new dot. Consider incremental transactions if measured replacement work is too large at the intended edit rate.
 
-The limits (20,000 strokes, 1,000,000 total samples), draft tag, record validation and CRC are experiment fences, not product limits or authentication. There is no migration, randomized Android kill trial, actual low-space run or power-loss evidence. Keep real sketches out until the [reliability gate](../../../docs/validation.md#proposed-gates) is met.
+The limits (20,000 strokes, 1,000,000 total samples), draft tag, record validation and CRC are experiment fences, not product limits or authentication. There is no migration, randomized Android kill trial, Android low-space run or power-loss evidence. Keep real sketches out until the [reliability gate](../../../docs/validation.md#proposed-gates) is met.
 
 ## Android lift to Saved and cold reopen
 

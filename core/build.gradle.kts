@@ -15,6 +15,10 @@ kotlin.sourceSets.test {
     kotlin.srcDir(rootProject.file("prototypes/editor/checkpoint"))
     kotlin.srcDir(rootProject.file("prototypes/editor/backup"))
 }
+// Exercise the raw editor's callback-to-samples path without loading Android or the vendor SDK.
+tasks.compileTestKotlin {
+    source(rootProject.file("prototypes/editor/src/booxEditor/java/org/sketchfield/prototype/editor/RawContact.kt"))
+}
 sourceSets.test { resources.srcDir(rootProject.file("prototypes/editor/backup/fixtures")) }
 
 dependencies {

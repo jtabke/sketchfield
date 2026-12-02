@@ -92,6 +92,39 @@ class ReportTest(unittest.TestCase):
         self.assertIn('scored=1 occluded=1 no_response=1 p50=25.0 p95=25.0', self.log.getvalue())
         self.assertIn('scored=1 occluded=0 no_response=0 p50=0.0', self.log.getvalue())
 
+    def trail(self, rows, band=(90, 110)):
+        path = self.dir/'trail.csv'
+        header = 'run_id,session,path,preset,trial,fps,occluded,start_frame,end_frame,travel_mm,gap_mm'
+        path.write_text(header + '\n' + '\n'.join(rows))
+        latency.trail(argparse.Namespace(csv=path, speed_mm_s=band))
+
+    def test_moving_gap_is_scored_at_measured_speed_not_camera_frame_duration(self):
+        # 5 mm in 12 frames at 240 fps = 100 mm/s; a 1.5 mm gap estimates 15 ms of lag.
+        self.trail(['r,1,A,Speed,1,240,0,20,32,5,1.5', 'r,1,A,Speed,2,240,1,,,,',
+                    'r,1,A,Speed,3,240,0,20,32,5,', 'r,1,A,Speed,4,240,0,20,32,7,0.5',
+                    'r,1,N,Speed,1,240,0,20,32,5,0'])
+        self.assertIn('scored=1 occluded=1 no_trail=1 off_speed=1 speed=100.0–100.0 mm/s '
+                      'p50=15.0 p95=15.0 max=15.0 ms', self.log.getvalue())
+        self.assertIn('scored=1 occluded=0 no_trail=0 off_speed=0 speed=100.0–100.0 mm/s '
+                      'p50=0.0 p95=0.0', self.log.getvalue())
+
+    def test_no_in_band_visible_trail_is_not_a_zero_ms_result(self):
+        self.trail(['r,1,N,Speed,1,240,0,20,32,5,', 'r,1,A,Speed,1,240,0,20,32,1,0'])
+        self.assertEqual(self.log.getvalue().count('scored=0'), 2)
+        self.assertNotIn('p95=', self.log.getvalue())
+
+    def test_trail_rejects_invalid_video_and_speed_band(self):
+        prefix = 'r,1,A,Speed,1,240,0,'
+        good = prefix + '20,32,5,1.5'
+        for rows in ([good, good], [], [prefix + '20,20,5,1.5'], [prefix + '-1,0,5,1.5'],
+                     [prefix + '20,32,0,1.5'], [prefix + '20,32,inf,1.5'],
+                     [prefix + '20,32,5,nan'], [prefix + '20,32,5,-0.2']):
+            with self.subTest(rows=rows), self.assertRaises(ValueError):
+                self.trail(rows)
+        for band in ((0, 100), (120, 90), (100, float('inf')), (float('nan'), 100)):
+            with self.subTest(band=band), self.assertRaises(ValueError):
+                self.trail([good], band)
+
     def test_legacy_contact_csv_and_invalid_video_inputs(self):
         header = 'contact_frame,first_mark_frame,fps,occluded,note'
         good = 'r,1,N,normal,1,2,4,240,0,'

@@ -27,7 +27,7 @@ adb -s "$SERIAL" shell dumpsys meminfo org.sketchfield.probe
 adb -s "$SERIAL" logcat -d --pid="$(adb -s "$SERIAL" shell pidof -s org.sketchfield.probe | tr -d '\r')" -s SketchfieldProbe:I
 ```
 
-Raw contact-scoring CSV header: `run_id,session,path,preset,trial,contact_frame,first_mark_frame,fps,occluded,note`. Use a separate file/column with units for moving-tip speed, lag distance, handoff and navigation. Keep raw frames, not just percentiles. Score this contact CSV or the [general action CSV](latency.md#score-the-physical-action-separately) with `python3 scripts/latency.py optical captures/video.csv` (`occluded` is 0 or 1).
+Raw contact-scoring CSV header: `run_id,session,path,preset,trial,contact_frame,first_mark_frame,fps,occluded,note`. Use the [moving-tip CSV and speed band](latency.md#score-the-trail-behind-a-moving-nib) for continuous writing, not contact timestamps. Keep handoff and navigation observations separate. Keep raw frames, not just percentiles. Score this contact CSV or the [general action CSV](latency.md#score-the-physical-action-separately) with `python3 scripts/latency.py optical captures/video.csv` (`occluded` is 0 or 1).
 
 | Metric / units | Workload and n (rejected n) | p50 | p95 | Worst / failures | Reference run | Pass / fail / not run |
 | --- | --- | --- | --- | --- | --- | --- |

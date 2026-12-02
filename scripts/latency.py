@@ -177,49 +177,97 @@ def report(args):
                 raise ValueError(f'App p95 increase exceeds {limit} ms for: {", ".join(regressions)}')
 
 
+def video_trials(reader, required, fixed_action):
+    columns = reader.fieldnames or []
+    if len(set(columns)) != len(columns) or not {
+            'run_id', 'session', 'path', 'preset', 'trial', 'fps', 'occluded', *required} <= set(columns):
+        raise ValueError('Expected the video CSV header from docs/latency.md')
+    seen = set()
+    for row in reader:
+        if None in row or None in row.values():
+            raise ValueError(f'Incomplete video row on line {reader.line_num}')
+        fps = float(row['fps'])
+        if not math.isfinite(fps) or fps <= 0 or row['occluded'] not in ('0', '1'):
+            raise ValueError(f'Invalid fps/occlusion on line {reader.line_num}')
+        action = fixed_action or row['action']
+        labels = (row['run_id'], row['session'], row['path'], row['preset'], action)
+        trial = (*labels, row['trial'])
+        if not all(label.strip() for label in trial) or trial in seen:
+            raise ValueError(f'Missing label or duplicate video trial on line {reader.line_num}')
+        seen.add(trial)
+        yield (*labels, fps), row
+    if not seen:
+        raise ValueError('No video trials in file')
+
+
+def video_stats(values):
+    if not values:
+        return 'not measured'
+    return (f'p50={percentile(values, 50):.1f} p95={percentile(values, 95):.1f} '
+            f'max={max(values):.1f} ms')
+
+
 def optical(args):
     # Score manually marked camera frames in their own clock domain, never from Android timestamps.
     with args.csv.open(encoding='utf-8', newline='') as f:
         reader = csv.DictReader(f)
-        columns = set(reader.fieldnames or [])
-        generic = {'action', 'input_frame', 'visible_frame'} <= columns
-        if not {'run_id', 'session', 'path', 'preset', 'trial', 'fps', 'occluded'} <= columns or not (
-                generic or {'contact_frame', 'first_mark_frame'} <= columns):
-            raise ValueError('Expected the optical CSV header from docs/latency.md')
+        generic = {'action', 'input_frame', 'visible_frame'} <= set(reader.fieldnames or [])
+        start, end = ('input_frame', 'visible_frame') if generic else ('contact_frame', 'first_mark_frame')
         groups = defaultdict(list)
         occluded, missed = Counter(), Counter()
-        trials = set()
-        for row in reader:
-            if None in row or None in row.values():
-                raise ValueError(f'Incomplete optical row on line {reader.line_num}')
-            fps = float(row['fps'])
-            if not math.isfinite(fps) or fps <= 0 or row['occluded'] not in ('0', '1'):
-                raise ValueError(f'Invalid fps/occlusion on line {reader.line_num}')
-            action = row['action'] if generic else 'pen_down'
-            key = (row['run_id'], row['session'], row['path'], row['preset'], action, fps)
-            trial = (*key, row['trial'])
-            if not all(key) or not row['trial'] or trial in trials:
-                raise ValueError(f'Missing label or duplicate optical trial on line {reader.line_num}')
-            trials.add(trial)
+        for key, row in video_trials(reader, (start, end), None if generic else 'pen_down'):
             values = groups[key]
             if row['occluded'] == '1':
                 occluded[key] += 1
                 continue
-            first = int(row['input_frame' if generic else 'contact_frame'])
-            end = row['visible_frame' if generic else 'first_mark_frame']
-            if first < 0 or (end and int(end) < first):
+            first = int(row[start])
+            if first < 0 or (row[end] and int(row[end]) < first):
                 raise ValueError(f'Invalid frame order on line {reader.line_num}')
-            if not end:
+            if not row[end]:
                 missed[key] += 1
             else:
-                values.append((int(end) - first) * 1000 / fps)
-    if not groups:
-        raise ValueError('No optical trials in file')
+                values.append((int(row[end]) - first) * 1000 / key[-1])
     print('Optical input → visible response, ms (separate sessions/paths/presets/actions/fps)')
     for key, values in sorted(groups.items()):
-        stats = (f'p50={percentile(values, 50):.1f} p95={percentile(values, 95):.1f} '
-                 f'max={max(values):.1f} ms') if values else 'not measured'
-        print(f'{key}: scored={len(values)} occluded={occluded[key]} no_response={missed[key]} {stats}')
+        print(f'{key}: scored={len(values)} occluded={occluded[key]} no_response={missed[key]} {video_stats(values)}')
+
+
+def trail(args):
+    low, high = args.speed_mm_s
+    if not (0 < low <= high and math.isfinite(high)):
+        raise ValueError('Select a finite, positive speed band in mm/s (MIN ≤ MAX).')
+    # One observation per straight, steady-speed trial. Occlusions and misses are not zero lag.
+    groups, speeds = defaultdict(list), defaultdict(list)
+    occluded, missed, off_speed = Counter(), Counter(), Counter()
+    with args.csv.open(encoding='utf-8', newline='') as f:
+        reader = csv.DictReader(f)
+        required = ('start_frame', 'end_frame', 'travel_mm', 'gap_mm')
+        for key, row in video_trials(reader, required, 'moving_tip'):
+            values = groups[key]
+            if row['occluded'] == '1':
+                occluded[key] += 1
+                continue
+            start, end = int(row['start_frame']), int(row['end_frame'])
+            travel = float(row['travel_mm'])
+            gap = float(row['gap_mm']) if row['gap_mm'] else None
+            if (start < 0 or end <= start or not 0 < travel < math.inf or
+                    (gap is not None and not 0 <= gap < math.inf)):
+                raise ValueError(f'Invalid frame interval, travel or gap on line {reader.line_num}')
+            speed = travel * key[-1] / (end - start)
+            if not low <= speed <= high:
+                off_speed[key] += 1
+                continue
+            speeds[key].append(speed)
+            if gap is None:
+                missed[key] += 1
+            else:
+                values.append(1000 * gap / speed)
+    print(f'Optical moving-tip lag estimate at {low:g}–{high:g} mm/s; not contact latency.')
+    for key, values in sorted(groups.items()):
+        accepted = speeds[key]
+        speed_range = f'{min(accepted):.1f}–{max(accepted):.1f} mm/s' if accepted else 'not measured'
+        print(f'{key}: scored={len(values)} occluded={occluded[key]} no_trail={missed[key]} '
+              f'off_speed={off_speed[key]} speed={speed_range} {video_stats(values)}')
 
 
 def main():
@@ -240,6 +288,11 @@ def main():
     v = commands.add_parser('optical', help='score manual video-frame observations (not app timings)')
     v.add_argument('csv', type=Path)
     v.set_defaults(func=optical)
+    t = commands.add_parser('trail', help='estimate moving-tip lag from straight, steady-speed video trials')
+    t.add_argument('csv', type=Path)
+    t.add_argument('--speed-mm-s', nargs=2, type=float, required=True, metavar=('MIN', 'MAX'),
+                   help='preselected tip speed band in mm/s, inclusive')
+    t.set_defaults(func=trail)
     args = parser.parse_args()
     try:
         args.func(args)

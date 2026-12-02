@@ -63,6 +63,23 @@ python3 scripts/latency.py optical captures/video.csv
 
 The tool reports scored/occluded/no-response counts, p50/p95/max by run, session, path, preset, action and fps. At 240 fps one frame is about 4.17 ms. The [native-relative pen latency budget](validation.md#proposed-gates) applies to these optical results, **never** the app-clock report. No emulator result is a panel result.
 
+### Score the trail behind a moving nib
+
+A first dot can arrive promptly while a line still trails the nib during writing. To estimate that **moving-tip lag**, use one observation per straight, steady-speed stroke from the same calibrated video. Before scoring, pick a speed band and a position along the stroke, common to Notes, A, raw-off and raw-on. Do not sample corners, startup or deceleration. Keep the source frames and calibration with the private run record.
+
+```csv
+run_id,session,path,preset,trial,fps,occluded,start_frame,end_frame,travel_mm,gap_mm
+```
+
+Measure **nib travel** along the sheet between the two frames. In the end frame, measure the **gap** from the furthest visible ink back to the nib along the same line, in millimetres. Use frames in which the nib was moving steadily over at least the length of the gap. If the nib or endpoint is obscured, use `occluded=1`; leave unavailable measurements blank. If the nib and sheet are visible but there is no trail, use `occluded=0`, fill in the speed measurements and leave `gap_mm` blank. A measured gap of `0` means the ink reached the nib. An overshooting or displaced track is a defect to note separately, not a zero gap.
+
+```sh
+# Example speed band, not a device budget.
+python3 scripts/latency.py trail captures/trail.csv --speed-mm-s 90 110
+```
+
+Tip speed is `travel_mm × fps / (end_frame − start_frame)`; estimated lag is `1000 × gap_mm / speed` in ms. For example, 5 mm in 12 frames at 240 fps is 100 mm/s; a 1.5 mm gap would estimate 15 ms. These are invented numbers. The report separates paths, sessions, presets and frame rates. It reports occlusions, out-of-band strokes and in-band strokes with no trail rather than treating them as fast responses. Check the actual speeds and counts *before* comparing percentiles. This is an estimate at matched speed, not a first-contact measurement or a hardware pass/fail decision.
+
 ## What has been verified
 
 Two end-to-end runs on a local Android 12 (API 31) emulator exercised injected stylus taps, strokes and two-pointer camera updates. All four action types were exported and the matched-run comparison completed; pausing a capture caused it to be rejected as intended. This verifies the recorder and adb workflow, **not** real input or panel latency. The next baseline is a physical Note Air 3 C run with the same workload in the default writing preset, plus camera footage.

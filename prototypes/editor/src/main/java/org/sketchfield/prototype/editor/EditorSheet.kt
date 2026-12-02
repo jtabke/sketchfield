@@ -9,22 +9,24 @@ import android.os.Build
 import android.util.AttributeSet
 import android.view.MotionEvent
 import android.view.View
+import org.sketchfield.core.canvas.TwoFingerNavigation
+import org.sketchfield.core.canvas.Viewport
 import org.sketchfield.core.document.StrokeDocument
 import org.sketchfield.core.document.StrokeEraser
 import org.sketchfield.core.ink.BasicPen
 import org.sketchfield.core.ink.StrokeSample
 
 internal class EditorSheet(context: Context, attrs: AttributeSet) : View(context, attrs) {
-    private class Page(val document: StrokeDocument) {
-        val eraser = StrokeEraser(document, radius = 8.0) // World units; fixed scale below.
-    }
-    private var page: Page? = null
+    private val camera = Viewport()
+    private val navigation = TwoFingerNavigation(camera)
+    private var document: StrokeDocument? = null
+    private var eraser: StrokeEraser? = null // Only during an eraser contact, at its frozen scale.
     var commitEdit: ((StrokeDocument) -> Unit) -> Unit = {}
 
     fun display(document: StrokeDocument?) {
-        if (page?.document === document) return
+        if (this.document === document) return
         cancelGesture()
-        page = document?.let(::Page)
+        this.document = document
         invalidate()
     }
 
@@ -35,25 +37,13 @@ internal class EditorSheet(context: Context, attrs: AttributeSet) : View(context
     private val live = ArrayList<StrokeSample>()
     private var penId = MotionEvent.INVALID_POINTER_ID
     private var penTool = MotionEvent.TOOL_TYPE_UNKNOWN
-    private var erasing = false
-    private var suppressPan = false
-    private var panning = false
-    private var centroidX = 0.0
-    private var centroidY = 0.0
-
-    // Top left in world units. At this prototype's fixed scale, one unit is one view pixel.
-    private var worldLeft = 0.0
-    private var worldTop = 0.0
 
     fun cancelGesture() {
-        val eraser = page?.eraser
         val redraw = live.isNotEmpty() || eraser?.hasHits == true
         live.clear()
-        eraser?.cancel()
-        erasing = false
+        eraser = null // Dropping the pending sweep restores its preview; nothing was committed.
         penId = MotionEvent.INVALID_POINTER_ID
-        panning = false
-        suppressPan = true // A resting finger must lift before it can start a new gesture.
+        navigation.cancel()
         if (redraw) invalidate()
     }
 
@@ -62,10 +52,10 @@ internal class EditorSheet(context: Context, attrs: AttributeSet) : View(context
         if (!hasWindowFocus) cancelGesture()
     }
 
-    // Continuous pen/pan surface, not a click target. The toolbar uses native Buttons.
+    // Continuous pen/navigation surface, not a click target. The toolbar uses native Buttons.
     @SuppressLint("ClickableViewAccessibility")
     override fun onTouchEvent(event: MotionEvent): Boolean {
-        val eraser = page?.eraser ?: return true // No editable page during (or after failed) recovery.
+        val doc = document ?: return true // No editable page during (or after failed) recovery.
         val action = event.actionMasked
         if (action == MotionEvent.ACTION_CANCEL) {
             cancelGesture()
@@ -73,116 +63,125 @@ internal class EditorSheet(context: Context, attrs: AttributeSet) : View(context
         }
         if (action == MotionEvent.ACTION_DOWN) {
             cancelGesture()
-            suppressPan = false
+            navigation.startContact()
         }
         val index = event.actionIndex
         val down = action == MotionEvent.ACTION_DOWN || action == MotionEvent.ACTION_POINTER_DOWN
         val up = action == MotionEvent.ACTION_UP || action == MotionEvent.ACTION_POINTER_UP
         if (down && penId == MotionEvent.INVALID_POINTER_ID) {
             val tool = event.getToolType(index)
-            if ((tool == MotionEvent.TOOL_TYPE_STYLUS || tool == MotionEvent.TOOL_TYPE_ERASER) &&
-                event.getX(index) >= 0 && event.getX(index) < width &&
-                event.getY(index) >= 0 && event.getY(index) < height) {
-                penId = event.getPointerId(index)
-                penTool = tool
-                // Latch the primary switch at contact. A press or release in mid-stroke cannot change the edit.
-                erasing = tool == MotionEvent.TOOL_TYPE_ERASER ||
-                    (event.buttonState and MotionEvent.BUTTON_STYLUS_PRIMARY != 0)
-                suppressPan = true
-                panning = false
+            if (tool == MotionEvent.TOOL_TYPE_STYLUS || tool == MotionEvent.TOOL_TYPE_ERASER) {
+                navigation.cancel() // Including fingers already resting on the sheet, even after pen lift.
+                if (event.getX(index) >= 0 && event.getX(index) < width &&
+                    event.getY(index) >= 0 && event.getY(index) < height) {
+                    penId = event.getPointerId(index)
+                    penTool = tool
+                    // Latch mode and convert the 8-view-pixel eraser radius once at contact.
+                    if (tool == MotionEvent.TOOL_TYPE_ERASER || event.buttonState and MotionEvent.BUTTON_STYLUS_PRIMARY != 0) {
+                        eraser = StrokeEraser(doc, camera.worldLength(8.0))
+                    }
+                }
             }
         }
 
+        val canceledUp = up && Build.VERSION.SDK_INT >= 33 && event.flags and MotionEvent.FLAG_CANCELED != 0
         if (penId == MotionEvent.INVALID_POINTER_ID) {
-            if (!suppressPan) pan(event)
+            if (canceledUp) navigation.cancel() else navigate(event)
             return true
         }
         val i = event.findPointerIndex(penId)
         val ending = up && index == i
-        val canceled = ending && Build.VERSION.SDK_INT >= 33 && event.flags and MotionEvent.FLAG_CANCELED != 0
-        if (i < 0 || canceled || event.getToolType(i) != penTool) {
+        if (i < 0 || (ending && canceledUp) || event.getToolType(i) != penTool) {
             // Never append an eraser-reported point to ink, or start erasing halfway through a contact.
             cancelGesture()
             return true
         }
         if (down || action == MotionEvent.ACTION_MOVE || up) {
-            val redraw = appendSamples(event, i, eraser)
+            val sweep = eraser
+            val redraw = appendSamples(event, i, sweep) ?: run { cancelGesture(); return true }
             if (ending) {
                 commitEdit { document ->
-                    if (erasing) eraser.commit() else document.addStroke(live)
+                    if (sweep != null) sweep.commit() else document.addStroke(live)
                 }
                 live.clear() // The document now owns any committed samples.
                 penId = MotionEvent.INVALID_POINTER_ID
-                erasing = false
+                eraser = null
             }
             if (redraw) invalidate()
         }
         return true
     }
 
-    private fun appendSamples(event: MotionEvent, i: Int, eraser: StrokeEraser): Boolean {
+    // Null discards a malformed contact; never commit a partial stroke or bridge an invalid sweep.
+    private fun appendSamples(event: MotionEvent, i: Int, sweep: StrokeEraser?): Boolean? {
+        var redraw = false
         fun append(x: Float, y: Float, time: Long, pressure: Float): Boolean {
-            val wx = worldLeft + x
-            val wy = worldTop + y
-            if (erasing) return eraser.moveTo(wx, wy)
-            live.add(StrokeSample(wx, wy, time, pressure))
+            val wx = camera.worldX(x.toDouble())
+            val wy = camera.worldY(y.toDouble())
+            if (!wx.isFinite() || !wy.isFinite() || !pressure.isFinite()) return false
+            if (sweep == null) {
+                live.add(StrokeSample(wx, wy, time, pressure))
+                redraw = true
+            } else if (sweep.moveTo(wx, wy)) redraw = true
             return true
         }
-        var redraw = false
         for (h in 0 until event.historySize) {
-            val changed = append(
-                event.getHistoricalX(i, h), event.getHistoricalY(i, h),
-                event.getHistoricalEventTime(h), event.getHistoricalPressure(i, h),
-            )
-            if (changed) redraw = true
+            if (!append(event.getHistoricalX(i, h), event.getHistoricalY(i, h),
+                    event.getHistoricalEventTime(h), event.getHistoricalPressure(i, h))) return null
         }
-        return append(event.getX(i), event.getY(i), event.eventTime, event.getPressure(i)) || redraw
+        if (!append(event.getX(i), event.getY(i), event.eventTime, event.getPressure(i))) return null
+        return redraw
     }
 
-    private fun pan(event: MotionEvent) {
-        if (event.pointerCount != 2 || event.getToolType(0) != MotionEvent.TOOL_TYPE_FINGER ||
-            event.getToolType(1) != MotionEvent.TOOL_TYPE_FINGER) {
-            panning = false
-            return
+    private fun navigate(event: MotionEvent) {
+        fun pair(a: Int, b: Int) {
+            if (event.getToolType(a) != MotionEvent.TOOL_TYPE_FINGER || event.getToolType(b) != MotionEvent.TOOL_TYPE_FINGER) {
+                navigation.clearPair()
+            } else if (navigation.update(event.getPointerId(a), event.getX(a), event.getY(a),
+                    event.getPointerId(b), event.getX(b), event.getY(b))) invalidate()
         }
-        val x = (event.getX(0).toDouble() + event.getX(1)) / 2
-        val y = (event.getY(0).toDouble() + event.getY(1)) / 2
-        val action = event.actionMasked
-        // MOVE can be resampled beyond the real position. Settle at the two-pointer centroid on lift.
-        if (panning && (action == MotionEvent.ACTION_MOVE || action == MotionEvent.ACTION_POINTER_UP)) {
-            worldLeft -= x - centroidX
-            worldTop -= y - centroidY
-            invalidate()
+        when (event.actionMasked) {
+            MotionEvent.ACTION_POINTER_DOWN -> {
+                navigation.clearPair()
+                if (event.pointerCount == 2) pair(0, 1)
+            }
+            MotionEvent.ACTION_MOVE -> if (event.pointerCount == 2) pair(0, 1) else navigation.clearPair()
+            MotionEvent.ACTION_POINTER_UP -> {
+                // A resampled MOVE can overshoot. Settle the active pair at the real lift positions.
+                if (event.pointerCount == 2) pair(0, 1)
+                navigation.clearPair()
+                if (event.pointerCount == 3) {
+                    val lifted = event.actionIndex
+                    pair(if (lifted == 0) 1 else 0, if (lifted == 2) 1 else 2) // Baseline for the remaining two.
+                }
+            }
+            else -> navigation.clearPair()
         }
-        centroidX = x
-        centroidY = y
-        panning = action == MotionEvent.ACTION_POINTER_DOWN || action == MotionEvent.ACTION_MOVE
     }
 
     override fun onDraw(canvas: Canvas) {
         super.onDraw(canvas)
-        val page = page ?: return
-        val document = page.document
-        // One extra view pixel for antialiasing at this sheet's fixed 1:1 scale.
-        val left = worldLeft - 1.0
-        val top = worldTop - 1.0
-        val right = worldLeft + width + 1.0
-        val bottom = worldTop + height + 1.0
+        val document = document ?: return
+        // Stroke bounds already include round caps. Keep one extra *view pixel* for antialiasing.
+        val left = camera.worldX(-1.0)
+        val top = camera.worldY(-1.0)
+        val right = camera.worldX(width + 1.0)
+        val bottom = camera.worldY(height + 1.0)
         for (i in 0 until document.strokeCount) {
             val stroke = document[i]
             if (!stroke.inkBounds.intersects(left, top, right, bottom)) continue
-            if (!erasing || !page.eraser.hides(stroke)) drawInk(canvas, stroke.samples)
+            if (eraser?.hides(stroke) != true) drawInk(canvas, stroke.samples)
         }
         drawInk(canvas, live)
     }
 
     private fun drawInk(canvas: Canvas, samples: List<StrokeSample>) {
-        fun x(p: StrokeSample) = (p.x - worldLeft).toFloat()
-        fun y(p: StrokeSample) = (p.y - worldTop).toFloat()
+        fun x(p: StrokeSample) = camera.viewX(p.x)
+        fun y(p: StrokeSample) = camera.viewY(p.y)
         BasicPen.replay(samples, dot = { p, width ->
-            canvas.drawCircle(x(p), y(p), width / 2, pen)
+            canvas.drawCircle(x(p), y(p), camera.viewLength(width * 0.5), pen)
         }, segment = { a, b, width ->
-            pen.strokeWidth = width
+            pen.strokeWidth = camera.viewLength(width.toDouble())
             canvas.drawLine(x(a), y(a), x(b), y(b), pen)
         })
     }

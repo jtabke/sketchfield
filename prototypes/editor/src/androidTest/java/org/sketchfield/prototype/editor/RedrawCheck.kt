@@ -42,11 +42,19 @@ open class RedrawCheck : Instrumentation() {
     override fun onStart() {
         try {
             val pass = when (mode) {
-                "replay" -> {
-                    val task = FutureTask { checkReplay(targetContext) { sendStatus(0, message(it)) } }
+                "replay", "replay-overview" -> {
+                    val task = FutureTask {
+                        val report: (String) -> Unit = { sendStatus(0, message(it)) }
+                        if (mode == "replay") {
+                            checkReplay(targetContext, report)
+                            "finalized replay after pan and return"
+                        } else {
+                            checkReplayOverview(targetContext, report)
+                            "Overview fit and all-visible finalized replay"
+                        }
+                    }
                     runOnMainSync(task)
                     task.get() // Bring UI-thread check failures back to the instrumentation result.
-                    "finalized replay after pan and return"
                 }
                 "redraw" -> {
                     Files.deleteIfExists(scratch().resolve(PrototypeCheckpoint.NAME))

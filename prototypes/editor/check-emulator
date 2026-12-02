@@ -2,8 +2,8 @@
 # Install only on an explicitly selected disposable AVD. Never pick the first adb device.
 set -euo pipefail
 check=${3:-redraw}
-if [[ ($# != 2 && $# != 3) || ! $1 =~ ^emulator-[0-9]+$ || -z $2 || ! $check =~ ^(redraw|zoom|overview|replay|backup|checkpoint|checkpoint-cost|checkpoint-dispatch)$ ]]; then
-    echo "Usage: $0 emulator-PORT your-disposable-avd-name [redraw|zoom|overview|replay|backup|checkpoint|checkpoint-cost|checkpoint-dispatch]" >&2
+if [[ ($# != 2 && $# != 3) || ! $1 =~ ^emulator-[0-9]+$ || -z $2 || ! $check =~ ^(redraw|zoom|overview|replay|replay-overview|backup|checkpoint|checkpoint-cost|checkpoint-dispatch)$ ]]; then
+    echo "Usage: $0 emulator-PORT your-disposable-avd-name [redraw|zoom|overview|replay|replay-overview|backup|checkpoint|checkpoint-cost|checkpoint-dispatch]" >&2
     exit 2
 fi
 device=(adb -s "$1")
@@ -18,7 +18,7 @@ cd "$(dirname "$0")/build/outputs/apk"
 "${device[@]}" install -t -r androidTest/debug/editor-debug-androidTest.apk
 app=org.sketchfield.prototype.editor
 launch=("${device[@]}")
-if [[ $check == checkpoint-cost || $check == checkpoint-dispatch ]]; then launch=(timeout 120 "${device[@]}"); fi
+if [[ $check == replay-overview || $check == checkpoint-cost || $check == checkpoint-dispatch ]]; then launch=(timeout 120 "${device[@]}"); fi
 run() {
     if ! result=$("${launch[@]}" shell am instrument -w -e check "$@" "$app.test/$app.RedrawCheck"); then
         printf '%s\nFailed or timed out: %s\n' "$result" "$*" >&2

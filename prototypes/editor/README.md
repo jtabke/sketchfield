@@ -142,6 +142,31 @@ The editor stores each finalized stroke’s world bounds once, padded by the pen
 
 **Next measurement:** on the target tablet, trace query and hardware draw submission at the empty and returned stops; record peak PSS and growth after 10 settled pan/returns with one scene loaded at a time. If the empty stop grows costly there, isolate the bounds scan before adding an index. Dense all-visible work and physical pen/panel behavior are separate tests.
 
+### Overview: all-visible replay
+
+Build both APKs as above. In the [isolated cached API 31 AVD](checkpoint/README.md#repeat-on-a-disposable-avd) setup, replace the final `checkpoint-cost` invocation with:
+
+```sh
+timeout 3m prototypes/editor/check-emulator emulator-5554 "${AVD_NAME:?}" replay-overview
+```
+
+The [check](src/androidTest/java/org/sketchfield/prototype/editor/ReplayOverview.kt) uses the same hashed v1 W1/W2 scenes above (seed 31, 64 samples per stroke). At 512 × 512 px without padding, both unions are 3,017.75 world units wide, so the 25.6 px margin gives an unclamped fit of **0.1526965454 px/unit**. The production Overview camera matched it, and every submitted mark including its round caps fit: the command bounds were (25.60, 233.40)–(486.40, 278.60) on W1 and (25.60, 134.45)–(486.40, 377.55) on W2. A separate counting Canvas checked first-dot IDs in painter order and each segment's endpoints and width. The IDs were 1–1,000 and 1–10,000 at Overview, versus the same 100 home IDs at 1×. Navigation preserved revision, allocator, original sample hash and Undo/Redo, including a redo-only outlier excluded from the fit.
+
+Each fit sample starts at twice the fitted scale; the check verifies that Overview restored the audited camera. **Fit** times `sheet.overview()`: union of cached stroke bounds, camera placement and synchronous navigation cancel/invalidate. **Draw** then times `sheet.draw(canvas)`: View background, bounds scan, brush replay, Canvas calls and synchronous software rasterization. The matched sparse control pans and returns at 1× on a second detached sheet with the same document and bitmap. Touch dispatch, fixture setup, audits, bitmap allocation and reporting are outside both clocks. There is no Activity, storage, accessibility or ADB round trip in the timed path. Per scene: 8 warm-up pairs and 20 scored pairs, alternating Overview-first and sparse-first. Values are nearest-rank p50 / p95 in ms (`Debug.threadCpuTimeNanos` on the UI thread; `System.nanoTime` for elapsed).
+
+**2026-12-02 UTC:** Editor source `a0d59ca` unchanged, pinned offline debug build. One Android 12 API 31 default x86_64 AVD (`SE1A.220826.006.A1/10064458`), Emulator 37.3.10, KVM, SwiftShader, two guest cores / 2,048 MiB on a Ryzen 9 7900X host. App/test APK SHA-256: `8e4910015112958cb4f30b75134c1210afcd78e17a093a2c83fb67e33931e03c` / `92cbe7899a9281cdfcf9f23c2e5e744a3e5926fcae4b8c9cdc686fae952b784d`.
+
+| Scene / phase | Visible / submitted strokes | Dots / segments | UI-thread CPU | Elapsed |
+| --- | ---: | ---: | ---: | ---: |
+| W1 Overview fit | — | — | 0.016 / 0.019 | 0.017 / 0.020 |
+| W1 Overview draw | 1,000 / 1,000 | 1,000 / 63,000 | 26.617 / 26.717 | 26.690 / 27.471 |
+| W1 sparse return draw | 100 / 100 | 100 / 6,300 | 7.809 / 7.881 | 7.830 / 7.910 |
+| W2 Overview fit | — | — | 0.197 / 0.367 | 0.198 / 0.398 |
+| W2 Overview draw | 10,000 / 10,000 | 10,000 / 630,000 | 267.333 / 271.909 | 268.108 / 293.939 |
+| W2 sparse return draw | 100 / 100 | 100 / 6,300 | 8.137 / 8.512 | 8.163 / 8.554 |
+
+The fit stayed below 0.4 ms p95 elapsed here. At the same fitted scale, 10× the visible strokes took about 10× the draw CPU; the matched 100-stroke control changed little. The extra work is in the draw, which includes replay and software rasterization, not in fitting the camera. An index cannot skip this visible ink. This is not a timing assertion or a measurement of HWUI, hardware compose/display, PSS or panel response.
+
 ## Measure pen eraser work without a redraw
 
 Drawing and erasing take different paths. The sheet sends each historical and current pen-eraser position in world coordinates to `StrokeEraser.moveTo`. The [JVM check](../../core/src/test/kotlin/org/sketchfield/core/document/EraserWorkloadTest.kt) calls that method on the [same W1/W2 generator](../../tests/fixtures/kotlin/org/sketchfield/fixtures/ReplayScene.kt), with the hashes above checked during setup. Neither the fixture nor its audit is packaged in the editor APK. Run from the repository root:

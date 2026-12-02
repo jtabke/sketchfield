@@ -19,7 +19,7 @@ private const val SIDE = 512
 private const val PAN = 256
 private const val WARMUPS = 8
 private const val RUNS = 30
-private val homeIds = (1L..991L step 10).toList()
+internal val replayHomeIds = (1L..991L step 10).toList()
 
 // Detached so the viewport is exact and no Choreographer frame races the measurement. Use the
 // actual editor View, its pan handler and its draw method, not a second implementation of replay.
@@ -45,13 +45,20 @@ internal fun movePair(sheet: EditorSheet, from: Float, to: Float, scale: Float =
     send(MotionEvent.ACTION_UP, to, 1, scale)
 }
 
-private data class Time(val cpu: Long, val elapsed: Long)
+internal data class ReplayTime(val cpu: Long, val elapsed: Long)
+
+internal inline fun timeReplay(action: () -> Unit): ReplayTime {
+    val start = System.nanoTime()
+    val cpu = Debug.threadCpuTimeNanos()
+    action()
+    return ReplayTime(Debug.threadCpuTimeNanos() - cpu, System.nanoTime() - start)
+}
 
 private class Scene(context: Context, val size: Int) {
     private val document = StrokeDocument()
     val sheet = replaySheet(context, document)
-    val returnTimes = ArrayList<Time>()
-    val emptyTimes = ArrayList<Time>()
+    val returnTimes = ArrayList<ReplayTime>()
+    val emptyTimes = ArrayList<ReplayTime>()
     private val canvas = Canvas(Bitmap.createBitmap(SIDE, SIDE, Bitmap.Config.ARGB_8888))
     private val starts = HashMap<Pair<Float, Float>, Long>()
     val hash: String
@@ -82,7 +89,7 @@ private class Scene(context: Context, val size: Int) {
                 override fun drawLine(x0: Float, y0: Float, x1: Float, y1: Float, paint: Paint) { segments++ }
             })
         } finally { bitmap.recycle() }
-        val expected = if (left == 0) homeIds else emptyList()
+        val expected = if (left == 0) replayHomeIds else emptyList()
         check(visible == expected) { "size=$size left=$left visible IDs/order: $visible" }
         check(submitted == expected) { "size=$size left=$left unexpected submissions: ${submitted.size}" }
         check(segments == submitted.size * 63)
@@ -90,15 +97,10 @@ private class Scene(context: Context, val size: Int) {
             "visibleIDs=${if (visible.isEmpty()) "none" else "1..991 step 10 (100)"}")
     }
 
-    fun draw(): Time {
-        val start = System.nanoTime()
-        val cpu = Debug.threadCpuTimeNanos()
-        sheet.draw(canvas)
-        return Time(Debug.threadCpuTimeNanos() - cpu, System.nanoTime() - start)
-    }
+    fun draw() = timeReplay { sheet.draw(canvas) }
 }
 
-private fun List<Time>.percentiles(select: (Time) -> Long): String {
+internal fun List<ReplayTime>.percentiles(select: (ReplayTime) -> Long): String {
     val sorted = map(select).sorted()
     fun ms(fraction: Double) = sorted[ceil(sorted.size * fraction).toInt() - 1] / 1e6
     return String.format(Locale.ROOT, "%.3f/%.3f", ms(0.5), ms(0.95))
@@ -128,7 +130,7 @@ internal fun checkReplay(context: Context, report: (String) -> Unit) {
         }
     }
     for (scene in scenes) {
-        fun reportTimes(stop: String, times: List<Time>) =
+        fun reportTimes(stop: String, times: List<ReplayTime>) =
             report("size=${scene.size} $stop warmups=$WARMUPS runs=$RUNS p50/p95 ms: " +
                 "UI-thread CPU=${times.percentiles { it.cpu }} elapsed=${times.percentiles { it.elapsed }}")
         reportTimes("returned visible=100", scene.returnTimes)

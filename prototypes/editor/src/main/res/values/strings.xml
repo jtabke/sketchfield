@@ -3,5 +3,5 @@
     <string name="temporary_sketch">Temporary sketch · Not saved</string>
     <string name="undo">Undo</string>
     <string name="redo">Redo</string>
-    <string name="sheet_description">Sketch area. Draw with a pen. Pan with two fingers.</string>
+    <string name="sheet_description">Sketch area. Draw with the nib. Use the pen eraser to remove whole strokes. Pan with two fingers.</string>
 </resources>

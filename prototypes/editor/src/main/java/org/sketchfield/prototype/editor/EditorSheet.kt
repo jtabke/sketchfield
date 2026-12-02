@@ -10,19 +10,23 @@ import android.util.AttributeSet
 import android.view.MotionEvent
 import android.view.View
 import org.sketchfield.core.document.StrokeDocument
+import org.sketchfield.core.document.StrokeEraser
 import org.sketchfield.core.ink.BasicPen
 import org.sketchfield.core.ink.StrokeSample
 
 internal class EditorSheet(context: Context, attrs: AttributeSet) : View(context, attrs) {
     val document = StrokeDocument()
-    var onStrokeCommitted: () -> Unit = {}
+    var onEditCommitted: () -> Unit = {}
 
     private val pen = Paint(Paint.ANTI_ALIAS_FLAG).apply {
         color = Color.BLACK
         strokeCap = Paint.Cap.ROUND
     }
     private val live = ArrayList<StrokeSample>()
+    private val eraser = StrokeEraser(document, radius = 8.0) // World units; fixed scale below.
     private var penId = MotionEvent.INVALID_POINTER_ID
+    private var penTool = MotionEvent.TOOL_TYPE_UNKNOWN
+    private var erasing = false
     private var suppressPan = false
     private var panning = false
     private var centroidX = 0.0
@@ -33,13 +37,14 @@ internal class EditorSheet(context: Context, attrs: AttributeSet) : View(context
     private var worldTop = 0.0
 
     fun cancelGesture() {
-        if (live.isNotEmpty()) {
-            live.clear()
-            invalidate()
-        }
+        val redraw = live.isNotEmpty() || eraser.hasHits
+        live.clear()
+        eraser.cancel()
+        erasing = false
         penId = MotionEvent.INVALID_POINTER_ID
         panning = false
         suppressPan = true // A resting finger must lift before it can start a new gesture.
+        if (redraw) invalidate()
     }
 
     override fun onWindowFocusChanged(hasWindowFocus: Boolean) {
@@ -62,13 +67,19 @@ internal class EditorSheet(context: Context, attrs: AttributeSet) : View(context
         val index = event.actionIndex
         val down = action == MotionEvent.ACTION_DOWN || action == MotionEvent.ACTION_POINTER_DOWN
         val up = action == MotionEvent.ACTION_UP || action == MotionEvent.ACTION_POINTER_UP
-        if (down && penId == MotionEvent.INVALID_POINTER_ID &&
-            event.getToolType(index) == MotionEvent.TOOL_TYPE_STYLUS &&
-            event.getX(index) >= 0 && event.getX(index) < width &&
-            event.getY(index) >= 0 && event.getY(index) < height) {
-            penId = event.getPointerId(index)
-            suppressPan = true
-            panning = false
+        if (down && penId == MotionEvent.INVALID_POINTER_ID) {
+            val tool = event.getToolType(index)
+            if ((tool == MotionEvent.TOOL_TYPE_STYLUS || tool == MotionEvent.TOOL_TYPE_ERASER) &&
+                event.getX(index) >= 0 && event.getX(index) < width &&
+                event.getY(index) >= 0 && event.getY(index) < height) {
+                penId = event.getPointerId(index)
+                penTool = tool
+                // Latch the primary switch at contact. A press or release in mid-stroke cannot change the edit.
+                erasing = tool == MotionEvent.TOOL_TYPE_ERASER ||
+                    (event.buttonState and MotionEvent.BUTTON_STYLUS_PRIMARY != 0)
+                suppressPan = true
+                panning = false
+            }
         }
 
         if (penId == MotionEvent.INVALID_POINTER_ID) {
@@ -78,32 +89,45 @@ internal class EditorSheet(context: Context, attrs: AttributeSet) : View(context
         val i = event.findPointerIndex(penId)
         val ending = up && index == i
         val canceled = ending && Build.VERSION.SDK_INT >= 33 && event.flags and MotionEvent.FLAG_CANCELED != 0
-        if (i < 0 || canceled) {
+        if (i < 0 || canceled || event.getToolType(i) != penTool) {
+            // Never append an eraser-reported point to ink, or start erasing halfway through a contact.
             cancelGesture()
             return true
         }
-        if (action == MotionEvent.ACTION_MOVE || (down && index == i) || ending) {
-            appendSamples(event, i)
+        if (down || action == MotionEvent.ACTION_MOVE || up) {
+            val redraw = appendSamples(event, i)
             if (ending) {
-                document.addStroke(live)
-                live.clear() // This buffer is never the source of a final stroke.
+                val changed = if (erasing) eraser.commit() else {
+                    document.addStroke(live)
+                    live.clear() // This buffer is never the source of a final stroke.
+                    true
+                }
                 penId = MotionEvent.INVALID_POINTER_ID
-                onStrokeCommitted()
+                erasing = false
+                if (changed) onEditCommitted()
             }
-            invalidate()
+            if (redraw) invalidate()
         }
         return true
     }
 
-    private fun appendSamples(event: MotionEvent, i: Int) {
-        fun append(x: Float, y: Float, time: Long, pressure: Float) {
-            live.add(StrokeSample(worldLeft + x, worldTop + y, time, pressure))
+    private fun appendSamples(event: MotionEvent, i: Int): Boolean {
+        fun append(x: Float, y: Float, time: Long, pressure: Float): Boolean {
+            val wx = worldLeft + x
+            val wy = worldTop + y
+            if (erasing) return eraser.moveTo(wx, wy)
+            live.add(StrokeSample(wx, wy, time, pressure))
+            return true
         }
+        var redraw = false
         for (h in 0 until event.historySize) {
-            append(event.getHistoricalX(i, h), event.getHistoricalY(i, h),
-                event.getHistoricalEventTime(h), event.getHistoricalPressure(i, h))
+            val changed = append(
+                event.getHistoricalX(i, h), event.getHistoricalY(i, h),
+                event.getHistoricalEventTime(h), event.getHistoricalPressure(i, h),
+            )
+            if (changed) redraw = true
         }
-        append(event.getX(i), event.getY(i), event.eventTime, event.getPressure(i))
+        return append(event.getX(i), event.getY(i), event.eventTime, event.getPressure(i)) || redraw
     }
 
     private fun pan(event: MotionEvent) {
@@ -128,7 +152,10 @@ internal class EditorSheet(context: Context, attrs: AttributeSet) : View(context
 
     override fun onDraw(canvas: Canvas) {
         super.onDraw(canvas)
-        for (i in 0 until document.strokeCount) drawInk(canvas, document[i].samples)
+        for (i in 0 until document.strokeCount) {
+            val stroke = document[i]
+            if (!erasing || !eraser.hides(stroke)) drawInk(canvas, stroke.samples)
+        }
         drawInk(canvas, live)
     }
 

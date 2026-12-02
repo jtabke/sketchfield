@@ -27,7 +27,7 @@ class EditorActivity : Activity() {
         }
         undo.setOnClickListener { edit(document::undo) }
         redo.setOnClickListener { edit(document::redo) }
-        sheet.onStrokeCommitted = ::updateButtons
+        sheet.onEditCommitted = ::updateButtons
         updateButtons()
     }
 

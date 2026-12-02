@@ -10,6 +10,11 @@ import android.os.Bundle
 import android.os.SystemClock
 import android.view.InputDevice
 import android.view.MotionEvent
+import android.view.MotionEvent.BUTTON_STYLUS_PRIMARY as SWITCH
+import android.view.MotionEvent.TOOL_TYPE_ERASER as ERASER
+import android.view.MotionEvent.TOOL_TYPE_FINGER as FINGER
+import android.view.MotionEvent.TOOL_TYPE_MOUSE as MOUSE
+import android.view.MotionEvent.TOOL_TYPE_STYLUS as NIB
 import android.view.View
 import kotlin.math.min
 
@@ -22,30 +27,136 @@ class RedrawCheck : Instrumentation() {
 
     override fun onStart() {
         try {
-            val activity = startActivitySync(Intent(targetContext, EditorActivity::class.java).apply {
-                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TASK)
-            })
-            waitForIdleSync()
-            val sheet = bounds(activity, R.id.sheet)
-            val unit = min(sheet.width(), sheet.height()) / 12
-            check(unit > 8) { "Sheet not laid out" }
-            fun at(x: Int, y: Int) = Point(sheet.left + unit * x, sheet.top + unit * y)
-            val a = at(3, 3)
-            val b = at(7, 6)
-            expect("empty", emptyList(), listOf(a, b))
-            stroke(at(2, 3), a, at(4, 3)) // Horizontal A, vertical B.
-            stroke(at(7, 5), b, at(7, 7))
-            expect("draw two", listOf(a, b), emptyList())
-            tap(bounds(activity, R.id.undo))
-            expect("undo", listOf(a), listOf(b))
-            tap(bounds(activity, R.id.redo))
-            expect("redo", listOf(a, b), emptyList())
-            pan(at(3, 9), at(6, 9), at(4, 10), at(7, 10))
-            expect("pan", listOf(at(4, 4), at(8, 7)), listOf(a, b, at(3, 9), at(7, 10)))
-            finish(Activity.RESULT_OK, message("PASS: final ink redrawn at the new positions"))
+            checkEditing(freshSheet())
+            checkPointerRouting(freshSheet())
+            finish(Activity.RESULT_OK, message("PASS: pen erase, undo/redo, pan and return to nib"))
         } catch (e: Exception) {
             finish(Activity.RESULT_CANCELED, message("FAIL: $e"))
         }
+    }
+
+    private fun freshSheet(): Activity = startActivitySync(Intent(targetContext, EditorActivity::class.java).apply {
+        addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TASK)
+    }).also { waitForIdleSync() }
+
+    private fun checkEditing(activity: Activity) {
+        val at = grid(activity)
+        val a = at(3, 3)
+        val b = at(7, 3)
+        val dot = at(5, 3)
+        // At full pressure the ink radius is 3 px. This dot sits just outside the 8 + 3 px reach.
+        fun neighbor(p: Point) = Point(p.x, p.y + 15)
+        val undo = bounds(activity, R.id.undo)
+        val redo = bounds(activity, R.id.redo)
+        expect("empty", emptyList(), listOf(a, b))
+        contact(NIB, at(2, 3), at(4, 3), via = a)
+        contact(NIB, at(7, 2), at(7, 4), via = b)
+        expect("draw two", listOf(a, b), emptyList())
+        tap(undo)
+        expect("undo ink", listOf(a), listOf(b))
+        tap(redo)
+        expect("redo ink", listOf(a, b), emptyList())
+        contact(NIB, dot)
+        contact(NIB, neighbor(dot))
+        pan(at(3, 8), at(6, 8), at(4, 10), at(7, 10))
+
+        val hits = listOf(at(4, 5), at(6, 5), at(8, 5), at(8, 4), at(8, 6)) // Includes both caps of B.
+        val keep = neighbor(at(6, 5))
+        val all = hits + keep
+        val old = listOf(a, b, dot, neighbor(dot))
+        expect("pan four strokes", all, old + listOf(at(3, 8), at(7, 10)))
+        val start = at(1, 5)
+        val end = at(10, 5)
+        val noTrail = listOf(start, at(7, 5), end)
+        contact(ERASER, start, end) // Only DOWN and UP, both in blank space.
+        expect("sparse eraser removes two whole lines and a dot", listOf(keep), hits + noTrail)
+        tap(undo)
+        expect("one undo restores all three", all, noTrail)
+
+        val down = SystemClock.uptimeMillis()
+        send(down, MotionEvent.ACTION_DOWN, ERASER, start)
+        send(down, MotionEvent.ACTION_MOVE, ERASER, end)
+        expect("erase preview", listOf(keep), hits + noTrail)
+        send(down, MotionEvent.ACTION_CANCEL, ERASER, end)
+        expect("cancel restores preview", all, noTrail)
+        contact(ERASER, at(1, 3), at(10, 3)) // Same sweep at the pre-pan position: must miss.
+        expect("old location misses", all, old)
+        runOnMainSync { check(activity.findViewById<View>(R.id.redo).isEnabled) { "Cancel or miss cleared Redo" } }
+        tap(redo)
+        expect("redo survived cancel and miss", listOf(keep), hits + noTrail)
+
+        val ink = listOf(at(2, 9), at(5, 9), at(9, 9))
+        contact(NIB, ink.first(), ink.last(), via = ink[1], afterButtons = SWITCH)
+        expect("nib draws even with a late switch press", ink + keep, hits)
+        contact(ERASER, at(5, 8), at(5, 10))
+        expect("flipped tip removes new line", listOf(keep), ink)
+        contact(NIB, ink[1])
+        expect("flip straight back to nib without the toolbar", listOf(keep, ink[1]), listOf(ink.first(), ink.last()))
+        contact(NIB, at(5, 8), at(5, 10), downButtons = SWITCH, afterButtons = 0)
+        expect("switch held at down erases despite release at lift", listOf(keep), ink + at(5, 8))
+        contact(NIB, at(3, 8))
+        expect("ordinary nib immediately draws again", listOf(keep, at(3, 8)), ink + hits)
+    }
+
+    private fun checkPointerRouting(activity: Activity) {
+        val at = grid(activity)
+        val hit = at(3, 4)
+        val safe = at(8, 7)
+        contact(NIB, hit)
+        contact(NIB, safe)
+        contact(FINGER, safe, at(9, 7), downButtons = SWITCH)
+        contact(MOUSE, hit, at(4, 4), downButtons = SWITCH)
+        val hover = SystemClock.uptimeMillis()
+        send(hover, MotionEvent.ACTION_HOVER_ENTER, ERASER, safe)
+        send(hover, MotionEvent.ACTION_HOVER_MOVE, ERASER, hit)
+        send(hover, MotionEvent.ACTION_HOVER_EXIT, ERASER, hit)
+        expect("finger, mouse and hover do not edit", listOf(hit, safe), listOf(at(9, 7), at(4, 4)))
+
+        // Supply one exact Android batch directly to the displayed sheet: system injection can split or
+        // resample MOVE events. Reorder the pointer array after down, and hit only at the historical bend.
+        val sheet = activity.findViewById<View>(R.id.sheet)
+        val origin = bounds(activity, R.id.sheet)
+        var down = 0L
+        fun deliver(action: Int, vararg pointers: Pointer, batchEnd: Array<Pointer>? = null) {
+            if (action == MotionEvent.ACTION_DOWN) down = SystemClock.uptimeMillis()
+            val event = motion(down, action, pointers)
+            try {
+                if (batchEnd != null) event.addBatch(SystemClock.uptimeMillis(), coords(batchEnd), 0)
+                event.offsetLocation(-origin.left.toFloat(), -origin.top.toFloat())
+                runOnMainSync { sheet.dispatchTouchEvent(event) }
+            } finally {
+                event.recycle()
+            }
+        }
+        fun eraser(p: Point) = Pointer(11, ERASER, p)
+        val palm = Pointer(5, FINGER, safe)
+        val second = 1 shl MotionEvent.ACTION_POINTER_INDEX_SHIFT
+        deliver(MotionEvent.ACTION_DOWN, palm)
+        deliver(MotionEvent.ACTION_POINTER_DOWN or second, palm, eraser(at(2, 2)))
+        deliver(MotionEvent.ACTION_MOVE, eraser(hit), palm, batchEnd = arrayOf(eraser(at(4, 2)), palm))
+        deliver(MotionEvent.ACTION_POINTER_UP, eraser(at(4, 2)), palm)
+        val finger = Pointer(9, FINGER, at(5, 7))
+        val movedPalm = palm.copy(p = at(9, 8))
+        val movedFinger = finger.copy(p = at(6, 8))
+        deliver(MotionEvent.ACTION_POINTER_DOWN or second, palm, finger)
+        deliver(MotionEvent.ACTION_MOVE, movedPalm, movedFinger)
+        deliver(MotionEvent.ACTION_POINTER_UP or second, movedPalm, movedFinger)
+        deliver(MotionEvent.ACTION_UP, movedPalm)
+        expect("eraser follows ID and history; resting fingers do not pan", listOf(safe), listOf(hit, movedPalm.p))
+
+        deliver(MotionEvent.ACTION_DOWN, eraser(safe))
+        deliver(MotionEvent.ACTION_MOVE, Pointer(11, NIB, at(4, 8))) // Tool type changed without lifting.
+        deliver(MotionEvent.ACTION_UP, Pointer(11, NIB, at(4, 8)))
+        expect("tool change discards contact instead of switching edits", listOf(safe), listOf(at(4, 8)))
+        fun interrupted(label: String, interrupt: () -> Unit) {
+            deliver(MotionEvent.ACTION_DOWN, eraser(safe))
+            expect("$label preview", emptyList(), listOf(safe))
+            runOnMainSync(interrupt)
+            deliver(MotionEvent.ACTION_UP, eraser(safe))
+            expect("$label discards erasure", listOf(safe), listOf(hit))
+        }
+        interrupted("focus loss") { sheet.onWindowFocusChanged(false); sheet.onWindowFocusChanged(true) }
+        interrupted("pause") { callActivityOnPause(activity); callActivityOnResume(activity) }
     }
 
     private fun bounds(activity: Activity, id: Int): Rect {
@@ -59,54 +170,64 @@ class RedrawCheck : Instrumentation() {
         return bounds
     }
 
-    private fun stroke(from: Point, via: Point, to: Point) {
-        val down = SystemClock.uptimeMillis()
-        send(down, MotionEvent.ACTION_DOWN, MotionEvent.TOOL_TYPE_STYLUS, from)
-        send(down, MotionEvent.ACTION_MOVE, MotionEvent.TOOL_TYPE_STYLUS, via)
-        send(down, MotionEvent.ACTION_UP, MotionEvent.TOOL_TYPE_STYLUS, to)
+    private fun grid(activity: Activity): (Int, Int) -> Point {
+        val sheet = bounds(activity, R.id.sheet)
+        val unit = min(sheet.width(), sheet.height()) / 12
+        check(unit > 16) { "Sheet too small for the test marks" }
+        return { x, y -> Point(sheet.left + unit * x, sheet.top + unit * y) }
     }
 
-    private fun tap(button: Rect) {
+    private fun contact(tool: Int, from: Point, to: Point = from, via: Point? = null,
+                        downButtons: Int = 0, afterButtons: Int = downButtons) {
         val down = SystemClock.uptimeMillis()
-        val center = Point(button.centerX(), button.centerY())
-        send(down, MotionEvent.ACTION_DOWN, MotionEvent.TOOL_TYPE_FINGER, center)
-        send(down, MotionEvent.ACTION_UP, MotionEvent.TOOL_TYPE_FINGER, center)
+        send(down, MotionEvent.ACTION_DOWN, tool, from, buttons = downButtons)
+        if (via != null) send(down, MotionEvent.ACTION_MOVE, tool, via, buttons = afterButtons)
+        send(down, MotionEvent.ACTION_UP, tool, to, buttons = afterButtons)
     }
+
+    private fun tap(button: Rect) = contact(FINGER, Point(button.centerX(), button.centerY()))
 
     private fun pan(a: Point, b: Point, nextA: Point, nextB: Point) {
         val down = SystemClock.uptimeMillis()
         val second = 1 shl MotionEvent.ACTION_POINTER_INDEX_SHIFT
-        send(down, MotionEvent.ACTION_DOWN, MotionEvent.TOOL_TYPE_FINGER, a)
-        send(down, MotionEvent.ACTION_POINTER_DOWN or second, MotionEvent.TOOL_TYPE_FINGER, a, b)
-        send(down, MotionEvent.ACTION_MOVE, MotionEvent.TOOL_TYPE_FINGER, nextA, nextB)
-        send(down, MotionEvent.ACTION_POINTER_UP or second, MotionEvent.TOOL_TYPE_FINGER, nextA, nextB)
-        send(down, MotionEvent.ACTION_UP, MotionEvent.TOOL_TYPE_FINGER, nextA)
+        send(down, MotionEvent.ACTION_DOWN, FINGER, a)
+        send(down, MotionEvent.ACTION_POINTER_DOWN or second, FINGER, a, b)
+        send(down, MotionEvent.ACTION_MOVE, FINGER, nextA, nextB)
+        send(down, MotionEvent.ACTION_POINTER_UP or second, FINGER, nextA, nextB)
+        send(down, MotionEvent.ACTION_UP, FINGER, nextA)
     }
 
-    private fun send(down: Long, action: Int, tool: Int, vararg points: Point) {
-        val props = Array(points.size) { i ->
-            MotionEvent.PointerProperties().apply {
-                id = i + 3
-                toolType = tool
-            }
-        }
-        val coords = Array(points.size) { i ->
-            MotionEvent.PointerCoords().apply {
-                x = points[i].x.toFloat()
-                y = points[i].y.toFloat()
-                pressure = 1f
-                size = 1f
-            }
-        }
-        val source = if (tool == MotionEvent.TOOL_TYPE_STYLUS) InputDevice.SOURCE_STYLUS
-            else InputDevice.SOURCE_TOUCHSCREEN
-        val event = MotionEvent.obtain(down, SystemClock.uptimeMillis(), action, points.size, props, coords,
-            0, 0, 1f, 1f, 0, 0, source, 0)
+    private fun send(down: Long, action: Int, tool: Int, vararg points: Point, buttons: Int = 0) {
+        val event = motion(down, action, Array(points.size) { Pointer(it + 3, tool, points[it]) }, buttons)
         try {
             sendPointerSync(event)
         } finally {
             event.recycle()
         }
+    }
+
+    private data class Pointer(val id: Int, val tool: Int, val p: Point)
+
+    private fun coords(points: Array<out Pointer>) = Array(points.size) { i ->
+        MotionEvent.PointerCoords().apply {
+            x = points[i].p.x.toFloat()
+            y = points[i].p.y.toFloat()
+            pressure = 1f
+            size = 1f
+        }
+    }
+
+    private fun motion(down: Long, action: Int, points: Array<out Pointer>, buttons: Int = 0): MotionEvent {
+        val props = Array(points.size) { i ->
+            MotionEvent.PointerProperties().apply { id = points[i].id; toolType = points[i].tool }
+        }
+        val source = when {
+            points.any { it.tool == NIB || it.tool == ERASER } -> InputDevice.SOURCE_STYLUS
+            points.any { it.tool == MOUSE } -> InputDevice.SOURCE_MOUSE
+            else -> InputDevice.SOURCE_TOUCHSCREEN
+        }
+        return MotionEvent.obtain(down, SystemClock.uptimeMillis(), action, points.size, props, coords(points),
+            0, buttons, 1f, 1f, 0, 0, source, 0)
     }
 
     private fun expect(step: String, ink: List<Point>, paper: List<Point>) {

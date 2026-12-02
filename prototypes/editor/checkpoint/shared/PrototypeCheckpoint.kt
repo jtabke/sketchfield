@@ -9,6 +9,7 @@ import java.io.EOFException
 import java.io.IOException
 import java.io.InputStream
 import java.io.OutputStream
+import java.nio.ByteBuffer
 import java.nio.channels.FileChannel
 import java.nio.file.Files
 import java.nio.file.NoSuchFileException
@@ -27,6 +28,7 @@ internal object PrototypeCheckpoint {
     const val LOCK_NAME = "writer.sf-lock"
     private const val MAGIC = 0x53464350 // SFCP
     private const val DRAFT = 0 // This record layout AND the current BasicPen dot/arriving-width rule.
+    private const val SAMPLE_BYTES = 8 + 8 + 8 + 4 // x, y, time, pressure (big endian).
     private const val MAX_STROKES = 20_000
     private const val MAX_SAMPLES = 1_000_000 // Total across all strokes, not per record.
 
@@ -150,14 +152,22 @@ internal object PrototypeCheckpoint {
         if (count !in 0..MAX_STROKES) throw IOException("Invalid prototype stroke count: $count")
         var remaining = MAX_SAMPLES
         val strokes = ArrayList<Stroke>()
+        val batch = ByteBuffer.allocate(DEFAULT_BUFFER_SIZE)
         repeat(count) {
             val id = input.readLong()
             val n = input.readInt()
             if (n !in 1..remaining) throw IOException("Invalid prototype sample count: $n")
             remaining -= n
             val samples = ArrayList<StrokeSample>() // Grow only for samples actually read.
-            repeat(n) {
-                samples.add(StrokeSample(input.readDouble(), input.readDouble(), input.readLong(), input.readFloat()))
+            // One checksummed bulk read per batch, not four stream/checksum calls per point.
+            // Only request declared sample bytes: read-ahead must not fold the footer into the CRC.
+            var left = n
+            while (left > 0) {
+                val points = minOf(left, batch.capacity() / SAMPLE_BYTES)
+                input.readFully(batch.array(), 0, points * SAMPLE_BYTES)
+                batch.rewind()
+                repeat(points) { samples.add(StrokeSample(batch.double, batch.double, batch.long, batch.float)) }
+                left -= points
             }
             strokes.add(Stroke(id, samples)) // Recompute ink bounds; do not persist derived geometry.
         }

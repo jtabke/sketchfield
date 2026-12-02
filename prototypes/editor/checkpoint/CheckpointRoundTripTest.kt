@@ -66,6 +66,18 @@ class CheckpointRoundTripTest {
         roundTrip(opened.snapshot(), 8, a, c, newStroke)
     }
 
+    @Test fun aLongRecordSpansReadBatchesWithoutConsumingTheNextStrokeOrFooter() {
+        val dir = temp.root.toPath()
+        val doc = StrokeDocument()
+        val long = doc.addStroke(List(700) { i -> StrokeSample(i + 0.125, -i.toDouble(), 4_000_000_000L + i, i / 64f) })
+        val dot = doc.addStroke(long.samples.takeLast(1))
+        val rev = PrototypeCheckpoint.save(dir, null, doc.snapshot())
+        val opened = checkNotNull(PrototypeCheckpoint.recover(dir))
+        assertEquals(rev, opened.revision)
+        assertEquals(long.samples, opened[0].samples)
+        assertEquals(dot.samples, opened[1].samples)
+    }
+
     @Test fun anEmptyCommittedSheetIsNotAMissingFileAndDoesNotReuseAnUndoneId() {
         val directory = temp.root.toPath()
         val doc = StrokeDocument()

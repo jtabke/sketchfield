@@ -16,22 +16,33 @@ import android.view.MotionEvent.TOOL_TYPE_FINGER as FINGER
 import android.view.MotionEvent.TOOL_TYPE_MOUSE as MOUSE
 import android.view.MotionEvent.TOOL_TYPE_STYLUS as NIB
 import android.view.View
+import java.util.concurrent.FutureTask
 import kotlin.math.min
 
 /** Test APK only. Drive the displayed Activity, then sample the composed screen (not model counts). */
 class RedrawCheck : Instrumentation() {
+    private var replay = false
+
     override fun onCreate(arguments: Bundle?) {
         super.onCreate(arguments)
+        replay = arguments?.getString("check") == "replay"
         start()
     }
 
     override fun onStart() {
         try {
-            checkEditing(freshSheet())
-            checkPointerRouting(freshSheet())
-            finish(Activity.RESULT_OK, message("PASS: pen erase, undo/redo, pan and return to nib"))
+            if (replay) {
+                val task = FutureTask { checkReplay(targetContext) { sendStatus(0, message(it)) } }
+                runOnMainSync(task)
+                task.get() // Bring UI-thread check failures back to the instrumentation result.
+                finish(Activity.RESULT_OK, message("PASS: finalized replay after pan and return"))
+            } else {
+                checkEditing(freshSheet())
+                checkPointerRouting(freshSheet())
+                finish(Activity.RESULT_OK, message("PASS: pen erase, undo/redo, pan and return to nib"))
+            }
         } catch (e: Exception) {
-            finish(Activity.RESULT_CANCELED, message("FAIL: $e"))
+            finish(Activity.RESULT_CANCELED, message("FAIL: ${e.cause ?: e}"))
         }
     }
 

@@ -29,4 +29,21 @@ prototypes/editor/check-emulator "${SERIAL:?set the disposable emulator serial}"
 
 The check verifies the AVD name before installing the APKs. It draws, pans, and injects an eraser sweep with just two off-ink contact positions. Screen pixels must show both lines and one dot erased, a nearby dot intact, one-step Undo/Redo, and ordinary nib drawing after erase. It also checks cancellation, a miss at the pre-pan position, and switch-at-contact behavior. An exact mixed-pointer batch delivered to the displayed sheet exercises history and palm suppression. Screenshots stay in memory. Expect `PASS: pen erase, undo/redo, pan and return to nib`.
 
-This is a small-scene document replay check. It does not select a shipping renderer or test nib tracking, E Ink refresh, or the physical [Phase 0b gate](../../docs/roadmap.md).
+## Measure finalized replay
+
+Build both APKs as above. On your **own disposable emulator**, run:
+
+```sh
+prototypes/editor/check-emulator "${SERIAL:?}" "${AVD_NAME:?}" replay
+```
+
+The [test APK](src/androidTest/java/org/sketchfield/prototype/editor/ReplayCheck.kt) generates the [W1/W2 workload](../../docs/validation.md#proposed-gates) in memory (generator v1, Java `Random` seed 31). W1 has 1,000 immutable strokes and W2 extends the same scene to 10,000. Each has 64 distinct timestamped pressure samples per stroke. At 1 unit/px, both home views show only IDs 1, 11, …, 991 in that order. Two-finger events pan the 512 × 512 sheet from world origin (0, 0) to (256, 0), where it shows none, then back to (0, 0).
+
+| Fixture | SHA-256 of the stroke IDs and sample records |
+| --- | --- |
+| W1 | `6e6d7228941b05eee74cf09ab796d645a0221a11a8c3bb9f1ad38e52b28896de` |
+| W2 | `01f2e692533ac91c58cb6e97704ff88dc9305a1bbe3c2ce8bb910b6308eb4a5a` |
+
+A separate counting Canvas identifies each submitted stroke by its first dot and counts actual `drawLine` calls. For timing, the UI thread draws the real, detached `EditorSheet` into a `RenderNode` at each stop. The clock covers `beginRecording` through `endRecording`, including the document walk, camera subtraction, brush replay and Canvas calls. It excludes fixture setup, audits, touch dispatch and list disposal. After 8 warm-up pan/return loops, the check reports nearest-rank p50/p95 UI-thread CPU and elapsed ms for 30 **return** draws per scene, alternating which scene goes first. An unculled W2 submits 10,000 dots and 630,000 segments even at the empty stop; allow several minutes for a baseline run.
+
+This measures app draw submission, not GPU completion, panel latency, or PSS. There is no CI time threshold. Neither emulator check selects a shipping renderer or tests the physical [Phase 0b gate](../../docs/roadmap.md).

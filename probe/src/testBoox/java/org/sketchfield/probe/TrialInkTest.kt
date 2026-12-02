@@ -50,6 +50,33 @@ class TrialInkTest {
         assertEquals(2, frame.strokes.size); assertEquals(Box(2.0, 4.0, 5.0, 6.0), frame.damage)
     }
 
+    @Test fun androidRecontactOnEitherSideOfEachReaderCallbackPreservesSdkBoundaries() {
+        val first = listOf(a, b, c)
+        val second = first.map { it.copy(x = it.x + 100f, timeMs = it.timeMs + 20) }
+        // Keep each stream ordered. Slide the second Android DOWN through the reader history;
+        // run the same table with END(A) omitted. Each middle sample comes only from its LIST.
+        for (endA in listOf(true, false)) for (edge in listOf("A list", "A end", "B begin", "B list", "B end")) {
+            if (!endA && edge == "A end") continue
+            val row = "END(A)=$endA, DOWN(B) before $edge"
+            val ink = TrialInk(); val g = ink.newSession()
+            fun downBefore(callback: String) { if (edge == callback) ink.contactDown(g) }
+            ink.contactDown(g); ink.begin(g, a, false); ink.contactUp(g)
+            downBefore("A list"); ink.list(g, listOf(a, b))
+            assertEquals(row, 0, ink.count)
+            if (endA) { downBefore("A end"); assertTrue(row, ink.end(g, c, false)) }
+            downBefore("B begin"); ink.begin(g, second.first(), false)
+            downBefore("B list"); ink.list(g, second.take(2))
+            downBefore("B end"); ink.contactUp(g); assertTrue(row, ink.end(g, second.last(), false))
+
+            val expected = (if (endA) listOf(first, second) else listOf(second)).map { it.map(ink.pose::sample) }
+            val frame = ink.takeFrame(true)!!
+            assertEquals(row, expected, frame.strokes.map { it.points })
+            assertEquals(row, expected.size, frame.committed); assertEquals(row, expected.size, ink.listCount)
+            assertEquals(row, if (endA) 0L else 1L, ink.discardedDrafts)
+            assertNull(row, ink.takeFrame(true))
+        }
+    }
+
     @Test fun cancellationAndLateSdkCallbacksNeverCommitIntoAnotherSession() {
         val ink = TrialInk(); val old = ink.newSession()
         ink.begin(old, a, true); ink.takeFrame(false); val current = ink.newSession()

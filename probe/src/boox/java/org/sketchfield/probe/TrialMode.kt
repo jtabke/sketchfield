@@ -16,16 +16,20 @@ internal class ReferenceLift {
     var pending = false
         private set
     private var ready = false
-    private var recontact = false
+    private var contactHoldsPost = false
 
-    fun committed() { pending = true; ready = false; recontact = false }
-    fun androidDown() { recontact = pending } // only a NEW contact after an SDK END can hold its post
-    fun androidUp() { recontact = false }
+    fun committed(recontactBeforeBegin: Boolean = false) {
+        pending = true; ready = false
+        // END can release its own contact without an Android UP, but not a later contact.
+        if (!recontactBeforeBegin) contactHoldsPost = false
+    }
+    fun androidDown() { contactHoldsPost = true }
+    fun androidUp() { contactHoldsPost = false }
     fun refreshOrTimeout() { ready = pending }
     fun takeIfIdle(sdkDown: Boolean): Boolean {
-        if (!ready || recontact || sdkDown) return false
+        if (!ready || contactHoldsPost || sdkDown) return false
         reset()
         return true
     }
-    fun reset() { pending = false; ready = false; recontact = false }
+    fun reset() { pending = false; ready = false; contactHoldsPost = false }
 }

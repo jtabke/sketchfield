@@ -160,7 +160,7 @@ internal class TrialSheet(context: Context, private val mode: TrialMode, private
     private fun sdkFrame(immediate: Boolean) {
         if (!reference) { requestFrame(immediate); return }
         // Reference never requests a frame on MOVE. END committed, but the track can still be live.
-        lift.committed()
+        lift.committed(ink.recontactBeforeBegin)
         view.removeCallbacks(settle)
         view.postDelayed(settle, 120L) // once, as in Draw 0.0.1, if onPenUpRefresh doesn't arrive
     }

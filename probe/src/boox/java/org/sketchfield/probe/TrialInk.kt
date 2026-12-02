@@ -46,10 +46,15 @@ internal class TrialInk {
     private val camera = Camera()
     private val finished = mutableListOf<TrialStroke>()
     private var draft: Draft? = null
+    // UP then DOWN on an open draft. Until the next SDK BEGIN, that draft can still receive
+    // LIST/END, but it isn't a live stroke for the new contact or part of a pending frame.
+    @get:Synchronized var recontactBeforeBegin = false
+        private set
+    private val liveDraft get() = if (recontactBeforeBegin) null else draft
     private var epoch = 0L
     private var full = true
     private var dirty: Box? = null
-    val down: Boolean @Synchronized get() = draft != null
+    val down: Boolean @Synchronized get() = liveDraft != null
     val count: Int @Synchronized get() = finished.size
     @get:Synchronized var listCount: Int = 0
         private set
@@ -61,7 +66,9 @@ internal class TrialInk {
         private set
 
     @Synchronized fun discardDraft(id: Long): Boolean {
-        if (id != epoch || draft == null) return false
+        if (id != epoch) return false
+        recontactBeforeBegin = false
+        if (draft == null) return false
         draft = null
         discardedDrafts++
         full = true
@@ -71,9 +78,12 @@ internal class TrialInk {
     @Synchronized fun contactUp(id: Long) { if (id == epoch) draft?.sawContactUp = true }
 
     @Synchronized fun contactDown(id: Long) {
-        // DOWN alone may be the Android side of an SDK draft that just began.
         val old = draft ?: return
-        if (old.sawContactUp && discardDraft(id)) draft = old.afterUpBegin
+        if (id != epoch || !old.sawContactUp) return
+        // Without a second SDK BEGIN, even a confirmed Android recontact can precede END(A).
+        val next = old.afterUpBegin
+        if (next == null) recontactBeforeBegin = true
+        else { discardDraft(id); draft = next }
     }
 
     // Old callbacks cannot commit into a new viewport, even if the SDK delivers a late END.
@@ -88,6 +98,8 @@ internal class TrialInk {
 
     @Synchronized fun begin(id: Long, p: Nib?, preview: Boolean): Boolean {
         if (id != epoch) return false
+        // Only now is an open predecessor missing its END. If END won, this just clears the flag.
+        if (recontactBeforeBegin) discardDraft(id)
         val d = draft ?: Draft(pose, p?.let(pose::sample)).also { draft = it }
         // After an observed UP, this may be a repeated BEGIN or the next SDK BEGIN ahead of
         // Android DOWN. Keep its SDK suffix separately until DOWN confirms a new contact.
@@ -150,9 +162,10 @@ internal class TrialInk {
     /** null damage means repaint the viewport. A firmware-owned live stroke is never painted
      * twice. If recontact beats the handoff, leave damage pending until the next lift. */
     @Synchronized fun takeFrame(hardwarePreview: Boolean): SheetFrame? {
-        if ((!full && dirty == null) || (hardwarePreview && draft != null)) return null
+        val live = liveDraft
+        if ((!full && dirty == null) || (hardwarePreview && live != null)) return null
         val strokes = finished.toMutableList()
-        draft?.stream?.takeIf { it.isNotEmpty() }?.let { strokes.add(TrialStroke(it.toList())) }
+        live?.stream?.takeIf { it.isNotEmpty() }?.let { strokes.add(TrialStroke(it.toList())) }
         return SheetFrame(pose, strokes, if (full) null else dirty, finished.size).also { full = false; dirty = null }
     }
 }

@@ -38,6 +38,8 @@ The check verifies the AVD name before installing the APKs. It draws, pans, and 
 
 For the checkpoint UI check, run `prototypes/editor/check-emulator "${SERIAL:?}" "${AVD_NAME:?}" checkpoint`. Three instrumentation launches use the real editor in fresh processes with a **test-only** private directory. They draw a line and dot, wait for the toolbar acknowledgement, and check the restored screen pixels. Holding the writer lock forces a save failure: the edit must remain visible, the previous file unchanged, and the status must not say Saved. Retry, erase and Undo must survive the final reopen. No manual sketch is cleared.
 
+The opt-in [save acknowledgement and cold reopen check](checkpoint/README.md#android-lift-to-saved-and-cold-reopen) measures real nib lifts on W1/W2 and first accepted input over 20 W2 process starts. It is not part of a default build.
+
 ## Measure finalized replay
 
 Build both APKs as above. On your **own disposable emulator**, run:

@@ -65,7 +65,7 @@ checks=("$check")
 if [[ $check == backup ]]; then checks=(backup-roundtrip backup-reopen); fi
 if [[ $check == checkpoint ]]; then
     # Each invocation starts a fresh target process. Reopen the test-owned file, not a live document.
-    checks=(checkpoint-draw checkpoint-edit checkpoint-reopen)
+    checks=(checkpoint-draw checkpoint-edit checkpoint-reopen checkpoint-open)
 fi
 for phase in "${checks[@]}"; do
     run "$phase"

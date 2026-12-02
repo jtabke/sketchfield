@@ -69,6 +69,7 @@ open class RedrawCheck : Instrumentation() {
                 "overview" -> checkOverview()
                 "backup-roundtrip", "backup-reopen" -> checkBackup(coldReopen = mode == "backup-reopen")
                 "checkpoint-draw", "checkpoint-edit", "checkpoint-reopen" -> checkCheckpoint(mode, scratch())
+                "checkpoint-open" -> checkOpenFailure(scratch())
                 "cost-seed", "cost-save", "cost-save-label", "cost-save-settled", "cost-cold", "cost-writer" ->
                     checkCheckpointCost(mode, size) { sendStatus(0, message(it)) }
                 else -> error("Unknown editor check")
@@ -82,7 +83,7 @@ open class RedrawCheck : Instrumentation() {
     // Fail closed if instrumentation did not substitute its test-only storage root.
     private fun scratch() = (targetContext.applicationContext as UiCheckApplication).sketchDirectory()
 
-    internal fun freshSheet(): Activity = startActivitySync(Intent(targetContext, EditorActivity::class.java).apply {
+    internal fun freshSheet(type: Class<out Activity> = EditorActivity::class.java): Activity = startActivitySync(Intent(targetContext, type).apply {
         addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TASK)
     }).also { waitForIdleSync() }
 

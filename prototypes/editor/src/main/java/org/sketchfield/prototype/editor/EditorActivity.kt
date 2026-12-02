@@ -4,7 +4,6 @@ import android.app.Activity
 import android.content.ActivityNotFoundException
 import android.content.Intent
 import android.os.Bundle
-import android.text.TextUtils
 import android.view.View
 import android.widget.Button
 import android.widget.PopupMenu
@@ -23,8 +22,6 @@ open class EditorActivity : Activity() {
     private lateinit var sheet: EditorPane
     private lateinit var toolbar: EditorToolbar
     private lateinit var overview: Button
-    private lateinit var status: TextView
-    private lateinit var retry: Button
     private lateinit var undo: Button
     private lateinit var redo: Button
     private var attachment: Attachment? = null
@@ -36,8 +33,6 @@ open class EditorActivity : Activity() {
         toolbar = findViewById(R.id.toolbar)
         overview = findViewById(R.id.overview)
         overview.setOnClickListener { sheet.overview() }
-        status = findViewById(R.id.status)
-        retry = findViewById(R.id.retry)
         undo = findViewById(R.id.undo)
         redo = findViewById(R.id.redo)
         if (slot == Sheet.RECOVERED) findViewById<TextView>(R.id.sheet_title).setText(R.string.recovered_title)
@@ -45,7 +40,7 @@ open class EditorActivity : Activity() {
         exportRevision = savedInstanceState?.getLong("exportRevision", -1L) ?: -1L
         findViewById<View>(R.id.more).setOnClickListener(::showMenu)
         sheet.page.commitEdit = { change -> attachment?.edit(change) }
-        retry.setOnClickListener { attachment?.retry() }
+        findViewById<View>(R.id.retry).setOnClickListener { attachment?.retry() }
         undo.setOnClickListener { history(StrokeDocument::undo) }
         redo.setOnClickListener { history(StrokeDocument::redo) }
     }
@@ -65,7 +60,6 @@ open class EditorActivity : Activity() {
             }
             overflow(undo)
             overflow(redo)
-            if (toolbar.needsRetry) overflow(retry)
             add(R.string.backup_heading).isEnabled = false
             add(revision?.let { getString(R.string.export_saved, it) } ?: getString(R.string.export_disabled)).apply {
                 isEnabled = ready && revision != null
@@ -144,18 +138,7 @@ open class EditorActivity : Activity() {
         overview.isEnabled = doc != null
         undo.isEnabled = doc?.canUndo == true
         redo.isEnabled = doc?.canRedo == true
-        val state = editor.status
-        toolbar.needsRetry = state == Status.OPEN_FAILED || state == Status.SAVE_FAILED
-        val label = getText(when (state) {
-            Status.INACTIVE -> R.string.inactive
-            Status.OPENING -> R.string.opening
-            Status.OPEN_FAILED -> if (slot == Sheet.RECOVERED) R.string.cannot_open_copy else R.string.open_failed
-            Status.NEW -> R.string.new_sheet
-            Status.UNSAVED -> R.string.unsaved
-            Status.SAVE_FAILED -> R.string.save_failed
-            Status.SAVED -> R.string.saved
-        })
-        if (!TextUtils.equals(status.text, label)) status.text = label
+        toolbar.display(editor.status)
     }
 
     override fun onResume() {

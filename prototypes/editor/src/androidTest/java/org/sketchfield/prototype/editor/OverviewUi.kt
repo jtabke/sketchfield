@@ -64,8 +64,10 @@ internal fun RedrawCheck.checkOverview(): String {
     val ui = EditorUi(this)
     fun overview(accessibilityClick: Boolean = false) {
         val label = targetContext.getString(R.string.overview)
-        val node = ui.await(label) { it.text?.toString().equals(label, ignoreCase = true) && it.isVisibleToUser &&
-            it.isClickable && it.isEnabled && it.className == "android.widget.Button" }
+        val node = ui.await(label) {
+            (it.contentDescription ?: it.text)?.toString().equals(label, ignoreCase = true) &&
+                it.isVisibleToUser && it.isClickable && it.isEnabled && it.className == "android.widget.Button"
+        }
         val button = Rect().also(node::getBoundsInScreen)
         val target = (targetContext.resources.displayMetrics.density * 48).roundToInt()
         check(toolbar.contains(button) && button.bottom <= sheet.top && button.width() >= target && button.height() >= target) {

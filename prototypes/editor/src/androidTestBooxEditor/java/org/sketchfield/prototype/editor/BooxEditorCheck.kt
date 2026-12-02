@@ -135,12 +135,50 @@ class BooxEditorCheck : RedrawCheck() {
         check(stored().let { it.revision == 2L && it.strokeCount == 2 && it[0].samples == expected })
         expect("lift plus immediate cancel/recontact", listOf(at(4,3), at(9,6)), listOf(at(4,6), at(5,6)))
 
+        // Two real Android nib contacts, but the first SDK draft has no END. Neither Android
+        // location is an SDK sample. In the erase case the abandoned-to-dot connector crosses
+        // the saved line; only the dot is actually under the second SDK contact.
+        val abandoned = point(at(1,2), 512f, 30)
+        val next = dot.copy(timeMs = 32)
+        fun missingEnd(erase: Boolean, sdkFirst: Boolean) {
+            val rev = main { sheet.page.document!!.revision }
+            contact(MotionEvent.TOOL_TYPE_STYLUS, at(3,9)) { main { pen.events.begin(erase, abandoned) } }
+            fun beginNext() = main {
+                pen.events.begin(erase, next)
+                pen.events.list(erase, listOf(next))
+            }
+            if (sdkFirst) beginNext()
+            contact(MotionEvent.TOOL_TYPE_STYLUS, at(7,9)) { if (!sdkFirst) beginNext() }
+            main {
+                check(sheet.page.document!!.revision == rev) { "Android contact or SDK list edited before END" }
+                pen.events.end(erase, next); pen.events.end(erase, next)
+            }
+        }
+        fun history(id: Int) = editAndSave(activity) { main { activity.findViewById<View>(id).performClick() } }
+        fun savedStrokes() = stored().snapshot().strokes.map { it.id to it.samples }
+        val original = savedStrokes()
+        val base = stored().revision
+        editAndSave(activity) { missingEnd(erase = false, sdkFirst = false) }
+        val added = savedStrokes()
+        check(stored().revision == base + 1 && added.dropLast(1) == original)
+        history(R.id.undo)
+        check(savedStrokes() == original)
+        editAndSave(activity) { missingEnd(erase = true, sdkFirst = true) }
+        val survivors = savedStrokes()
+        check(stored().revision == base + 3)
+        history(R.id.undo)
+        check(savedStrokes() == original && stored().revision == base + 4)
+        val justNext = StrokeSample(next.x.toDouble(), next.y.toDouble(), next.timeMs, next.force / 4096f)
+        check(added.last().second == listOf(justNext) && survivors == original.take(1)) {
+            "Expected SDK dot $justNext and surviving line ${original.first().first}; " +
+                "saved ink=${added.last().second}, survivors=${survivors.map { it.first }}"
+        }
+
         val prePinch = pen
         movePair(at(2,3), at(4,3), at(1,4), at(5,4)) // 2x about column 3; also pan down one row
         awaitReader("sdk")
         check(prePinch.closed && pen.width == 8f)
         expect("real page replay after pinch + pan", listOf(at(5,4)), listOf(at(4,3)))
-        fun history(id: Int) = editAndSave(activity) { main { activity.findViewById<View>(id).performClick() } }
         history(R.id.undo); history(R.id.undo)
         expect("Undo raw vectors", emptyList(), listOf(at(5,4)))
         history(R.id.redo)
@@ -148,7 +186,7 @@ class BooxEditorCheck : RedrawCheck() {
         check(stored()[0].samples == expected)
         val eraser = point(at(5,4), 1024f, 22)
         editAndSave(activity) { main { pen.events.begin(true, eraser); pen.events.end(true, eraser) } }
-        check(field("rawErases") == "1" && stored().strokeCount == 0)
+        check(field("rawErases") == "2" && stored().strokeCount == 0)
         history(R.id.undo)
         val before = stored()
         check(before.strokeCount == 1 && before[0].samples == expected)

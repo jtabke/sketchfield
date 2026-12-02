@@ -200,6 +200,10 @@ internal class BooxEditorSheet @JvmOverloads constructor(
             page.touch(e)
         } else if (hasPen) {
             suppressFingers = true
+            if (isPen(idx)) {
+                if (down) input?.contactDown()
+                if (up) input?.contactUp()
+            }
             frameworkPen = !(up && isPen(idx))
             if (down && isPen(idx) && (e.getToolType(idx) == MotionEvent.TOOL_TYPE_ERASER ||
                     e.buttonState and MotionEvent.BUTTON_STYLUS_PRIMARY != 0)) {

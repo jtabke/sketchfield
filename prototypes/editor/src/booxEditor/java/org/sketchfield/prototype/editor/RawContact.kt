@@ -21,6 +21,13 @@ internal class RawContact(
         val moves = ArrayList<PenPoint>()
         var list: List<PenPoint>? = null
         var invalid = false
+        var sawContactUp = false
+        var afterUpBegin: Draft? = null
+
+        inline fun includingPossibleNext(record: (Draft) -> Unit) {
+            record(this)
+            afterUpBegin?.let(record)
+        }
     }
 
     private var accepting = false
@@ -30,27 +37,42 @@ internal class RawContact(
     fun arm() { accepting = true } // Only after open and SDK flag checks succeed.
     fun retire() { accepting = false; draft = null } // Before close(), including a partially opened helper.
 
-    fun begin(erase: Boolean, p: PenPoint?) {
-        if (!accepting) return
-        if (draft == null) {
-            draft = Draft(erase, camera.worldX(0.0), camera.worldY(0.0), camera.scale, p)
-            began()
-        }
-        if (draft?.erase != erase) draft?.invalid = true
-        if (p != null) move(erase, p)
+    // Android edges confirm recontact, never supply geometry or finish an edit. The SDK END
+    // can legitimately follow UP. DOWN alone can accompany an SDK stroke that just began.
+    fun contactUp() { draft?.sawContactUp = true }
+    fun contactDown() {
+        val old = draft ?: return
+        if (old.sawContactUp) draft = old.afterUpBegin
     }
 
-    fun move(erase: Boolean, p: PenPoint) {
-        val d = draft ?: return
-        if (erase != d.erase || !valid(p)) d.invalid = true
-        if (!d.invalid && p != d.moves.lastOrNull()) d.moves.add(p)
+    fun begin(erase: Boolean, p: PenPoint?) {
+        if (!accepting) return
+        fun fresh() = Draft(erase, camera.worldX(0.0), camera.worldY(0.0), camera.scale, p)
+        val d = draft ?: fresh().also { draft = it; began() }
+        // Like the standalone reference: keep a repeated BEGIN in this stroke unless Android
+        // confirms a second contact. Then only the SDK suffix since that BEGIN belongs to it.
+        if (d.sawContactUp && d.afterUpBegin == null) d.afterUpBegin = fresh()
+        d.record(erase, p)
+    }
+
+    fun move(erase: Boolean, p: PenPoint) { draft?.record(erase, p) }
+
+    private fun Draft.record(erase: Boolean, p: PenPoint?) {
+        val malformed = p != null && !valid(p)
+        includingPossibleNext { d ->
+            if (erase != d.erase || malformed) d.invalid = true
+            if (!d.invalid && p != null && p != d.moves.lastOrNull()) d.moves.add(p)
+        }
     }
 
     fun list(erase: Boolean, points: Iterable<PenPoint>) {
         val d = draft ?: return
         val copy = points.toList()
-        if (erase != d.erase || copy.any { !valid(it) }) d.invalid = true
-        if (copy.isNotEmpty()) d.list = copy // cumulative, never concatenate with earlier lists/MOVEs
+        val malformed = copy.any { !valid(it) }
+        d.includingPossibleNext {
+            if (erase != it.erase || malformed) it.invalid = true
+            if (copy.isNotEmpty()) it.list = copy // cumulative, not appended to earlier lists/MOVEs
+        }
     }
 
     fun end(erase: Boolean, p: PenPoint?, outside: Boolean = false) {

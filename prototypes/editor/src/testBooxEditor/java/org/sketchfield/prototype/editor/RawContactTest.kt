@@ -14,6 +14,9 @@ class RawContactTest {
     private val a = PenPoint(10f, 0f, 100f, 15)
     private val b = PenPoint(12f, 2f, 2000f, 15)
     private val c = PenPoint(14f, 4f, 4100f, 17)
+    private fun samples(vararg points: PenPoint) = points.map {
+        StrokeSample(1e9 + it.x, -1e9 + it.y, it.timeMs, it.force / 4000f)
+    }
 
     @Test fun cumulativeListReplacesMovesWithEndpointsAndPinnedTransform() {
         input.arm()
@@ -26,8 +29,7 @@ class RawContactTest {
         input.list(false, list); list.clear()
         assertTrue(ended.isEmpty())
         input.end(false, c); input.end(false, c)
-        assertEquals(listOf(a,b,c).map { StrokeSample(1e9 + it.x, -1e9 + it.y, it.timeMs, it.force / 4000f) },
-            ended.single())
+        assertEquals(samples(a, b, c), ended.single())
     }
 
     @Test fun streamOnlyDotEqualTimePressureAndRetirement() {
@@ -40,6 +42,42 @@ class RawContactTest {
         input.begin(false, b); input.end(false, b)
         assertEquals(listOf(1, 2), ended.map { it.size })
         assertEquals(listOf(0.025f, 0.075f), ended.last().map { it.pressure })
+    }
+
+    @Test fun repeatedSdkBeginWithoutConfirmedRecontactKeepsEarlierMoves() {
+        input.arm()
+        input.begin(false, a); input.move(false, b) // SDK first, including when Android lags
+        input.contactDown(); input.begin(false, b)
+        input.contactUp(); input.begin(false, c) // could still be a queued repeat
+        assertTrue(ended.isEmpty())
+        input.end(false, c)
+        assertEquals(samples(a, b, c), ended.single())
+    }
+
+    @Test fun earlySdkBeginKeepsItsOwnToolAndMovesNotTheAbandonedList() {
+        input.arm()
+        input.contactDown(); input.begin(true, a); input.list(true, listOf(a)); input.contactUp()
+        input.begin(false, b); input.move(false, c)
+        input.contactDown(); input.end(false, null); input.contactUp()
+        assertEquals(samples(b, c), ended.single())
+    }
+
+    @Test fun earlySdkListAloneCanSupplyTheNewDot() {
+        input.arm()
+        input.contactDown(); input.begin(false, a); input.contactUp()
+        input.begin(true, null); input.list(true, listOf(b))
+        input.contactDown(); input.contactUp(); input.end(true, null)
+        assertEquals(samples(b), ended.single())
+    }
+
+    @Test fun confirmedRecontactWithoutFreshSdkBeginCannotFinishTheOldDraft() {
+        input.arm()
+        input.contactDown(); input.begin(true, a); input.contactUp()
+        assertTrue(input.down) // still eligible for the normal delayed SDK END
+        input.contactDown()
+        assertFalse(input.down)
+        input.list(true, listOf(b)); input.end(true, c); input.contactUp()
+        assertTrue(ended.isEmpty())
     }
 
     @Test fun crossedLimitMalformedOrMixedToolCannotEdit() {

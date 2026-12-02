@@ -8,6 +8,15 @@ pluginManagement {
 dependencyResolutionManagement {
     repositoriesMode.set(RepositoriesMode.FAIL_ON_PROJECT_REPOS)
     repositories {
+        // Never contact BOOX or configure an OEM variant for a normal control build.
+        if (providers.gradleProperty("booxLab").orNull == "true") {
+            exclusiveContent {
+                forRepository {
+                    maven { name = "OnyxSDK"; url = uri("https://repo.boox.com/repository/maven-public/") }
+                }
+                filter { includeGroup("com.onyx.android.sdk") }
+            }
+        }
         google { content { includeGroupByRegex("com\\.android.*"); includeGroupByRegex("androidx.*"); includeGroupByRegex("com\\.google\\.testing.*") } }
         mavenCentral()
     }

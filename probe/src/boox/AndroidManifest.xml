@@ -1,0 +1,18 @@
+<manifest xmlns:android="http://schemas.android.com/apk/res/android"
+    xmlns:tools="http://schemas.android.com/tools">
+    <!-- This is an offline pen test. Do not inherit any SDK permissions or shared libraries. -->
+    <uses-permission tools:node="removeAll" />
+    <!-- The merger otherwise synthesizes this from the base SDK's WRITE permission. -->
+    <uses-permission android:name="android.permission.READ_EXTERNAL_STORAGE" tools:node="remove" />
+    <application android:allowBackup="false" android:label="@string/boox_lab"
+        tools:replace="android:allowBackup,android:label">
+        <uses-library tools:node="removeAll" />
+        <activity android:name=".ProbeActivity" tools:node="remove" />
+        <activity android:name=".BooxLabActivity" android:exported="true">
+            <intent-filter>
+                <action android:name="android.intent.action.MAIN" />
+                <category android:name="android.intent.category.LAUNCHER" />
+            </intent-filter>
+        </activity>
+    </application>
+</manifest>

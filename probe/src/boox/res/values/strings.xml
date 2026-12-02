@@ -1,0 +1,5 @@
+<resources>
+    <string name="boox_lab">Sketchfield Pen Lab</string>
+    <string name="boox_sheet">Temporary pen sheet. Use two fingers to pan or zoom.</string>
+    <string name="boox_mode">Pen lab · %1$s</string>
+</resources>

@@ -144,7 +144,7 @@ def summarize(run):
               ' '.join(f'{percentile(s, 95):6}' for s in stages))
     if not groups:
         print('No actions reached a draw; latency not measured.')
-    return tails, bool(run['dropped'] or counts['pending'] or run['canceled_strokes'])
+    return tails, bool(run['dropped'] or counts['pending'] or counts['canceled'] or run['canceled_strokes'])
 
 
 def report(args):
@@ -165,6 +165,9 @@ def report(args):
             raise ValueError('Contexts differ; no matched comparison. Review the runs separately.')
         if bad_a or bad_b or not a or set(a) != set(b):
             raise ValueError('Incomplete/canceled runs or different action coverage; no matched comparison.')
+        counts = [Counter(e['action'] for e in run['events']) for run in (before, after)]
+        if any(c['pen_down'] != c['pen_up'] for c in counts) or counts[0]['pen_down'] != counts[1]['pen_down']:
+            raise ValueError('Unequal or unfinished pen contacts; no matched comparison.')
         print('Change in event → draw-end p95 (after minus before; not a significance test):')
         for action in sorted(a):
             delta = b[action][0] - a[action][0]

@@ -61,10 +61,10 @@ class ReportTest(unittest.TestCase):
         latency.report(argparse.Namespace(before=before, after=after, max_regression_ms=limit))
 
     def test_comparison_requires_matched_conditions_and_complete_coverage(self):
-        rows = ['pen_down,0,1,2,1,3,4']
+        rows = ['pen_down,0,1,2,1,3,4', 'pen_up,5,6,6,2,7,8']
         a = parsed(rows)
         for b in [dict(a, context={'workload': 'other'}), parsed(rows, dropped=1), parsed(rows, canceled_strokes=1), parsed([]),
-                  parsed(rows + ['pen_up,2,3,3,0,0,0'])]:
+                  parsed(rows + ['pen_down,9,9,9,0,0,0']), parsed(rows + ['pen_down,9,9,9,-1,0,0'])]:
             with self.subTest(run=b), self.assertRaises(ValueError):
                 self.compare(a, b)
         with self.assertRaisesRegex(ValueError, 'coverage'):
@@ -72,13 +72,35 @@ class ReportTest(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, 'uptime'):
             latency.summarize(parsed(['pen_down,9,4,3,1,5,8']))
 
+    @staticmethod
+    def dots(count, extra=0, with_move=False):
+        rows = []
+        for i in range(count):
+            t = 30 * i
+            rows.append(f'pen_down,{t},{t+1},{t+2},{2*i+1},{t+3},{t+4+extra}')
+            if with_move:
+                rows.append(f'pen_move,{t+10},{t+11},{t+12},{2*i+2},{t+23},{t+24+extra}')
+            rows.append(f'pen_up,{t+20},{t+21},{t+22},{2*i+2},{t+23},{t+24+extra}')
+        return parsed(rows, draws=2*count)
+
     def test_regression_gate_uses_delta_not_an_optical_budget(self):
-        def run(extra):
-            return parsed([f'pen_down,{t},{t+1},{t+2},{i+1},{t+3},{t+4+extra}'
-                           for i, t in enumerate(range(0, 400, 10))], draws=40)
-        self.compare(run(0), run(3), 3)
+        self.compare(self.dots(40), self.dots(40, extra=3), 3)
         with self.assertRaisesRegex(ValueError, 'exceeds 3 ms for: pen_down'):
-            self.compare(run(0), run(4), 3)
+            self.compare(self.dots(40), self.dots(40, extra=4), 3)
+
+    def test_fewer_or_unfinished_contacts_cannot_win_a_matched_comparison(self):
+        # Both have ≥40 draws per action: a faster candidate that lost a dot still isn't a win.
+        with self.assertRaisesRegex(ValueError, 'contact'):
+            self.compare(self.dots(41, extra=2), self.dots(40), 0)
+        unfinished = self.dots(41)
+        unfinished['events'].pop()
+        with self.assertRaisesRegex(ValueError, 'contact'):
+            self.compare(unfinished, unfinished)
+
+    def test_different_move_batching_is_not_a_missing_contact(self):
+        before, after = self.dots(40, with_move=True), self.dots(40, with_move=True)
+        after['events'].pop(1)
+        self.compare(before, after)
 
     def optical(self, header, rows):
         path = self.dir/'optical.csv'

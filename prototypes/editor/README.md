@@ -167,6 +167,23 @@ Each fit sample starts at twice the fitted scale; the check verifies that Overvi
 
 The fit stayed below 0.4 ms p95 elapsed here. At the same fitted scale, 10× the visible strokes took about 10× the draw CPU; the matched 100-stroke control changed little. The extra work is in the draw, which includes replay and software rasterization, not in fitting the camera. An index cannot skip this visible ink. This is not a timing assertion or a measurement of HWUI, hardware compose/display, PSS or panel response.
 
+#### Fresh command recording: W1 measured, W2 timed out
+
+**2026-12-02 UTC, `80221da` plus a test-only scratch extension:** same pinned offline build and cached API 31 AVD profile. The app APK was byte-identical to the reference above (2,500,612 bytes); the scratch test APK was 243,568 bytes, SHA-256 `535f3efb6ed9aacad81efdcf4a812642eeb61e255db31125cfa2e50c5d47c601`. The extension and run log are kept locally in ignored `build/replay-recording-KT3yyMPn/`. No new CI or default instrumentation loop.
+
+The extension used the same checked fixture hashes, 512 × 512 viewport and audited Overview and 1× return cameras. The separate Canvas audit checked painter order and ink commands; it did not inspect the recording. Both targets ran the same detached `EditorSheet.draw`. The recording clock included `RenderNode.beginRecording`, the draw and `endRecording`. Setup verified the returned `RecordingCanvas` was hardware accelerated. Each measured recording started without a display list and ended with a new one. The test reused one unattached node per scene and discarded each list outside the clock. Node and bitmap creation, camera changes and audits were outside the clocks.
+
+W1 finished 8 warm-up and 20 scored rounds, balancing camera and target order. Nearest-rank p50 / p95 in ms, using `Debug.threadCpuTimeNanos` for UI CPU and `System.nanoTime` for elapsed:
+
+| W1 stop / target | Audited dots / segments | UI-thread CPU | Elapsed |
+| --- | ---: | ---: | ---: |
+| Overview / bitmap | 1,000 / 63,000 | 26.684 / 27.399 | 26.699 / 27.400 |
+| Overview / fresh recording | 1,000 / 63,000 | 1262.020 / 1276.325 | 1263.112 / 1276.362 |
+| Sparse return / bitmap | 100 / 6,300 | 7.760 / 7.858 | 7.761 / 7.858 |
+| Sparse return / fresh recording | 100 / 6,300 | 10.889 / 14.041 | 10.929 / 14.050 |
+
+W2 passed the same audit (10,000 dots and 630,000 segments at Overview; 100 and 6,300 at return) and recording-target check. The 120 s cap on the whole instrumentation run expired before W2 reported any percentiles. That is not a per-draw time bound. Even without bitmap rasterization, fresh W1 Overview recording cost substantial UI CPU on this emulator. The bitmap result does not bound that cost. This does not isolate traversal from the recording API's work, measure the attached View's display-list lifecycle or frame submission, or predict GPU time, memory use or panel response. It does not select a renderer change.
+
 ## Measure pen eraser work without a redraw
 
 Drawing and erasing take different paths. The sheet sends each historical and current pen-eraser position in world coordinates to `StrokeEraser.moveTo`. The [JVM check](../../core/src/test/kotlin/org/sketchfield/core/document/EraserWorkloadTest.kt) calls that method on the [same W1/W2 generator](../../tests/fixtures/kotlin/org/sketchfield/fixtures/ReplayScene.kt), with the hashes above checked during setup. Neither the fixture nor its audit is packaged in the editor APK. Run from the repository root:

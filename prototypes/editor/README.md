@@ -1,11 +1,11 @@
 # Temporary stroke editor
 
-Draw with the nib. Flip the pen and sweep its eraser across ink to remove **whole strokes**. One **Undo** restores everything hit by that sweep; **Redo** removes it again. Flip back to draw. Pan with two fingers; fingers do not draw or erase. **Synthetic sketch only. Not for real notes.**
+Draw with the nib. Flip the pen and sweep its eraser across ink to remove **whole strokes**. One **Undo** restores everything hit by that sweep; **Redo** removes it again. Flip back to draw. Drag with two fingers to pan, or pinch to zoom. Fingers do not draw or erase. **Synthetic sketch only. Not for real notes.**
 
 ### Autosave: one private checkpoint per sheet
 
-- **Open:** editing starts only after the worker checks the app’s private `no_backup/synthetic-sheet/sheet.sf-checkpoint`. No file means **New sketch**. A valid file restores the original marks, painter order and next ID. Activity recreation keeps the same session; a process restart restores the edits’ effects but starts with empty Undo/Redo history and the camera at the origin.
-- **Edit:** each completed add, nonempty erase, Undo or Redo shows **Unsaved**. Only the return from a successful whole-file replacement for the current revision changes it to **Saved**. Saved never includes a pen still down. A preview, cancel, miss, pan or idle screen does not request a save.
+- **Open:** editing starts only after the worker checks the app’s private `no_backup/synthetic-sheet/sheet.sf-checkpoint`. No file means **New sketch**. A valid file restores the original marks, painter order and next ID. Activity recreation keeps the same session; a process restart restores the edits’ effects but starts with empty Undo/Redo history and the camera at the origin at 1×.
+- **Edit:** each completed add, nonempty erase, Undo or Redo shows **Unsaved**. Only the return from a successful whole-file replacement for the current revision changes it to **Saved**. Saved never includes a pen still down. A preview, cancel, miss, pan, pinch or idle screen does not request a save.
 - **Retry:** **Unsaved · Save failed** keeps the edited sheet on screen. You can keep editing; tap **Retry** to save the latest state. If opening fails (including an unknown or truncated file), editing stays off. **Retry** reads the file again; it does not reset or overwrite it.
 - **Close:** drawing does not wait for storage. Leaving the Activity does not flush it; wait for **Saved** before closing if you need the latest marks on reopen. Process death can lose unacknowledged edits. Autosave is not a power-loss guarantee or a backup. See the [checkpoint tests and limits](checkpoint/README.md).
 
@@ -15,17 +15,19 @@ From the top-row menu, **Export Saved r… to new file…** writes the named rev
 
 The sheet recognizes Android `TOOL_TYPE_ERASER` on contact, or `TOOL_TYPE_STYLUS` with `BUTTON_STYLUS_PRIMARY` held at contact. No toolbar toggle is needed. Pressing or releasing the switch after contact does not change modes. If the pointer's tool type changes before lift, the sheet discards that contact and waits for a new one. Hover, mouse buttons and finger contact never select erase. The actual signals from the BOOX pen have not been checked.
 
-This APK (`org.sketchfield.prototype.editor`) depends on [the JVM core](../../core/), not on the control or the BOOX SDK. Panning moves the camera, not the samples. At this prototype's fixed scale one world unit is one view pixel.
+This APK (`org.sketchfield.prototype.editor`) depends on [the JVM core](../../core/), not on the control or the BOOX SDK. Navigation moves the camera, not the samples. It starts at one view pixel per world unit. The world point under the fingers’ old midpoint moves to their new midpoint, even at the 0.125× and 16× zoom limits. Camera position and scale are not edits and are never saved.
+
+Exactly two fingers navigate. A third pauses navigation; the two that remain start from their own positions. If the fingers were or are at most one pixel apart, their midpoint can pan without changing scale. Pen or pen-eraser contact freezes the camera. Lift all resting fingers before starting a fresh navigation gesture.
 
 - **Nib:** preview the current samples. At lift, snapshot them once for replay in painter order. Nominal pressure 0–1 gives widths of 2–6 world units; width is clamped, stored pressure is not.
-- **Eraser:** sweep a radius of 8 world units between successive positions, against the same ink widths used for drawing. Hide hit strokes immediately, but remove them from the document only at lift. Cancellation brings them back. Neither a canceled gesture nor a miss clears Redo.
+- **Eraser:** sweep a radius of 8 **view pixels** between successive positions. At contact, convert that radius to world units (`8 / scale`) and test against the same ink widths used for drawing. Hide hit strokes immediately, but remove them from the document only at lift. Cancellation brings them back. Neither a canceled gesture nor a miss clears Redo.
 
 ## Build and repeat the check
 
-From the repository root, using the [pinned lab environment](../../CONTRIBUTING.md):
+From the repository root, with the [pinned lab environment](../../CONTRIBUTING.md) and its build cache warmed:
 
 ```sh
-./scripts/lab-build :core:test :prototypes:editor:lintDebug :prototypes:editor:assembleDebug \
+./scripts/lab-build --offline :core:test :prototypes:editor:lintDebug :prototypes:editor:assembleDebug \
   :prototypes:editor:assembleDebugAndroidTest
 ```
 
@@ -39,6 +41,25 @@ prototypes/editor/check-emulator "${SERIAL:?set the disposable emulator serial}"
 ```
 
 The check verifies the AVD name before installing the APKs. It draws, pans, and injects an eraser sweep with just two off-ink contact positions. Screen pixels must show both lines and one dot erased, a nearby dot intact, one-step Undo/Redo, and ordinary nib drawing after erase. It also checks cancellation, a miss at the pre-pan position, and switch-at-contact behavior. An exact mixed-pointer batch delivered to the displayed sheet exercises history and palm suppression. Screenshots stay in memory. Expect `PASS: pen erase, undo/redo, pan and return to nib`.
+
+### Repeat the anchored zoom check
+
+Use the [offline API 31/KVM AVD setup](checkpoint/README.md#repeat-on-a-disposable-avd) with a fresh AVD name. In its final `docker exec`, run these checks **instead of** `checkpoint-cost` inside that isolated container:
+
+```sh
+SERIAL=emulator-5554
+prototypes/editor/check-emulator "$SERIAL" "${AVD_NAME:?}" zoom || exit 1
+# Relevant regressions; omit the opt-in save/cold-start timing loops.
+for check in redraw replay checkpoint backup; do
+  prototypes/editor/check-emulator "$SERIAL" "$AVD_NAME" "$check" || exit 1
+done
+```
+
+**Observed at `3a61d3c`, API 31 x86_64/KVM, cached image `e4bd9fca37a3`:** the [zoom check](src/androidTest/java/org/sketchfield/prototype/editor/ZoomUi.kt) moved a marked crossing to a new midpoint at 2×. Composed screen pixels showed new nib ink there, an eraser miss at the old position, and a hit at the new one. One Undo restored the original stroke IDs, order and samples; flipping back to the nib drew again. A resting palm did not move the sheet. Navigation alone kept Redo, the Saved revision, checkpoint and exported bytes unchanged.
+
+The [JVM transform tests](../../core/src/test/kotlin/org/sketchfield/core/canvas/TwoFingerNavigationTest.kt) check both clamps, pointer changes, tiny spans and cancellation. At origins ±10⁹ the anchor stayed within 0.01 view pixel over 1,024 pinch/return cycles. These are geometry and emulator checks, not measurements of physical pen latency or E Ink refresh.
+
+### Checkpoint regression
 
 For the checkpoint UI check, run `prototypes/editor/check-emulator "${SERIAL:?}" "${AVD_NAME:?}" checkpoint`. Three instrumentation launches use the real editor in fresh processes with a **test-only** private directory. They draw a line and dot, wait for the toolbar acknowledgement, and check the restored screen pixels. Holding the writer lock forces a save failure: the edit must remain visible, the previous file unchanged, and the status must not say Saved. Retry, erase and Undo must survive the final reopen. No manual sketch is cleared.
 
@@ -76,7 +97,7 @@ Full replay (`bdf726f`) vs per-stroke bounds, on the same disposable AVD. Debug 
 
 Full replay submitted every ID in order, even at the empty stop (CPU p50/p95 W1 5.063/5.221 ms; W2 50.182/52.087 ms). Now it submits only the same 100 IDs after return and none at the empty stop (W1 0.037/0.038 ms; W2 0.114/0.119 ms). Return-draw CPU p95 went from 4.72× W1 to 1.01× W1. Scanning 10,000 bounds costs little here relative to drawing the visible ink; this result does not justify a grid.
 
-The editor stores each finalized stroke’s world bounds once, padded by the pen’s maximum radius (3 units). It skips disjoint bounds before replay, leaving one extra view pixel for antialiasing. Intersecting bounds can still submit a whole stroke. This replay change did not copy a scene per frame, add an index or change the live pen or eraser path. Erase work is measured separately below. The [clipping check](src/androidTest/java/org/sketchfield/prototype/editor/ReplayClipping.kt) compares pixels against full replay and checks submission order at the origin and at ±10⁹, including edge caps, dots and edits.
+The editor stores each finalized stroke’s world bounds once, padded by the pen’s maximum radius (3 units). It skips disjoint bounds before replay, leaving one extra view pixel for antialiasing. Intersecting bounds can still submit a whole stroke. This replay change did not copy a scene per frame, add an index or change the live pen or eraser path. Erase work is measured separately below. The [clipping check](src/androidTest/java/org/sketchfield/prototype/editor/ReplayClipping.kt) compares pixels against full replay and checks submission order at the origin and at ±10⁹ at 0.25×, 1× and 4×, including edge caps, dots, the one-view-pixel antialias fringe and edits.
 
 **Next measurement:** on the target tablet, trace query and hardware draw submission at the empty and returned stops; record peak PSS and growth after 10 settled pan/returns with one scene loaded at a time. If the empty stop grows costly there, isolate the bounds scan before adding an index. Dense all-visible work and physical pen/panel behavior are separate tests.
 

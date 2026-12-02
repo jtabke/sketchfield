@@ -1,6 +1,8 @@
 # Risk-first roadmap
 
-**Next decision:** is the portable pen path good enough on the Note Air 3 C? Bring the tablet, its pen and a high-speed camera to the control-vs-Notes test before committing to a renderer or building a document browser.
+**Current decision: keep the Android control and test a separate BOOX live-ink path.** The control at `e359761` drew and navigated on the Note Air 3 C, but the writer saw the line trail the moving nib; Notes and Boox Draw felt faster. The [40-dot app-clock run](latency.md#what-has-been-verified) measured Android events through the end of the app draw, not when ink appeared. It does not settle the writing-feel question.
+
+**Next decision:** compare one black pen in Notes, the control, SurfaceView with raw ink off, and SurfaceView with raw ink on. Holding the surface constant for the last pair isolates the effect of hardware preview. The candidate must both follow the nib and preserve the mark at lift and after a pan. Build, replay, cancellation and fallback checks can run unattended; none substitute for the physical 0b gates below.
 
 ## Risks, in order of impact on the decision
 
@@ -17,7 +19,7 @@
 
 | Increment | Build / test | Exit decision |
 | --- | --- | --- |
-| **0a — reproducible control** | Linux build, local JVM tests, small View/Canvas APK; no account, SDK binary or persistent sketch. | Build/test/lint from a clean checkout. **Available here**; device installation and measurement remain pending. |
+| **0a — reproducible control** | Linux build, local JVM tests, small View/Canvas APK; no account, SDK binary or persistent sketch. | Build/test/lint from a clean checkout; control installed on target and first app-clock run captured. Keep this control reproducible. |
 | **0b — physical feasibility** | Run N/A on W0; obtain authorized SDK for B if needed. Try C as a separate variable. Then compare the winning path hosted by Views vs Compose if chrome is needed. | Publish sanitized [run records](run-record.md) and an ADR with footage references, firmware, uncertainty and fallback. No Phase 1 until the writing, handoff, navigation and lifecycle gate has a passing path or an explicit scope change. |
 | **1a — canvas foundation** | Pure stroke model, deterministic pressure brush, ID-based input, bounded zoom, two-finger pan, visible-object index, fit-to-content escape hatch. Add whole-stroke erase and undo/redo. | Replay fixtures on JVM; verify zoom anchoring, eraser hit tests and undo inverses. Meet W1/W2 time/memory budgets with correct painter order. |
 | **1b — dependable local sketch** | Non-destructive partial erase, one writer, autosave, crash recovery, documented portable v1 snapshot with import/export and migration fixtures. | Pass randomized kill and low-space tests; no main-thread writes, no lost acknowledged work. **Now** invite people to use real sketches. |

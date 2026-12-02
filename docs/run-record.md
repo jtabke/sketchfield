@@ -1,4 +1,4 @@
-# Hardware run record — template (no results yet)
+# Hardware run record — template
 
 Copy this file to `captures/<run-id>/record.md`. Keep raw videos, identities and logs out of version control. Share a sanitized summary and artifact checksums only with permission. Use **not run**, **unscorable** or **unsupported**, not zero, for missing data.
 

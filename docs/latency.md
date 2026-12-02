@@ -82,7 +82,9 @@ Tip speed is `travel_mm × fps / (end_frame − start_frame)`; estimated lag is 
 
 ## What has been verified
 
-Two end-to-end runs on a local Android 12 (API 31) emulator exercised injected stylus taps, strokes and two-pointer camera updates. All four action types were exported and the matched-run comparison completed; pausing a capture caused it to be rejected as intended. This verifies the recorder and adb workflow, **not** real input or panel latency. The next baseline is a physical Note Air 3 C run with the same workload in the default writing preset, plus camera footage.
+Two end-to-end runs on a local Android 12 (API 31) emulator exercised injected stylus taps, strokes and two-pointer camera updates. All four action types were exported and the matched-run comparison completed; pausing a capture caused it to be rejected as intended. This verifies the recorder and adb workflow, **not** a panel result.
+
+The first Note Air 3 C control run started blank at 1× in the **Speed** preset. All 40 dots produced a down and an up, with no canceled strokes or recorder drops. Pen-down event → end of app draw was 13 ms median and 26 ms p95; the ready-to-draw wait was 23 ms p95. These describe one software run at millisecond resolution. The writer reported a visible trail during motion. No matched-speed video, repeat-baseline variation or native-relative panel result has been measured. Raw captures stay outside Git.
 
 ## As the editor grows
 

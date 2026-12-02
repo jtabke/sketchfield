@@ -27,11 +27,12 @@ internal fun replaySheet(context: Context, document: StrokeDocument): EditorShee
     .inflate(R.layout.editor, FrameLayout(context), false).findViewById<EditorSheet>(R.id.sheet)
     .apply { display(document); layout(0, 0, SIDE, SIDE) }
 
-internal fun panHorizontally(sheet: EditorSheet, from: Float, to: Float) {
+// Changing x alone pans; scaling both final y positions also changes span about the view origin.
+internal fun movePair(sheet: EditorSheet, from: Float, to: Float, scale: Float = 1f) {
     val down = SystemClock.uptimeMillis()
     val props = Array(2) { MotionEvent.PointerProperties().apply { id = it; toolType = MotionEvent.TOOL_TYPE_FINGER } }
-    fun send(action: Int, x: Float, count: Int) {
-        val points = Array(count) { MotionEvent.PointerCoords().apply { this.x = x; y = 128f + it * 64f } }
+    fun send(action: Int, x: Float, count: Int, factor: Float = 1f) {
+        val points = Array(count) { MotionEvent.PointerCoords().apply { this.x = x; y = (32f + it * 64f) * factor } }
         val event = MotionEvent.obtain(down, SystemClock.uptimeMillis(), action, count, props, points,
             0, 0, 1f, 1f, 0, 0, InputDevice.SOURCE_TOUCHSCREEN, 0)
         try { check(sheet.dispatchTouchEvent(event)) } finally { event.recycle() }
@@ -39,9 +40,9 @@ internal fun panHorizontally(sheet: EditorSheet, from: Float, to: Float) {
     val second = 1 shl MotionEvent.ACTION_POINTER_INDEX_SHIFT
     send(MotionEvent.ACTION_DOWN, from, 1)
     send(MotionEvent.ACTION_POINTER_DOWN or second, from, 2)
-    send(MotionEvent.ACTION_MOVE, to, 2)
-    send(MotionEvent.ACTION_POINTER_UP or second, to, 2)
-    send(MotionEvent.ACTION_UP, to, 1)
+    send(MotionEvent.ACTION_MOVE, to, 2, scale)
+    send(MotionEvent.ACTION_POINTER_UP or second, to, 2, scale)
+    send(MotionEvent.ACTION_UP, to, 1, scale)
 }
 
 private data class Time(val cpu: Long, val elapsed: Long)
@@ -109,16 +110,16 @@ internal fun checkReplay(context: Context, report: (String) -> Unit) {
     for (scene in scenes) {
         report("v1 seed=31 samples=64 size=${scene.size} sha256=${scene.hash}")
         scene.audit(0, report)
-        panHorizontally(scene.sheet, 384f, 128f)
+        movePair(scene.sheet, 384f, 128f)
         scene.audit(PAN, report)
-        panHorizontally(scene.sheet, 128f, 384f)
+        movePair(scene.sheet, 128f, 384f)
         scene.audit(0, report)
     }
     repeat(WARMUPS + RUNS) { i ->
         for (scene in if (i % 2 == 0) scenes else scenes.asReversed()) {
-            panHorizontally(scene.sheet, 384f, 128f)
+            movePair(scene.sheet, 384f, 128f)
             val empty = scene.draw()
-            panHorizontally(scene.sheet, 128f, 384f)
+            movePair(scene.sheet, 128f, 384f)
             val returned = scene.draw()
             if (i >= WARMUPS) {
                 scene.emptyTimes.add(empty)
@@ -134,5 +135,5 @@ internal fun checkReplay(context: Context, report: (String) -> Unit) {
         reportTimes("away visible=0", scene.emptyTimes)
     }
     checkReplayClipping(context)
-    report("Full-replay pixels and stroke order matched at origin and ±1e9 after edits")
+    report("Full-replay pixels and stroke order matched at origin and ±1e9 at 0.25×, 1× and 4× after edits")
 }

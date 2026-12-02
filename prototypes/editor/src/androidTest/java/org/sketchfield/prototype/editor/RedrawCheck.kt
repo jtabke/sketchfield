@@ -65,6 +65,7 @@ class RedrawCheck : Instrumentation() {
                     checkPointerRouting(freshSheet())
                     "pen erase, undo/redo, pan and return to nib"
                 }
+                "zoom" -> checkZoom()
                 "backup-roundtrip", "backup-reopen" -> checkBackup(coldReopen = mode == "backup-reopen")
                 "checkpoint-draw", "checkpoint-edit", "checkpoint-reopen" -> checkCheckpoint(mode, scratch())
                 "cost-seed", "cost-save", "cost-save-label", "cost-save-settled", "cost-cold", "cost-writer" ->
@@ -103,7 +104,7 @@ class RedrawCheck : Instrumentation() {
         expect("redo ink", listOf(a, b), emptyList())
         contact(NIB, dot)
         contact(NIB, neighbor(dot))
-        pan(at(3, 8), at(6, 8), at(4, 10), at(7, 10))
+        movePair(at(3, 8), at(6, 8), at(4, 10), at(7, 10))
 
         val hits = listOf(at(4, 5), at(6, 5), at(8, 5), at(8, 4), at(8, 6)) // Includes both caps of B.
         val keep = neighbor(at(6, 5))
@@ -160,44 +161,32 @@ class RedrawCheck : Instrumentation() {
         // Supply one exact Android batch directly to the displayed sheet: system injection can split or
         // resample MOVE events. Reorder the pointer array after down, and hit only at the historical bend.
         val sheet = activity.findViewById<View>(R.id.sheet)
-        val origin = bounds(activity, R.id.sheet)
-        var down = 0L
-        fun deliver(action: Int, vararg pointers: Pointer, batchEnd: Array<Pointer>? = null) {
-            if (action == MotionEvent.ACTION_DOWN) down = SystemClock.uptimeMillis()
-            val event = motion(down, action, pointers)
-            try {
-                if (batchEnd != null) event.addBatch(SystemClock.uptimeMillis(), coords(batchEnd), 0)
-                event.offsetLocation(-origin.left.toFloat(), -origin.top.toFloat())
-                runOnMainSync { sheet.dispatchTouchEvent(event) }
-            } finally {
-                event.recycle()
-            }
-        }
+        val events = SheetEvents(activity)
         fun eraser(p: Point) = Pointer(11, ERASER, p)
         val palm = Pointer(5, FINGER, safe)
         val second = 1 shl MotionEvent.ACTION_POINTER_INDEX_SHIFT
-        deliver(MotionEvent.ACTION_DOWN, palm)
-        deliver(MotionEvent.ACTION_POINTER_DOWN or second, palm, eraser(at(2, 2)))
-        deliver(MotionEvent.ACTION_MOVE, eraser(hit), palm, batchEnd = arrayOf(eraser(at(4, 2)), palm))
-        deliver(MotionEvent.ACTION_POINTER_UP, eraser(at(4, 2)), palm)
+        events.send(MotionEvent.ACTION_DOWN, palm)
+        events.send(MotionEvent.ACTION_POINTER_DOWN or second, palm, eraser(at(2, 2)))
+        events.send(MotionEvent.ACTION_MOVE, eraser(hit), palm, batchEnd = arrayOf(eraser(at(4, 2)), palm))
+        events.send(MotionEvent.ACTION_POINTER_UP, eraser(at(4, 2)), palm)
         val finger = Pointer(9, FINGER, at(5, 7))
         val movedPalm = palm.copy(p = at(9, 8))
         val movedFinger = finger.copy(p = at(6, 8))
-        deliver(MotionEvent.ACTION_POINTER_DOWN or second, palm, finger)
-        deliver(MotionEvent.ACTION_MOVE, movedPalm, movedFinger)
-        deliver(MotionEvent.ACTION_POINTER_UP or second, movedPalm, movedFinger)
-        deliver(MotionEvent.ACTION_UP, movedPalm)
+        events.send(MotionEvent.ACTION_POINTER_DOWN or second, palm, finger)
+        events.send(MotionEvent.ACTION_MOVE, movedPalm, movedFinger)
+        events.send(MotionEvent.ACTION_POINTER_UP or second, movedPalm, movedFinger)
+        events.send(MotionEvent.ACTION_UP, movedPalm)
         expect("eraser follows ID and history; resting fingers do not pan", listOf(safe), listOf(hit, movedPalm.p))
 
-        deliver(MotionEvent.ACTION_DOWN, eraser(safe))
-        deliver(MotionEvent.ACTION_MOVE, Pointer(11, NIB, at(4, 8))) // Tool type changed without lifting.
-        deliver(MotionEvent.ACTION_UP, Pointer(11, NIB, at(4, 8)))
+        events.send(MotionEvent.ACTION_DOWN, eraser(safe))
+        events.send(MotionEvent.ACTION_MOVE, Pointer(11, NIB, at(4, 8))) // Tool type changed without lifting.
+        events.send(MotionEvent.ACTION_UP, Pointer(11, NIB, at(4, 8)))
         expect("tool change discards contact instead of switching edits", listOf(safe), listOf(at(4, 8)))
         fun interrupted(label: String, interrupt: () -> Unit) {
-            deliver(MotionEvent.ACTION_DOWN, eraser(safe))
+            events.send(MotionEvent.ACTION_DOWN, eraser(safe))
             expect("$label preview", emptyList(), listOf(safe))
             runOnMainSync(interrupt)
-            deliver(MotionEvent.ACTION_UP, eraser(safe))
+            events.send(MotionEvent.ACTION_UP, eraser(safe))
             expect("$label discards erasure", listOf(safe), listOf(hit))
         }
         interrupted("focus loss") { sheet.onWindowFocusChanged(false); sheet.onWindowFocusChanged(true) }
@@ -233,7 +222,7 @@ class RedrawCheck : Instrumentation() {
 
     internal fun tap(button: Rect) = contact(FINGER, Point(button.centerX(), button.centerY()))
 
-    private fun pan(a: Point, b: Point, nextA: Point, nextB: Point) {
+    internal fun movePair(a: Point, b: Point, nextA: Point, nextB: Point) {
         val down = SystemClock.uptimeMillis()
         val second = 1 shl MotionEvent.ACTION_POINTER_INDEX_SHIFT
         send(down, MotionEvent.ACTION_DOWN, FINGER, a)
@@ -252,13 +241,33 @@ class RedrawCheck : Instrumentation() {
         }
     }
 
-    private data class Pointer(val id: Int, val tool: Int, val p: Point)
+    internal data class Pointer(val id: Int, val tool: Int, val p: Point, val pressure: Float = 1f)
+
+    /** Give the displayed sheet exact pointer IDs, order and history without platform resampling. */
+    internal inner class SheetEvents(activity: Activity) {
+        private val sheet = activity.findViewById<View>(R.id.sheet)
+        private val origin = bounds(activity, R.id.sheet)
+        private var down = 0L
+
+        fun send(action: Int, vararg pointers: Pointer, batchEnd: Array<Pointer>? = null): Long {
+            if (action == MotionEvent.ACTION_DOWN) down = SystemClock.uptimeMillis()
+            val event = motion(down, action, pointers)
+            try {
+                if (batchEnd != null) event.addBatch(SystemClock.uptimeMillis(), coords(batchEnd), 0)
+                event.offsetLocation(-origin.left.toFloat(), -origin.top.toFloat())
+                runOnMainSync { sheet.dispatchTouchEvent(event) }
+                return event.eventTime
+            } finally {
+                event.recycle()
+            }
+        }
+    }
 
     private fun coords(points: Array<out Pointer>) = Array(points.size) { i ->
         MotionEvent.PointerCoords().apply {
             x = points[i].p.x.toFloat()
             y = points[i].p.y.toFloat()
-            pressure = 1f
+            pressure = points[i].pressure
             size = 1f
         }
     }

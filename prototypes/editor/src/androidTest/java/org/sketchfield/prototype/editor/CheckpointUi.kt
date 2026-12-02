@@ -22,8 +22,10 @@ class UiCheckApplication : EditorApplication() {
     // Selected once before starting the Activity. Cost runs cannot replace the small UI-check sheet.
     internal var workloadSize: Int? = null
     internal var backupTrial = false
+    internal var zoomTrial = false
     override fun getNoBackupFilesDir() = File(super.getNoBackupFilesDir(), when {
         backupTrial -> "instrumentation-backup"
+        zoomTrial -> "instrumentation-zoom"
         else -> workloadSize?.let { "instrumentation-cost-$it" } ?: "instrumentation"
     })
 }

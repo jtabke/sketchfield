@@ -2,8 +2,8 @@
 # Install only on an explicitly selected disposable AVD. Never pick the first adb device.
 set -euo pipefail
 check=${3:-redraw}
-if [[ ($# != 2 && $# != 3) || ! $1 =~ ^emulator-[0-9]+$ || -z $2 || ! $check =~ ^(redraw|replay|backup|checkpoint|checkpoint-cost|checkpoint-dispatch)$ ]]; then
-    echo "Usage: $0 emulator-PORT your-disposable-avd-name [redraw|replay|backup|checkpoint|checkpoint-cost|checkpoint-dispatch]" >&2
+if [[ ($# != 2 && $# != 3) || ! $1 =~ ^emulator-[0-9]+$ || -z $2 || ! $check =~ ^(redraw|zoom|replay|backup|checkpoint|checkpoint-cost|checkpoint-dispatch)$ ]]; then
+    echo "Usage: $0 emulator-PORT your-disposable-avd-name [redraw|zoom|replay|backup|checkpoint|checkpoint-cost|checkpoint-dispatch]" >&2
     exit 2
 fi
 device=(adb -s "$1")

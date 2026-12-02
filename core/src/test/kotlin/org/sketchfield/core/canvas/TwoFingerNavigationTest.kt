@@ -54,6 +54,10 @@ class TwoFingerNavigationTest {
             val wx = view.worldX(45.25)
             val wy = view.worldY(21.75)
             repeat(1024) {
+                // A 43/4 zoom makes the inverse pan divide by a non-power-of-two scale.
+                nav.update(6, 93f, 42.125f, 1, 136f, 42.125f)
+                assertEquals(114.5f, view.viewX(wx), 0.01f)
+                assertEquals(42.125f, view.viewY(wy), 0.01f)
                 away()
                 assertEquals(16.0, view.scale, 0.0)
                 // Check the anchor AND a subpixel world offset. A global Float would collapse both.

@@ -1,0 +1,22 @@
+#!/usr/bin/env bash
+# Install only on an explicitly selected disposable AVD. Never pick the first adb device.
+set -euo pipefail
+if [[ $# != 2 || ! $1 =~ ^emulator-[0-9]+$ || -z $2 ]]; then
+    echo "Usage: $0 emulator-PORT your-disposable-avd-name" >&2
+    exit 2
+fi
+device=(adb -s "$1")
+name=$("${device[@]}" emu avd name | awk 'NR == 1 { sub(/\r$/, ""); print }')
+if [[ "$name" != "$2" ]]; then
+    echo "Refusing to install: $1 is not the expected AVD $2." >&2
+    exit 1
+fi
+
+cd "$(dirname "$0")/build/outputs/apk"
+"${device[@]}" install -r debug/editor-debug.apk
+"${device[@]}" install -t -r androidTest/debug/editor-debug-androidTest.apk
+app=org.sketchfield.prototype.editor
+result=$("${device[@]}" shell am instrument -w "$app.test/$app.RedrawCheck")
+printf '%s\n' "$result"
+# am instrument can exit zero even if the check failed.
+grep -q '^PASS: ' <<< "$result"

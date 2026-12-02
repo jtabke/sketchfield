@@ -1,0 +1,7 @@
+<resources>
+    <string name="app_name">Sketchfield Temporary Editor</string>
+    <string name="temporary_sketch">Temporary sketch · Not saved</string>
+    <string name="undo">Undo</string>
+    <string name="redo">Redo</string>
+    <string name="sheet_description">Sketch area. Draw with a pen. Pan with two fingers.</string>
+</resources>

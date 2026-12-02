@@ -19,3 +19,5 @@ jobs:
         run: python3 -m unittest discover -s scripts -p 'test_*.py'
       - name: Test, lint and build in the reference environment
         run: ./scripts/lab-build
+      - name: Test the portable document and build the temporary editor
+        run: ./scripts/lab-build :core:test :prototypes:editor:lintDebug :prototypes:editor:assembleDebug :prototypes:editor:assembleDebugAndroidTest

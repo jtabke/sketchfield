@@ -2,7 +2,7 @@
 
 [Open the visual board](board.html) from a local checkout. It works offline without JavaScript, a server or web fonts. On a repository host that shows HTML as source, use the clips below. The images are **references**, not a proposed skin or evidence of panel performance.
 
-[Try the first drawing session](editor-workspace.html) for the proposed editor row, one-tap Overview and save recovery. This offline storyboard uses sample ink and mock events; it does not draw, save or test the pen.
+[Try the first drawing session](editor-workspace.html) for the proposed icon strip, one-tap Overview and save recovery. This offline storyboard uses sample ink and mock events; it does not draw, save or test the pen.
 
 **Layout choice:** one compact top toolbar is the editor’s only permanent control surface. Keep the full width below it for drawing. Pen presets and secondary tools open on tap, not in a second row, sidebar or bottom bar.
 
@@ -15,6 +15,17 @@
 
 **Use at review:** the probe has a static instruction header, not a toolbar. Put a dot just below it, tap inside the header with the pen, then pan away and back. Only the intended dot should remain. Repeat with the product toolbar and live-ink adapter in both orientations and with each hand. Use the [writing-area and usability checks](../validation.md#proposed-gates) to judge the layout without changing the [Phase 0 exit gate](../roadmap.md#increments-and-exit-evidence).
 
+## Drawing app toolbar references
+
+These linked images complement the clippings above. They show layout patterns for the one-pen storyboard, not evidence about writing on E Ink.
+
+| App | What the source image shows | Borrow or omit |
+| --- | --- | --- |
+| [Concepts](https://concepts.app/en/manual/workspace) | [Workspace figure](https://cdn.tophatch.com/cms/uploads/image178_1776182215699_w720.webp): an active ink sample in the tool wheel. | Show one read-only ink sample, not the full wheel. |
+| [Sketchbook](https://help.sketchbook.com/docs/toolbars) | [Tablet toolbar](https://dyzz9obi78pm5.cloudfront.net/app/image/id/68426bb2238e60fad00dfda8/n/tablet-toolbar-active.jpeg): an icon strip and a second row for an active tool. | Keep the icon strip; show options only on request. |
+| [Procreate](https://help.procreate.com/procreate/handbook/interface-gestures/interface) | [Interface figure](https://cdn.sanity.io/images/skm640rd/production/2098836a6b74e889eff5f91d9daac6e87429ac2d-1000x750.jpg?w=720&fit=max): icon groups at the top edges and sliders at the side. | Group controls at the edges; skip the permanent sliders. |
+| [Notable](https://github.com/Ethran/notable/blob/dc7e43b4ae08287404d5451a7bade6a96e145a08/readme.md#screenshots) | [Writing view](https://github.com/user-attachments/assets/9f3e7012-69e4-4125-bf69-509b52e1ebaf): a high-contrast toolbar with swatches above handwritten notes. | Keep one high-contrast row; omit swatches in the one-pen build. |
+
 ## Clip credits and reuse
 
 Source review: 2026-12-01. The following terms apply to the individual reference files, not to Sketchfield as a whole.
@@ -26,6 +37,6 @@ Source review: 2026-12-01. The following terms apply to the individual reference
 | [03-selection.png](clips/03-selection.png) | © Inkscape Documentation Authors, *Inkscape Beginners’ Guide*, [original figure](https://gitlab.com/inkscape/inkscape-docs/manuals/-/blob/67a2710d25a1a25826057c9fc191008c3c34844f/Inkscape-Beginners-Guide/source/images/selector_box_select.png). Removed surrounding margin and mouse illustration; colors unchanged. The [guide's license](https://gitlab.com/inkscape/inkscape-docs/manuals/-/blob/67a2710d25a1a25826057c9fc191008c3c34844f/README.md) and this crop are [CC BY-SA 4.0](https://creativecommons.org/licenses/by-sa/4.0/). |
 | [04-return-view.svg](clips/04-return-view.svg) | Original Sketchfield interaction study. No upstream artwork or product UI was traced. Not an implemented screen. |
 
-BOOX, Concepts, Freeform and Excalidraw product media are **links only**. The board does not hotlink them, and none of these clippings belongs in the APK.
+BOOX, Concepts, Freeform and Excalidraw product media, and the toolbar references above, are **links only**. Neither the board nor the storyboard loads them. None of these reference images or clippings belongs in the APK.
 
 **Adding a clip:** record the task, source URL and figure/section, what is visible, what to borrow or reject on E Ink, and one falsifiable user or device check. Include the creator, asset-specific license, changes and review date. If rights are unclear, link to the original instead of committing pixels.

@@ -81,6 +81,12 @@ internal class BooxSceneSurface(
         lost()
     }
 
+    /** Called in an animation callback immediately after the firmware session stops. */
+    fun submitPending() {
+        cancelFrame()
+        submit()
+    }
+
     private fun submit() {
         if (disabled || !available || !allowed() || (!full && dirty.isEmpty)) return
         val request = if (full) null else Rect(dirty)

@@ -26,6 +26,7 @@ internal class EditorSheet(context: Context, attrs: AttributeSet) : FrameLayout(
     init {
         setWillNotDraw(false)
         page.redrawDamage = ::redrawScene
+        page.canRepairDraft = { fastInk?.let { !it.active && !it.androidOnly } == true }
     }
 
     private fun redrawScene(bounds: InkBounds?) {

@@ -8,6 +8,7 @@ import android.view.ViewConfiguration
 import kotlin.math.hypot
 import org.sketchfield.core.canvas.TwoFingerDoubleTap
 import org.sketchfield.core.ink.ShapeInk
+import org.sketchfield.core.ink.BasicPen
 import org.sketchfield.core.canvas.TwoFingerNavigation
 import org.sketchfield.core.canvas.Viewport
 import org.sketchfield.core.document.StrokeDocument
@@ -64,6 +65,7 @@ internal class EditorPage(private val view: View, val redraw: () -> Unit) {
         }
     var commitEdit: ((StrokeDocument) -> Unit) -> Unit = {}
     var redrawDamage: ((InkBounds) -> Unit)? = null
+    var canRepairDraft: () -> Boolean = { false }
 
     private fun repaint(bounds: InkBounds) = redrawDamage?.invoke(bounds) ?: redraw()
 
@@ -221,7 +223,12 @@ internal class EditorPage(private val view: View, val redraw: () -> Unit) {
             } else if (front?.active == true) {
                 front?.append(camera, live, start, draftSize)
             } else if (sweep != null) sweep.takeDamage()?.let(::repaint)
-            else if (changed) redraw()
+            else if (changed) {
+                if (!drawingLine && !drawingShape && canRepairDraft()) {
+                    // The prefix didn't change. Include its last point for the joining segment.
+                    repaint(BasicPen.bounds(live.subList(maxOf(0, start - 1), live.size), draftSize, draftStyle))
+                } else redraw()
+            }
         }
         return true
     }

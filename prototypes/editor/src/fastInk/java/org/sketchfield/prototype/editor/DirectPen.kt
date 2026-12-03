@@ -28,7 +28,14 @@ private class DirectPen(private val sheet: EditorSheet, private val selection: D
     private var stream = -1L
     private var id = MotionEvent.INVALID_POINTER_ID
     private val contact get() = id != MotionEvent.INVALID_POINTER_ID
-    private val idleHandoff = Runnable { release("idle") }
+    private val idleFrame = Runnable { if (active && !contact) release("idle", submitNow = true) }
+    private val idleHandoff = Runnable { sheet.postOnAnimation(idleFrame) }
+    private fun cancelIdleHandoff() {
+        sheet.removeCallbacks(idleHandoff)
+        sheet.removeCallbacks(idleFrame)
+    }
+    private var lastSentX = 0f
+    private var lastSentY = 0f
     private var needsUp = false
     private var width = 0f
     private var capInset = 0f
@@ -132,7 +139,7 @@ private class DirectPen(private val sheet: EditorSheet, private val selection: D
         val down = action == MotionEvent.ACTION_DOWN
         val lift = action == MotionEvent.ACTION_UP
         if (down) {
-            sheet.removeCallbacks(idleHandoff)
+            cancelIdleHandoff()
             if (contact) release("missed-lift") // Never join separate contacts.
             // A missing Android UP can also leave an ordinary draft on the paper.
             if (sheet.page.hasPenContact) sheet.page.cancelGesture()
@@ -181,7 +188,8 @@ private class DirectPen(private val sheet: EditorSheet, private val selection: D
                 if (committed) sheet.postDelayed(idleHandoff, IDLE_HANDOFF_MS)
                 else release("lift-not-committed") // Remove firmware-only ink the page refused.
             }
-            if (event.getToolType(0) == MotionEvent.TOOL_TYPE_STYLUS) Log.i(TAG, diagnostics())
+            // Edge requests and fallback counts remain readable via dumpsys. Do not format and
+            // emit a log line on every normal lift, including every letter of a rapid burst.
         }
         if (contact && !sheet.page.hasPenContact) release("page-canceled")
         if (lift || action == MotionEvent.ACTION_CANCEL) stream = -1L
@@ -210,6 +218,8 @@ private class DirectPen(private val sheet: EditorSheet, private val selection: D
             release("first-error")
             return
         }
+        lastSentX = x
+        lastSentY = y
         reason = "drawing-requested"
         if (e.historySize > 0) sendBatch(e, 1)
     }
@@ -219,12 +229,21 @@ private class DirectPen(private val sheet: EditorSheet, private val selection: D
         val host = checkNotNull(scene)
         if (!request("quadTo") {
             for (h in fromHistory until e.historySize) {
+                lastSentX = e.getHistoricalX(0, h)
+                lastSentY = e.getHistoricalY(0, h)
                 points++
-                pen.point(host, e.getHistoricalX(0, h), e.getHistoricalY(0, h),
-                    e.getHistoricalPressure(0, h).coerceIn(0f, 1f))
+                pen.point(host, lastSentX, lastSentY, e.getHistoricalPressure(0, h).coerceIn(0f, 1f))
             }
-            points++
-            pen.point(host, e.x, e.y, e.pressure.coerceIn(0f, 1f))
+            val x = e.x
+            val y = e.y
+            // A stationary lift adds no segment. Skip that extra firmware command, but keep
+            // the raw UP sample for the editable stroke and send genuine terminal movement.
+            if (e.actionMasked != MotionEvent.ACTION_UP || x != lastSentX || y != lastSentY) {
+                points++
+                pen.point(host, x, y, e.pressure.coerceIn(0f, 1f))
+                lastSentX = x
+                lastSentY = y
+            }
         }) release("point-error")
     }
 
@@ -240,8 +259,8 @@ private class DirectPen(private val sheet: EditorSheet, private val selection: D
         if (endTrack()) reason = "lift-held" else release("up-error")
     }
 
-    private fun release(why: String) {
-        sheet.removeCallbacks(idleHandoff)
+    private fun release(why: String, submitNow: Boolean = false) {
+        cancelIdleHandoff()
         if (!active) return
         val pen = checkNotNull(edge)
         val interruptedTrack = contact || why == "lift-not-committed"
@@ -257,12 +276,14 @@ private class DirectPen(private val sheet: EditorSheet, private val selection: D
         if (failed != null) enableFallback() else {
             repaintAfterPost = true
             if (interruptedTrack) sceneChanged() else {
-                scene?.schedule()
+                // At normal idle, do not leave an event-loop gap between STOP and the Android
+                // buffer post. Until this frame begins, a new DOWN can still cancel the handoff.
+                if (submitNow) scene?.submitPending() else scene?.schedule()
                 // A completely clipped mark has no pending buffer damage but still needs a handoff.
-                if (scene?.ready == true) scenePosted()
+                if (repaintAfterPost && scene?.ready == true) scenePosted()
             }
         }
-        if (why != "lift") Log.i(TAG, diagnostics()) // Normal lift logs after the Android edit.
+        if (why != "idle") Log.i(TAG, diagnostics())
     }
 
     private inline fun request(name: String, action: () -> Unit): Boolean {
@@ -291,7 +312,8 @@ private class DirectPen(private val sheet: EditorSheet, private val selection: D
 
     private companion object {
         const val TAG = "SketchfieldDirectPen"
-        // Bound the time that the Android window waits between contacts. Tune on the physical BOOX.
-        const val IDLE_HANDOFF_MS = 200L
+        // Keep firmware ownership through short pauses in handwriting. This is a tuning
+        // candidate, not a measured pen or panel latency.
+        const val IDLE_HANDOFF_MS = 350L
     }
 }

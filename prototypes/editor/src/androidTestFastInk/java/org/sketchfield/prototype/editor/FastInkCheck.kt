@@ -122,7 +122,7 @@ class FastInkCheck : Instrumentation() {
                 sheet.sceneDraws
             }
             check(traversal.await(3, TimeUnit.SECONDS))
-            val b = main {
+            val recontact = main {
                 check(sheet.sceneDraws == priorDraws && edge.started)
                 tip(sheet, down, MotionEvent.ACTION_UP, 190f, 110f, pressure = 0f)
                 val a = listOf("start", "first:90.0", "point:110.0", "point:140.0", "point:190.0", "up")
@@ -131,21 +131,30 @@ class FastInkCheck : Instrumentation() {
                 val doc = checkNotNull(sheet.page.document)
                 check(doc.singleStrokeXs() == listOf(90.0, 110.0, 140.0, 190.0))
                 check(doc[0].samples.map { it.pressure } == listOf(0.25f, 0.5f, 1.25f, 0f))
-                // Lift commits A immediately. B must also use firmware without a repaint or restart.
-                val b = SystemClock.uptimeMillis()
-                tip(sheet, b, MotionEvent.ACTION_DOWN, 100f, 180f)
-                check(edge.calls == a + listOf("first:100.0"))
-                check(doc.strokeCount == 1 && edge.repaints == 0 && sheet.sceneDraws == priorDraws)
-                b
+                // A 250 ms pause crossed the old handoff window. B must still use firmware.
+                val next = FutureTask {
+                    val b = SystemClock.uptimeMillis()
+                    tip(sheet, b, MotionEvent.ACTION_DOWN, 100f, 180f)
+                    check(edge.calls == a + listOf("first:100.0"))
+                    check(doc.strokeCount == 1 && edge.repaints == 0 && sheet.sceneDraws == priorDraws)
+                    b
+                }
+                check(sheet.postDelayed(next, 250L))
+                next
             }
+            val b = recontact.get(3, TimeUnit.SECONDS)
             waitSaved(editor) // A's durable receipt does not need B's lift or a sheet repaint.
             check(surfacePixel(sheet, 120, 110) == Color.WHITE) // The fake firmware never paints.
             main {
                 check(edge.started && sheet.sceneDraws == priorDraws)
-                tip(sheet, b, MotionEvent.ACTION_UP, 160f, 180f)
+                tip(sheet, b, MotionEvent.ACTION_MOVE, 160f, 180f, pressure = .8f)
+                val pointsBeforeLift = edge.pressures.size
+                tip(sheet, b, MotionEvent.ACTION_UP, 160f, 180f, pressure = 0f)
                 val doc = checkNotNull(sheet.page.document)
                 check(edge.calls.takeLast(2) == listOf("point:160.0", "up"))
-                check(doc.strokeCount == 2 && doc[1].samples.map { it.x } == listOf(100.0, 160.0))
+                check(edge.pressures.size == pointsBeforeLift && edge.pressures.last() == .8f)
+                check(doc.strokeCount == 2 && doc[1].samples.map { it.x } == listOf(100.0, 160.0, 160.0))
+                check(doc[1].samples.last().pressure == 0f)
             }
             ready(sheet)
             waitSaved(editor)
@@ -164,12 +173,21 @@ class FastInkCheck : Instrumentation() {
             }
             waitSaved(editor)
             ready(sheet)
-            main {
+            val draft = main {
                 edge.calls.clear()
                 sheet.page.inkColor = org.sketchfield.core.ink.InkColor.RED
+                val repairs = scene(sheet).partialRequests
                 val at = SystemClock.uptimeMillis()
                 tip(sheet, at, MotionEvent.ACTION_DOWN, 90f, 140f)
-                tip(sheet, at, MotionEvent.ACTION_UP, 140f, 140f)
+                tip(sheet, at, MotionEvent.ACTION_MOVE, 140f, 140f)
+                at to repairs
+            }
+            waitFor { main { scene(sheet).partialRequests > draft.second } }
+            check(main { sheet.page.document?.strokeCount == 0 })
+            val liveRed = surfacePixel(sheet, 115, 140)
+            check(Color.red(liveRed) > Color.blue(liveRed) + 90)
+            main {
+                tip(sheet, draft.first, MotionEvent.ACTION_UP, 140f, 140f)
                 check(edge.calls.isEmpty()) { "The black-only BOOX edge must not preview colored ink" }
             }
             waitSaved(editor)

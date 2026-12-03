@@ -9,6 +9,7 @@ import android.util.AttributeSet
 import android.view.Gravity
 import android.view.View
 import android.widget.Button
+import android.widget.ImageButton
 import android.widget.LinearLayout
 import android.widget.TextView
 import org.sketchfield.prototype.checkpoint.EditorSession.Status
@@ -23,6 +24,7 @@ internal class EditorToolbar(context: Context, attrs: AttributeSet) : LinearLayo
     private val actions by lazy { findViewById<LinearLayout>(R.id.toolbar_actions) }
     private val overview by lazy { findViewById<View>(R.id.overview) }
     private val more by lazy { findViewById<View>(R.id.more) }
+    private val drawingTool by lazy { findViewById<ImageButton>(R.id.drawing_tool) }
     private val labels by lazy { Status.entries.associateWith { resources.getText(label(it)) } }
     private val compactLabels by lazy {
         labels + (Status.STROKE_LIMIT to resources.getText(R.string.stroke_limit_compact))
@@ -79,12 +81,20 @@ internal class EditorToolbar(context: Context, attrs: AttributeSet) : LinearLayo
             resources.getString(R.string.sketchbook_editor_eraser_title, name, testOnly, resources.getText(R.string.sketchbook_eraser)),
         )
         lastWidthSpec = -1
+        drawingTool.visibility = View.VISIBLE
         showNibEraser(eraseWithNib)
     }
 
     fun showNibEraser(active: Boolean) {
         val variants = namedTitles ?: return
         setTitle(if (active) variants.eraser else variants.pen)
+        val tool = if (active) R.string.sketchbook_eraser else R.string.sketchbook_pen
+        val label = resources.getString(R.string.editor_drawing_tool, resources.getText(tool))
+        if (!TextUtils.equals(drawingTool.contentDescription, label)) {
+            drawingTool.setImageResource(if (active) R.drawable.ic_eraser else R.drawable.ic_pen)
+            drawingTool.contentDescription = label
+            drawingTool.tooltipText = label
+        }
     }
 
     fun showPenLabel(label: Int?) {
@@ -144,7 +154,10 @@ internal class EditorToolbar(context: Context, attrs: AttributeSet) : LinearLayo
     override fun onMeasure(widthMeasureSpec: Int, heightMeasureSpec: Int) {
         if (lastWidthSpec != widthMeasureSpec) {
             lastWidthSpec = widthMeasureSpec
-            val actionWidth = (0 until actions.childCount).sumOf { actions.getChildAt(it).layoutParams.width }
+            val actionWidth = (0 until actions.childCount).sumOf {
+                val action = actions.getChildAt(it)
+                if (action.visibility == View.GONE) 0 else action.layoutParams.width
+            }
             val titleLabels = namedTitles?.let { listOf(it.pen, it.eraser) } ?: titles
             val titleWidth = title.preferredWidth(titleLabels)
             val fullReceiptWidth = receipt.preferredWidth(labels.values)
@@ -159,7 +172,7 @@ internal class EditorToolbar(context: Context, attrs: AttributeSet) : LinearLayo
             val receiptWidth = if (compactReceipt) receipt.preferredWidth(texts) else fullReceiptWidth
 
             // Give the receipt the space for failure and Retry first. At large type the identity
-            // can wrap above the same three targets, not into a second row of controls.
+            // can wrap above the action strip, not into a second row of controls.
             val beside = actionWidth + titleWidth + receiptWidth <= available
             start.orientation = if (beside) HORIZONTAL else VERTICAL
             val left = if (beside) titleWidth else maxOf(actionWidth, available - receiptWidth)

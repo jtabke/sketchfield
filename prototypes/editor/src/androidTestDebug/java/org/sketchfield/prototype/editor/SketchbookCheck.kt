@@ -536,7 +536,7 @@ class SketchbookCheck : RedrawCheck() {
             verifyRevision(first, 1, 2, 1)
             editAndSave(first) { contact(NIB, dot) }
             val drawn = verifyRevision(first, 2, 3, 1, 2).strokes.map { it.id to it.samples }
-            ui.more(first)
+            tap(bounds(first, R.id.drawing_tool))
             selectTarget(text(R.string.sketchbook_eraser))
             ui.awaitEditor(first)
             editAndSave(first) { contact(NIB, line, dot) } // One ordinary-nib sweep removes both.
@@ -821,7 +821,7 @@ class SketchbookCheck : RedrawCheck() {
             val doc = checkNotNull(page.document)
             EditState(doc.revision, doc.canUndo, doc.canRedo, page.captureView())
         }
-        val ids = listOf(R.id.toolbar, R.id.sheet_title, R.id.undo, R.id.overview, R.id.more, R.id.status, R.id.sheet)
+        val ids = listOf(R.id.toolbar, R.id.sheet_title, R.id.drawing_tool, R.id.undo, R.id.overview, R.id.more, R.id.status, R.id.sheet)
         fun geometry() = ids.map { bounds(editor, it) }
         val initial = geometry()
         fun stableGeometry() {
@@ -841,7 +841,9 @@ class SketchbookCheck : RedrawCheck() {
             check(state() == before && bytes.contentEquals(Files.readAllBytes(file))) { "A non-edit changed the sketch" }
         }
         fun chooseTool(wasEraser: Boolean, erase: Boolean?) {
-            ui.more(editor)
+            val tool = text(if (wasEraser) R.string.sketchbook_eraser else R.string.sketchbook_pen)
+            val description = targetContext.getString(R.string.editor_drawing_tool, tool)
+            check(awaitTarget(description, description = true).performAction(Node.ACTION_CLICK))
             val pen = toolChoice(R.string.sketchbook_pen, checked = !wasEraser)
             val eraser = toolChoice(R.string.sketchbook_eraser, checked = wasEraser)
             if (erase == null) sendKeyDownUpSync(KeyEvent.KEYCODE_BACK)
@@ -910,8 +912,8 @@ class SketchbookCheck : RedrawCheck() {
         check(app.sketchbook.publishedDirectory(main { checkNotNull(editor.namedSketch) }) == dir)
         checkEditor(editor, name, R.string.saved)
         noEdit { chooseTool(wasEraser = false, erase = null) } // A new visit always starts in Pen.
-        sendStatus(0, message("Stable toolbar/title/Undo/Overview/More/receipt/sheet: ${initial.joinToString { it.flattenToString() }}"))
-        return "More radio choices; ordinary nib erase, cancel, exact Saved Undo and return to Pen"
+        sendStatus(0, message("Stable toolbar/title/tool/Undo/Overview/More/receipt/sheet: ${initial.joinToString { it.flattenToString() }}"))
+        return "Drawing tool radio choices; ordinary nib erase, cancel, exact Saved Undo and return to Pen"
     }
 
     private fun toolChoice(label: Int, checked: Boolean): Node {
@@ -1053,8 +1055,17 @@ class SketchbookCheck : RedrawCheck() {
                 (0 until layout.lineCount).all { layout.getEllipsisCount(it) == 0 && layout.getLineMax(it) <= layout.width + 1 }) {
                 "Clipped named toolbar title: ${title.text}"
             }
-            val targets = listOf(R.id.undo, R.id.overview, R.id.more).map { editor.findViewById<View>(it) }
-            check(targets.all { it.top == targets[0].top && it.width >= targetSize && it.height >= targetSize })
+            val tool = editor.findViewById<View>(R.id.drawing_tool)
+            check(tool.isShown && tool.isEnabled && tool.isFocusable)
+            check(tool.contentDescription == editor.getString(R.string.editor_drawing_tool,
+                text(if (eraser) R.string.sketchbook_eraser else R.string.sketchbook_pen)))
+            val targets = listOf(R.id.drawing_tool, R.id.undo, R.id.overview, R.id.more)
+                .map { editor.findViewById<View>(it) }
+            check(targets.all { target ->
+                val box = Rect()
+                target.getGlobalVisibleRect(box) && target.top == targets[0].top &&
+                    box.width() >= targetSize && box.height() >= targetSize
+            })
         }
         sendStatus(0, message("$name: visible ${if (eraser) "Eraser and " else ""}test-only title, one action strip, ${text(status)}"))
     }

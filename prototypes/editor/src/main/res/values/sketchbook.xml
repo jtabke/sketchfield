@@ -30,6 +30,8 @@
     <string name="sketchbook_editor_eraser_title">%1$s\n%2$s · %3$s</string>
     <string name="sketchbook_pen">Pen</string>
     <string name="sketchbook_eraser">Eraser</string>
+    <string name="editor_drawing_tool_initial">Drawing tool</string>
+    <string name="editor_drawing_tool">Drawing tool: %1$s</string>
     <string name="sketchbook_return">Return to Sketchbook</string>
     <string name="sketchbook_wait_picker">Finish or cancel the file picker, then go back.</string>
     <string name="sketchbook_wait_open">Wait for the sketch to open, then go back.</string>

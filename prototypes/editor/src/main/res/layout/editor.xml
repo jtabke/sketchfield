@@ -39,6 +39,14 @@
                 android:orientation="horizontal">
 
                 <ImageButton
+                    android:id="@+id/drawing_tool"
+                    style="@style/EditorAction"
+                    android:contentDescription="@string/editor_drawing_tool_initial"
+                    android:enabled="false"
+                    android:src="@drawable/ic_pen"
+                    android:visibility="gone" />
+
+                <ImageButton
                     android:id="@+id/undo"
                     style="@style/EditorAction"
                     android:contentDescription="@string/undo"

@@ -29,6 +29,7 @@ open class EditorActivity : Activity() {
     private lateinit var toolbar: EditorToolbar
     private lateinit var overview: View
     private lateinit var undo: View
+    private lateinit var drawingTool: View
     private var attachment: Attachment? = null
     private var namedViewPending = true
 
@@ -41,6 +42,8 @@ open class EditorActivity : Activity() {
         overview = findViewById(R.id.overview)
         overview.setOnClickListener { sheet.overview() }
         undo = findViewById(R.id.undo)
+        drawingTool = findViewById(R.id.drawing_tool)
+        drawingTool.setOnClickListener(::showToolMenu)
         if (slot == Sheet.RECOVERED) toolbar.showRecoveredTitle()
         namedSketch?.let {
             sheet.page.eraseWithNib = savedInstanceState?.getBoolean(NIB_ERASER) == true
@@ -81,9 +84,6 @@ open class EditorActivity : Activity() {
         val popup = PopupMenu(this, anchor)
         with(popup.menu) {
             val sketch = namedSketch
-            if (sketch != null) {
-                addNibTools(this)
-            }
             add(R.string.redo).apply {
                 isEnabled = editor.document?.canRedo == true
                 setOnMenuItemClickListener { history(StrokeDocument::redo); true }
@@ -120,6 +120,17 @@ open class EditorActivity : Activity() {
                 transfers.notice?.let { add(it).isEnabled = false }
             }
         }
+        showSheetPopup(popup)
+    }
+
+    private fun showToolMenu(anchor: View) {
+        if (!drawingTool.isEnabled || namedSketch == null || attachment?.document == null) return
+        val popup = PopupMenu(this, anchor)
+        addNibTools(popup.menu)
+        showSheetPopup(popup)
+    }
+
+    private fun showSheetPopup(popup: PopupMenu) {
         popup.setOnDismissListener { sheet.menuVisible(false) }
         sheet.menuVisible(true)
         popup.show()
@@ -247,6 +258,7 @@ open class EditorActivity : Activity() {
         sheet.display(doc)
         overview.isEnabled = doc != null
         undo.isEnabled = doc?.canUndo == true
+        drawingTool.isEnabled = doc != null && namedSketch != null
         toolbar.display(if (document != null && doc == null) Status.OPENING else editor.status)
     }
 

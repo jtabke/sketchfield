@@ -230,14 +230,15 @@ class FastInkCheck : Instrumentation() {
                 edge.calls.clear()
                 val at = SystemClock.uptimeMillis()
                 tip(sheet, at, MotionEvent.ACTION_DOWN, 100f, 250f)
-                sheet.menuVisible(true)
+                check(editor.findViewById<View>(R.id.drawing_tool).performClick())
                 tip(sheet, at, MotionEvent.ACTION_UP, 180f, 250f)
                 tip(sheet, at + 1, MotionEvent.ACTION_DOWN, 100f, 260f)
                 tip(sheet, at + 1, MotionEvent.ACTION_UP, 180f, 260f)
-                sheet.menuVisible(false)
                 check(sheet.page.document?.strokeCount == 1)
                 check(edge.calls == listOf("start", "first:100.0", "up", "pause", "stop"))
             }
+            awaitNode { it.text == targetContext.getText(R.string.sketchbook_eraser) }
+            sendKeyDownUpSync(KeyEvent.KEYCODE_BACK)
             ready(sheet)
             main {
                 val at = SystemClock.uptimeMillis()

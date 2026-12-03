@@ -1,6 +1,6 @@
 # Temporary stroke editor
 
-The normal editor below has no vendor dependency. The optional [BOOX editor lab](boox-preview.md) tests a firmware-owned preview with this same editable page; it is a separate app, not an update.
+The normal editor below has no vendor dependency. The private [direct BOOX pen build](direct-pen.md) uses the same Sketchbook package and named editor; no menu switch is needed. The optional [BOOX editor lab](boox-preview.md) tests a firmware-owned preview with this same editable page; it is a separate app, not an update.
 
 ### Two-minute pen test
 

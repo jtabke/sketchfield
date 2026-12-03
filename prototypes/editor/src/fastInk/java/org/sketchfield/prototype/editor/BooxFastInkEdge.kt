@@ -1,71 +1,58 @@
 package org.sketchfield.prototype.editor
 
 import android.graphics.Color
-import android.graphics.Rect
-import android.graphics.RectF
 import android.os.Build
-import android.view.MotionEvent
 import android.view.View
 import com.onyx.android.sdk.api.device.epd.EpdController
 import com.onyx.android.sdk.api.device.epd.UpdateMode
-import com.onyx.android.sdk.data.note.TouchPoint
-import com.onyx.android.sdk.pen.RawInputCallback
-import com.onyx.android.sdk.pen.TouchHelper
-import com.onyx.android.sdk.pen.data.TouchPointList
-import com.onyx.android.sdk.rx.RxManager
+import com.onyx.android.sdk.device.Device
+import com.onyx.android.sdk.device.SDMDevice
+import com.onyx.android.sdk.pen.EpdPenManager
 
-internal enum class FastInkSignal { BEGIN, LIST, END, REFRESH, ERASE }
-
-internal interface FastInkEdge {
-    fun open(host: View, limit: Rect, width: Float, signal: (FastInkSignal) -> Unit)
-    fun feed(event: MotionEvent): Boolean
+internal interface DirectEdge {
+    fun state(): Int
+    fun start(host: View, width: Float)
+    fun first(x: Float, y: Float, width: Float)
+    fun point(x: Float, y: Float)
+    fun up()
+    fun pause()
+    fun stop()
     fun repaint(host: View)
-    fun close()
 }
 
-// Instrumentation replaces only the vendor edge, not startup, contact, or document handling.
-internal var fastInkEdge: () -> FastInkEdge? = {
+internal data class DirectSelection(val capability: String, val edge: DirectEdge? = null)
+
+// Keep SDK initialization behind the vendor build and brand check. No TouchHelper, raw reader or Rx.
+internal var selectDirectPen: () -> DirectSelection = {
     if (listOf(Build.MANUFACTURER, Build.BRAND).any {
             it.contains("onyx", ignoreCase = true) || it.contains("boox", ignoreCase = true)
-        }) BooxFastInkEdge() else null
+        }) sdkDirectSelection() else DirectSelection("not-boox")
 }
 
-private class BooxFastInkEdge : FastInkEdge {
-    private var helper: TouchHelper? = null
+internal fun sdkDirectSelection(): DirectSelection {
+    val device = Device.currentDevice()
+    // BaseDevice has no-op point commands. The SDM implementation checks the actual START
+    // method for supportScreenHandWriting(); it does NOT attest to MOVE support or pigment.
+    if (device !is SDMDevice) return DirectSelection("unsupported-" + Device.currentDeviceIndex().name)
+    if (!device.supportScreenHandWriting()) return DirectSelection("SDM-no-pen-state-method")
+    return DirectSelection("SDM-pen-state-method", BooxDirectEdge())
+}
 
-    override fun open(host: View, limit: Rect, width: Float, signal: (FastInkSignal) -> Unit) {
-        RxManager.Builder.initAppContext(host.context.applicationContext)
-        val callback = object : RawInputCallback() {
-            override fun onBeginRawDrawing(flag: Boolean, pt: TouchPoint?) = signal(FastInkSignal.BEGIN)
-            override fun onRawDrawingTouchPointListReceived(list: TouchPointList?) = signal(FastInkSignal.LIST)
-            override fun onEndRawDrawing(outside: Boolean, pt: TouchPoint?) = signal(FastInkSignal.END)
-            override fun onPenUpRefresh(rect: RectF?) = signal(FastInkSignal.REFRESH)
-            override fun onBeginRawErasing(flag: Boolean, pt: TouchPoint?) = signal(FastInkSignal.ERASE)
-            override fun onEndRawErasing(outside: Boolean, pt: TouchPoint?) = Unit
-            override fun onRawErasingTouchPointListReceived(list: TouchPointList?) = Unit
-            override fun onRawErasingTouchPointMoveReceived(pt: TouchPoint?) = Unit
-            override fun onRawDrawingTouchPointMoveReceived(pt: TouchPoint?) = Unit
-        }
-        // Public Draw/standalone sequence: SF track + manual APP feed, APP listener off.
-        val pen = TouchHelper.create(host, TouchHelper.FEATURE_ALL_TOUCH_RENDER, callback, false)
-        helper = pen // Close even if a later step throws.
-        pen.setStrokeWidth(width)
-        pen.enableFingerTouch(false)
-        pen.onlyEnableFingerTouch(false)
-        pen.setStrokeColor(Color.BLACK).setLimitRect(limit, emptyList()).openRawDrawing()
-        pen.setStrokeStyle(TouchHelper.STROKE_STYLE_PENCIL).setStrokeWidth(width).setStrokeColor(Color.BLACK)
-        pen.setRawDrawingRenderEnabled(false)
-        pen.setRawDrawingEnabled(true)
-        check(pen.isRawDrawingCreated && pen.isRawDrawingInputEnabled && pen.isRawDrawingRenderEnabled)
+internal class BooxDirectEdge : DirectEdge {
+    private val pen = EpdPenManager()
+    override fun state() = EpdController.getPenState()
+    override fun start(host: View, width: Float) {
+        pen.setHostView(host)
+        pen.startDrawing()
+        pen.setStrokeStyle(EpdController.STROKE_STYLE_PENCIL)
+        EpdPenManager.setStrokeColor(Color.BLACK)
+        EpdController.setStrokeWidth(width)
+        pen.resumeDrawing()
     }
-
-    override fun feed(event: MotionEvent) = checkNotNull(helper).onTouchEvent(event)
-
+    override fun first(x: Float, y: Float, width: Float) = pen.moveTo(x, y, width)
+    override fun point(x: Float, y: Float) = pen.quadTo(x, y, UpdateMode.DU)
+    override fun up() = pen.penUp()
+    override fun pause() = pen.pauseDrawing()
+    override fun stop() = pen.quitDrawing()
     override fun repaint(host: View) = EpdController.invalidate(host, UpdateMode.HAND_WRITING_REPAINT_MODE)
-
-    override fun close() {
-        val pen = helper ?: return
-        helper = null
-        try { pen.setRawDrawingEnabled(false) } finally { pen.closeRawDrawing() }
-    }
 }

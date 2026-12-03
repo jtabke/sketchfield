@@ -46,8 +46,10 @@ android {
     sourceSets["release"].java.srcDir("src/noFastInk/java")
     if (booxEditorLab) sourceSets["booxEditor"].java.srcDir("src/noFastInk/java")
     if (fastInk) {
+        // The host-local display commands are Java only. Neither native library from the pen
+        // AAR participates; retain AndroidX graphics-core for the separate Android fallback.
+        packaging.jniLibs.excludes += setOf("**/libonyx_pen_touch_reader.so", "**/libc++_shared.so")
         sourceSets["debug"].manifest.srcFile("src/fastInk/AndroidManifest.xml")
-        sourceSets["debug"].res.srcDir("src/fastInk/res")
         sourceSets["androidTestDebug"].java.srcDir("src/androidTestFastInk/java")
     }
     sourceSets["androidTest"].java.srcDir(rootProject.file("tests/fixtures/kotlin"))
@@ -56,6 +58,9 @@ android {
         targetCompatibility = JavaVersion.VERSION_17
     }
 }
+// Never silently package a noFastInk release when the vendor APK was requested.
+if (fastInk) androidComponents.beforeVariants(androidComponents.selector().withBuildType("release")) { it.enable = false }
+
 kotlin.compilerOptions { jvmTarget.set(JvmTarget.JVM_17) }
 
 dependencies {
@@ -64,14 +69,17 @@ dependencies {
     if (booxSdk) {
         // Exact evaluation inputs from lab B (a4ad4fa); no transitives from a BOOX AAR.
         val config = if (fastInk) "debugImplementation" else "booxEditorImplementation"
-        listOf("pen:1.5.9", "base:1.8.10", "baselite:1.1.2", "device:1.3.7",
-            "penbrush:1.1.2", "geometry:1.1.8").forEach {
+        val direct = listOf("pen:1.5.9", "device:1.3.7")
+        val raw = listOf("base:1.8.10", "baselite:1.1.2", "penbrush:1.1.2", "geometry:1.1.8")
+        (if (fastInk) direct else direct + raw).forEach {
             add(config, "com.onyx.android.sdk:onyxsdk-$it") { isTransitive = false }
         }
-        add(config, "org.greenrobot:eventbus:3.0.0")
-        add(config, "io.reactivex.rxjava2:rxjava:2.2.0")
-        add(config, "io.reactivex.rxjava2:rxandroid:2.1.0")
-        add(config, "com.alibaba.fastjson2:fastjson2:2.0.48.android8")
-        if (booxEditorLab) add("testBooxEditorImplementation", "junit:junit:4.13.2")
+        if (booxEditorLab) {
+            add(config, "org.greenrobot:eventbus:3.0.0")
+            add(config, "io.reactivex.rxjava2:rxjava:2.2.0")
+            add(config, "io.reactivex.rxjava2:rxandroid:2.1.0")
+            add(config, "com.alibaba.fastjson2:fastjson2:2.0.48.android8")
+            add("testBooxEditorImplementation", "junit:junit:4.13.2")
+        }
     }
 }

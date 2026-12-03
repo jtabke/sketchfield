@@ -70,7 +70,7 @@ open class EditorActivity : Activity() {
             }
         }
         findViewById<View>(R.id.more).setOnClickListener(::showMenu)
-        if (namedSketch?.storage == Sketchbook.Storage.SQLITE) (sheet as? EditorSheet)?.enableNamedInk()
+        if (namedSketch != null) (sheet as? EditorSheet)?.enableNamedInk()
         sheet.page.commitEdit = ::edit
         toolbar.onRetry = { attachment?.retry() }
         undo.setOnClickListener { history(StrokeDocument::undo) }
@@ -83,7 +83,6 @@ open class EditorActivity : Activity() {
             val sketch = namedSketch
             if (sketch != null) {
                 addNibTools(this)
-                (sheet as? EditorSheet)?.addFastInkOption(this)
             }
             add(R.string.redo).apply {
                 isEnabled = editor.document?.canRedo == true

@@ -186,14 +186,14 @@ internal class EditorPage(private val view: View, val redraw: () -> Unit) {
         }
     }
 
-    fun draw(canvas: Canvas, showDraft: Boolean = true, strokeLimit: Int = Int.MAX_VALUE) {
+    fun draw(canvas: Canvas, showDraft: Boolean = true) {
         val document = document ?: return
         // Stroke bounds already include round caps. Keep one extra *view pixel* for antialiasing.
         val left = camera.worldX(-1.0)
         val top = camera.worldY(-1.0)
         val right = camera.worldX(view.width + 1.0)
         val bottom = camera.worldY(view.height + 1.0)
-        for (i in 0 until minOf(document.strokeCount, strokeLimit)) {
+        for (i in 0 until document.strokeCount) {
             val stroke = document[i]
             if (!stroke.inkBounds.intersects(left, top, right, bottom)) continue
             if (eraser?.hides(stroke) != true) pen.draw(canvas, stroke.samples)

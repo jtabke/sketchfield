@@ -4,7 +4,7 @@ import org.sketchfield.core.ink.InkBounds
 
 /** The view's top left in world units and its scale in view pixels per world unit. Not document state. */
 class Viewport(left: Double = 0.0, top: Double = 0.0, initialScale: Double = 1.0) {
-    init { require(left.isFinite() && top.isFinite() && initialScale in MIN_SCALE..MAX_SCALE) }
+    init { require(valid(left, top, initialScale)) }
     private var left = left
     private var top = top
     var scale = initialScale
@@ -17,6 +17,24 @@ class Viewport(left: Double = 0.0, top: Double = 0.0, initialScale: Double = 1.0
     fun viewLength(units: Double) = (units * scale).toFloat()
     fun viewX(x: Double) = viewLength(x - left)
     fun viewY(y: Double) = viewLength(y - top)
+
+    /** The world point at the center of a sheet, independent of the sheet's pixel size. */
+    data class Center(val x: Double, val y: Double, val scale: Double)
+
+    fun center(width: Int, height: Int) = Center(worldX(width * 0.5), worldY(height * 0.5), scale)
+
+    /** Apply a center to the current sheet, or leave the camera alone if the view is unusable. */
+    fun restoreCenter(center: Center, width: Int, height: Int): Boolean {
+        if (width <= 0 || height <= 0) return false
+        val worldWidth = width / center.scale
+        val worldHeight = height / center.scale
+        val nextLeft = center.x - worldWidth * 0.5
+        val nextTop = center.y - worldHeight * 0.5
+        val right = nextLeft + worldWidth
+        val bottom = nextTop + worldHeight
+        if (!right.isFinite() || right <= nextLeft || !bottom.isFinite() || bottom <= nextTop) return false
+        return place(nextLeft, nextTop, center.scale)
+    }
 
     /**
      * Center painted bounds in the writable view-local pixel rectangle. Leave 5% of its shorter
@@ -46,7 +64,7 @@ class Viewport(left: Double = 0.0, top: Double = 0.0, initialScale: Double = 1.0
 
     private fun place(nextLeft: Double, nextTop: Double, nextScale: Double): Boolean {
         if (left == nextLeft && top == nextTop && scale == nextScale) return false
-        if (!nextLeft.isFinite() || !nextTop.isFinite() || !nextScale.isFinite()) return false
+        if (!valid(nextLeft, nextTop, nextScale)) return false
         left = nextLeft
         top = nextTop
         scale = nextScale
@@ -56,5 +74,8 @@ class Viewport(left: Double = 0.0, top: Double = 0.0, initialScale: Double = 1.0
     private companion object {
         const val MIN_SCALE = 0.125
         const val MAX_SCALE = 16.0
+
+        fun valid(left: Double, top: Double, scale: Double) =
+            left.isFinite() && top.isFinite() && scale in MIN_SCALE..MAX_SCALE
     }
 }

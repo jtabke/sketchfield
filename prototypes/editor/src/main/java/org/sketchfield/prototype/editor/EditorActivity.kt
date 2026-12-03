@@ -6,6 +6,7 @@ import android.content.Intent
 import android.os.Bundle
 import android.view.Menu
 import android.view.View
+import android.view.ViewTreeObserver
 import android.widget.PopupMenu
 import android.widget.Toast
 import java.io.FileDescriptor
@@ -29,11 +30,13 @@ open class EditorActivity : Activity() {
     private lateinit var overview: View
     private lateinit var undo: View
     private var attachment: Attachment? = null
+    private var namedViewPending = true
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         setContentView(R.layout.editor)
-        sheet = findViewById<View>(R.id.sheet) as EditorPane
+        val sheetView = findViewById<View>(R.id.sheet)
+        sheet = sheetView as EditorPane
         toolbar = findViewById(R.id.toolbar)
         overview = findViewById(R.id.overview)
         overview.setOnClickListener { sheet.overview() }
@@ -42,6 +45,17 @@ open class EditorActivity : Activity() {
         namedSketch?.let {
             sheet.page.eraseWithNib = savedInstanceState?.getBoolean(NIB_ERASER) == true
             toolbar.showNamedTitle(it.title, sheet.page.eraseWithNib)
+            // Recovery can finish before the first layout. If so, finish opening at the
+            // first usable sheet size, before its drawing or input is enabled.
+            sheetView.viewTreeObserver.addOnPreDrawListener(object : ViewTreeObserver.OnPreDrawListener {
+                override fun onPreDraw(): Boolean {
+                    if (sheetView.width > 0 && sheetView.height > 0) {
+                        sheetView.viewTreeObserver.removeOnPreDrawListener(this)
+                        if (namedViewPending) attachment?.let(::render)
+                    }
+                    return true
+                }
+            })
         }
         savedInstanceState?.let { state ->
             picker = state.getInt("picker")
@@ -221,12 +235,22 @@ open class EditorActivity : Activity() {
         sheet.page.redraw()
     }
 
+    private fun applyNamedView(): Boolean {
+        val sketch = namedSketch ?: return true
+        if (!namedViewPending) return true
+        val view = app.sketchbook.lastView(sketch)
+        if (view != null && !sheet.page.restoreCenter(view)) return false
+        namedViewPending = false
+        return true
+    }
+
     private fun render(editor: Attachment) {
-        val doc = editor.document
+        val document = editor.document
+        val doc = document?.takeIf { applyNamedView() }
         sheet.display(doc)
         overview.isEnabled = doc != null
         undo.isEnabled = doc?.canUndo == true
-        toolbar.display(editor.status)
+        toolbar.display(if (document != null && doc == null) Status.OPENING else editor.status)
     }
 
     internal fun returnToSketchbook() {
@@ -236,9 +260,10 @@ open class EditorActivity : Activity() {
             finish()
         } else if (editor.canLeave) {
             sheet.cancelGesture()
+            val view = if (sheet.page.document != null) sheet.page.captureCenter() else null
             editor.detach()
             attachment = null
-            app.sketchbook.release(sketch)
+            app.sketchbook.release(sketch, view)
             finish()
         } else {
             val message = when (editor.status) {

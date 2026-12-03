@@ -32,9 +32,21 @@ internal class EditorPage(private val view: View, val redraw: () -> Unit) {
     private var penId = MotionEvent.INVALID_POINTER_ID
     private var penTool = MotionEvent.TOOL_TYPE_UNKNOWN
 
+    private val hasSheetArea get() = view.isLaidOut && view.width > 0 && view.height > 0
+
     fun captureView(): ViewPng.Region? {
-        if (!view.isLaidOut || view.width <= 0 || view.height <= 0) return null
+        if (!hasSheetArea) return null
         return ViewPng.Region(view.width, view.height, camera.worldX(0.0), camera.worldY(0.0), camera.scale)
+    }
+
+    fun captureCenter(): Viewport.Center? = if (hasSheetArea) camera.center(view.width, view.height) else null
+
+    // Call before displaying the named document. False means first layout is still needed;
+    // an invalid center, like a missing one, leaves the default camera in place.
+    fun restoreCenter(center: Viewport.Center): Boolean {
+        if (!hasSheetArea) return false
+        camera.restoreCenter(center, view.width, view.height)
+        return true
     }
 
     fun overview() {

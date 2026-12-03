@@ -2,25 +2,62 @@ package org.sketchfield.prototype.editor
 
 import android.os.Handler
 import android.os.Looper
+import java.io.DataInputStream
 import java.io.IOException
 import java.nio.ByteBuffer
 import java.nio.file.Files
 import java.nio.file.NoSuchFileException
 import java.nio.file.Path
 import java.nio.file.StandardCopyOption.ATOMIC_MOVE
+import java.nio.file.StandardCopyOption.REPLACE_EXISTING
 import java.nio.file.StandardOpenOption.CREATE_NEW
 import java.nio.file.StandardOpenOption.WRITE
 import java.util.UUID
 import java.util.concurrent.Executor
 import java.util.concurrent.Executors
+import org.sketchfield.core.canvas.Viewport
 import org.sketchfield.core.document.StrokeDocument
 import org.sketchfield.prototype.checkpoint.EditorSession
 import org.sketchfield.prototype.checkpoint.PrototypeCheckpoint
 
-/** The main thread owns the active session. One worker handles the list, titles and checkpoints. */
+/** The main thread owns the active session. One worker handles the list and private sketch files. */
 internal class Sketchbook(private val app: EditorApplication) {
     data class Entry(val id: UUID, val title: String)
-    private data class Active(val entry: Entry, val session: EditorSession)
+
+    private inner class Active(val entry: Entry) {
+        // Only the immutable ID selects the directory. Even resolving noBackupFilesDir can
+        // touch disk, so access this value only on the worker.
+        private val directory by lazy(LazyThreadSafetyMode.NONE) { entryDirectory(entry) }
+        var lastView: Viewport.Center? = null
+            private set
+
+        val session = EditorSession(Executor { main.post(it) }, worker,
+            recover = {
+                checkTitle(directory, entry)
+                val document = PrototypeCheckpoint.recover(directory)
+                val view = readLastView(directory)
+                // Publish UI metadata to main before the session publishes the editable document.
+                main.post { lastView = view }
+                document
+            },
+            save = { base, snapshot -> PrototypeCheckpoint.save(directory, base, snapshot) },
+        )
+
+        fun rememberView(view: Viewport.Center) {
+            if (view == lastView) return
+            worker.execute {
+                try {
+                    val stage = directory.resolve("$LAST_VIEW.pending")
+                    val bytes = ByteBuffer.allocate(3 * Double.SIZE_BYTES)
+                        .putDouble(view.x).putDouble(view.y).putDouble(view.scale).array()
+                    Files.write(stage, bytes)
+                    Files.move(stage, directory.resolve(LAST_VIEW), ATOMIC_MOVE, REPLACE_EXISTING)
+                } catch (_: Exception) {
+                    // Best effort. A failed view write does not affect ink or the previous view.
+                }
+            }
+        }
+    }
 
     private val main = Handler(Looper.getMainLooper())
     private val worker = Executors.newSingleThreadExecutor { Thread(it, "sketchbook-preview") }
@@ -73,21 +110,27 @@ internal class Sketchbook(private val app: EditorApplication) {
             if (!it.session.canRelease) return null
         }
 
-        // Only this immutable ID selects the directory. Both closures run on the worker;
-        // even resolving noBackupFilesDir can touch disk. A title never becomes a path.
-        val directory by lazy(LazyThreadSafetyMode.NONE) { entryDirectory(entry) }
-        return EditorSession(Executor { main.post(it) }, worker,
-            recover = {
-                checkTitle(directory, entry)
-                PrototypeCheckpoint.recover(directory)
-            },
-            save = { base, snapshot -> PrototypeCheckpoint.save(directory, base, snapshot) },
-        ).also { active = Active(entry, it) }
+        return Active(entry).also { active = it }.session
     }
 
-    fun release(entry: Entry) {
+    fun lastView(entry: Entry): Viewport.Center? = active?.takeIf { it.entry == entry }?.lastView
+
+    fun release(entry: Entry, lastView: Viewport.Center?) {
         val current = active ?: return
-        if (current.entry == entry && current.session.canRelease) active = null
+        if (current.entry == entry && current.session.canRelease) {
+            lastView?.let(current::rememberView) // Queued before the list can submit another open.
+            active = null
+        }
+    }
+
+    // Optional local state, never part of the checkpoint or a portable backup.
+    private fun readLastView(directory: Path): Viewport.Center? = try {
+        DataInputStream(Files.newInputStream(directory.resolve(LAST_VIEW))).use { input ->
+            val view = Viewport.Center(input.readDouble(), input.readDouble(), input.readDouble())
+            view.takeIf { input.read() == -1 }
+        }
+    } catch (_: Exception) {
+        null // Missing, unreadable or truncated. Use the default camera.
     }
 
     private fun readTitle(directory: Path): String {
@@ -108,6 +151,7 @@ internal class Sketchbook(private val app: EditorApplication) {
     companion object {
         const val TITLE_LIMIT = 32
         private const val TITLE = "title"
+        private const val LAST_VIEW = "last-view"
 
         fun validTitle(input: String): String? = input.trim().takeIf {
             it.isNotEmpty() && it.length <= TITLE_LIMIT && it.none { c ->

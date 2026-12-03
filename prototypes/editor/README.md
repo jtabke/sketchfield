@@ -17,6 +17,15 @@ Open **Sketchfield** (the black ink S on white), not **Sketchfield Probe** or **
 
 In the generic debug APK, launch into the original sheet as before. Choose **More actions → Sketchbook → New**, enter a name, then choose **Create**. Wait for **Saved** after drawing, then use Back or **More actions → Return to Sketchbook**. Open a named sketch by tapping its title in the list. The toolbar shows the title and **Test only** beside or above the same strip of controls. The original and recovered slots keep their separate backup actions.
 
+#### Return to the same part of a sketch
+
+1. Pan away from the origin, pinch to zoom, and draw a test mark. Wait for **Saved**, then press Back or choose **More actions → Return to Sketchbook**.
+2. Give a second sketch a different view and return. Restart Sketchfield, open Sketchbook from the original sheet, and reopen both entries. Each opens at its own last center and zoom, using the current drawing area. Use **Overview** to find ink outside the view.
+
+A deliberate return queues one best-effort update of the world center and scale for that sketch's private UUID. The worker reads it on open, and the editor applies it to the laid-out sheet before enabling drawing. New sketches and restored copies start at 1× at the origin, as do entries with missing or unusable view data. This local view does not change **Saved**, the ink checkpoint, or the editable backup. A fresh visit still starts with no Undo/Redo history.
+
+Pressing Home or leaving for a picker does not record a new view. If the Activity is recreated, it does not preserve changes to the view since the last deliberate return. A process kill before returning, or before the queued write completes, can leave the previous view in place. The original and recovered editors do not remember a view.
+
 #### Erase with an ordinary nib
 
 1. In a named sketch, draw two separate strokes. Choose **More actions → Eraser**. More shows the selected tool as checked, and **Test only · Eraser** stays visible after More closes.
@@ -36,7 +45,7 @@ New and Restore publish a trimmed, nonempty title (up to 32 UTF-16 code units) i
 
 Restore validates and closes the backup before allocating a slot and publishing its checkpoint. The atomic title rename comes last, so an interrupted restore without a published title does not appear. An empty **New** sketch needs no checkpoint. The list refreshes on completion or the next visit; the restore never opens an editor by itself. Provider streams run on the backup worker, not on the UI or autosave worker.
 
-One named session stays bound to its slot until it can be released. A blank sketch or settled open failure can return immediately. If an edit is pending, Back stays on the sheet until **Saved**; then press Back again. If saving fails, follow the **Retry** receipt before returning. Rotation or going to the background does not redirect a pending save. Closing a named editor to the list releases its session; opening it again starts at 1× at the origin with no Undo/Redo history.
+One named session stays bound to its slot until it can be released. A blank sketch or settled open failure can return immediately. If an edit is pending, Back stays on the sheet until **Saved**; then press Back again. If saving fails, follow the **Retry** receipt before returning. Rotation or going to the background does not redirect a pending save.
 
 #### Export the view as a PNG
 
@@ -70,14 +79,17 @@ d=(adb -H 127.0.0.1 -P 5037 -s emulator-5554)
 "${d[@]}" install prototypes/editor/build/outputs/apk/debug/editor-debug.apk
 "${d[@]}" install prototypes/editor/build/outputs/apk/androidTest/debug/editor-debug-androidTest.apk
 app=org.sketchfield.prototype.editor
-for check in draw reopen nib-tools view-png named-backup named-backup-reopen backup-roundtrip backup-reopen; do
+for check in draw reopen nib-tools view-png named-backup named-backup-reopen backup-roundtrip backup-reopen last-view last-view-reopen; do
   "${d[@]}" shell am force-stop "$app"
   if "${d[@]}" shell pidof "$app"; then echo 'Target process still alive' >&2; exit 1; fi
+  if [[ $check == last-view-reopen ]]; then "${d[@]}" shell wm size 660x1120; fi
   result=$(timeout 110 "${d[@]}" shell am instrument -w -e check "$check" "$app.test/$app.SketchbookCheck")
   printf '%s\n' "$result"
   grep -q '^PASS:' <<< "$result"
 done
 ```
+
+For just the remembered-view check, run `last-view` then `last-view-reopen` on the same disposable AVD. Start at 720 × 1280 and 240 dpi. The resize before the cold open checks centering on a different sheet size; the two PASS lines should report different PIDs.
 
 For just the Pen/Eraser check, set the loop to `nib-tools`. On the same disposable AVD at 240 dpi, use `"${d[@]}" shell wm size 480x960` and `"${d[@]}" shell settings put system font_scale 2.0` to repeat at 320 dp / 2× text. To check the native tip and switch, build without `-PsketchbookCheck=true` and run the [ordinary `redraw` check](#build-and-repeat-the-check) on the private AVD.
 
@@ -91,9 +103,11 @@ The existing original-and-recovered [backup check](backup/README.md#repeat) pass
 
 **PNG check, 2026-12-03:** `view-png` used the real system picker on the same pinned API 31 profile with the test provider. At Saved r5, the check panned and pinched to 2× at world (80, 60), canceled once, then saved through Activity recreation. It decoded a 720 × 1019 opaque PNG via the picker grant. The clipped edge crossing, thin and thick parts of the pressure stroke, round cap and isolated dot were present. The rest of the drawing area was white, with no toolbar, offscreen dot, undone mark or ink from the other r5 sketch. Both checkpoints were byte-identical after export, and the selected sketch's revision and Undo/Redo were unchanged. `named-backup`, `named-backup-reopen`, `backup-roundtrip` and `backup-reopen` passed on the same isolated AVD. To repeat only these export checks, use these five phases in the loop above. Logs and the synthetic PNG are in ignored `captures/sketchbook-png-0c6e8c3-4xQtyC/evidence/`, separate from the staged APKs.
 
+**Last-view check, 2026-12-03:** the pinned API 31 AVD reopened two off-origin Saved r1 marks at their own zooms (2× and 4×). Both appeared at the expected sheet positions after force-stop and resize from a 720 × 1019 drawing area to 660 × 859. The checkpoints were byte-identical, and pan did not change the revision or Undo. The picker backup matched the source bytes; its restored copy started at 1× at the origin, and Overview found the offscreen mark without editing. All phases above passed. Local logs and APK hashes are in ignored `captures/sketchbook-last-view-de3de51-jnPY7e/`.
+
 ### Autosave: one private checkpoint per sheet
 
-- **Open:** editing starts only after the worker checks the app’s private checkpoint (`no_backup/synthetic-sheet/sheet.sf-checkpoint` for the original). No file means a new sheet with the **Use nib** prompt. A valid file restores the marks, painter order and next ID. Activity recreation keeps the same session; a process restart restores the edits’ effects but starts with empty Undo/Redo history and the camera at the origin at 1×.
+- **Open:** editing starts only after the worker checks the app’s private checkpoint (`no_backup/synthetic-sheet/sheet.sf-checkpoint` for the original). No file means a new sheet with the **Use nib** prompt. A valid file restores the marks, painter order and next ID. Activity recreation keeps the same session; a process restart restores the edits’ effects but starts with empty Undo/Redo history. The original and recovered cameras start at the origin at 1×.
 - **Edit:** each completed add, nonempty erase, Undo or Redo shows **Not saved**. Only the return from a successful whole-file replacement for the current revision changes it to **Saved**. Saved never includes a pen still down. A preview, cancel, miss, pan, pinch, Overview or idle screen does not request a save.
 - **Retry:** **Save failed / Retry** keeps the edited sheet on screen. Keep editing, or tap the failure receipt to save the latest state. If opening fails (including an unknown or truncated file), **Open failed / Retry** leaves editing off. Its Retry reads the file again; it does not reset or overwrite it.
 - **Close:** drawing does not wait for storage. Leaving the Activity does not flush it; wait for **Saved** before closing if you need the latest marks on reopen. Process death can lose unacknowledged edits. Autosave is not a power-loss guarantee or a backup. See the [checkpoint tests and limits](checkpoint/README.md).
@@ -104,7 +118,7 @@ From the top-row menu, **Export Saved r…** writes the named revision to a new 
 
 The sheet recognizes Android `TOOL_TYPE_ERASER` on contact, or `TOOL_TYPE_STYLUS` with `BUTTON_STYLUS_PRIMARY` held at contact. Neither signal needs a menu selection. Pressing or releasing the switch after contact does not change modes. If the pointer's tool type changes before lift, the sheet discards that contact and waits for a new one. Hover, mouse buttons and finger contact never erase. The actual signals from the BOOX pen have not been checked.
 
-This APK (`org.sketchfield.prototype.editor`) depends on [the JVM core](../../core/), not on the control or the BOOX SDK. Navigation moves the camera, not the samples. It starts at one view pixel per world unit. The world point under the fingers’ old midpoint moves to their new midpoint, even at the 0.125× and 16× zoom limits. Camera position and scale are not edits and are never saved.
+This APK (`org.sketchfield.prototype.editor`) depends on [the JVM core](../../core/), not on the control or the BOOX SDK. Navigation moves the camera, not the samples. The default scale is one view pixel per world unit. The world point under the fingers’ old midpoint moves to their new midpoint, even at the 0.125× and 16× zoom limits. Camera position and scale are not edits and do not change ink or its history.
 
 **Overview** centers the current ink in the writable rectangle below the toolbar, after insets and sheet padding. It uses the union of the committed strokes’ existing bounds (including round caps), not just the last viewport. It computes this union only on request; it does not copy samples, change history or write a checkpoint. Overview and Undo stay in the row, and Redo is always in **More actions**.
 

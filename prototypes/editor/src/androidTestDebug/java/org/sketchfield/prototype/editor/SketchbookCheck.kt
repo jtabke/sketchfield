@@ -40,6 +40,7 @@ class SketchbookCheck : RedrawCheck() {
                 "named-backup", "named-backup-reopen" -> checkNamedBackup(cold = phase == "named-backup-reopen")
                 "view-png" -> checkViewPng()
                 "nib-tools" -> checkNibTools()
+                "last-view", "last-view-reopen" -> checkLastView(cold = phase == "last-view-reopen")
                 "backup-roundtrip", "backup-reopen" -> checkBackup(coldReopen = phase == "backup-reopen")
                 else -> error("Unknown Sketchbook check")
             }
@@ -84,6 +85,139 @@ class SketchbookCheck : RedrawCheck() {
         expect("original untouched by named sketches", emptyList(), listOf(mark(original, true), mark(original, false)))
         return if (cold) "cold list, titles and isolated ink on both sketches" else
             "create, draw, pending Back, Saved and reopen both named sketches"
+    }
+
+    private fun checkLastView(cold: Boolean): String {
+        val app = targetContext.applicationContext as UiCheckApplication
+        val list = openBook(freshSheet())
+        val records = Files.createDirectories(app.noBackupFilesDir.toPath().resolve("last-view-check"))
+        val titles = listOf("Far detail" to 1, "Near detail" to -1)
+        fun page(editor: NamedEditorActivity) = editor.findViewById<EditorSheet>(R.id.sheet).page
+        fun region(editor: NamedEditorActivity) = main { checkNotNull(page(editor).captureView()) }
+        fun directory(editor: NamedEditorActivity) = app.sketchbook.publishedDirectory(main { checkNotNull(editor.namedSketch) })
+        fun bytes(dir: Path) = Files.readAllBytes(dir.resolve(PrototypeCheckpoint.NAME))
+        fun openNamed(title: String) = open(NamedEditorActivity::class.java) { selectTarget(title) }
+        fun assertOrigin(editor: NamedEditorActivity) = with(region(editor)) {
+            check(left == 0.0 && top == 0.0 && scale == 1.0) { "Unexpected starting view: $this" }
+        }
+        fun assertNoHistory(editor: NamedEditorActivity) = main {
+            val doc = checkNotNull(page(editor).document)
+            check(doc.revision == 1L && !doc.canUndo && !doc.canRedo)
+        }
+
+        if (!cold) for ((title, direction) in titles) {
+            val editor = create(title)
+            checkEditor(editor, title, R.string.new_sheet)
+            assertOrigin(editor)
+            val box = bounds(editor, R.id.sheet)
+            val mark = Point(box.centerX(), box.centerY())
+            val events = SheetEvents(editor) // Keep the pair's endpoints exact despite input resampling.
+            fun pair(from: Point, to: Point, nextGap: Int = 40) {
+                val a = Pointer(7, FINGER, Point(from.x - 40, from.y))
+                val b = Pointer(9, FINGER, Point(from.x + 40, from.y))
+                val nextA = a.copy(p = Point(to.x - nextGap, to.y))
+                val nextB = b.copy(p = Point(to.x + nextGap, to.y))
+                val second = 1 shl MotionEvent.ACTION_POINTER_INDEX_SHIFT
+                events.send(MotionEvent.ACTION_DOWN, a)
+                events.send(MotionEvent.ACTION_POINTER_DOWN or second, a, b)
+                events.send(MotionEvent.ACTION_MOVE, nextA, nextB)
+                events.send(MotionEvent.ACTION_POINTER_UP or second, nextA, nextB)
+                events.send(MotionEvent.ACTION_UP, nextA)
+            }
+            val dx = direction * (box.width() / 4)
+            val dy = direction * (box.height() / 4)
+            repeat(3) { pair(Point(mark.x + dx, mark.y + dy), Point(mark.x - dx, mark.y - dy)) }
+            pair(mark, mark, if (direction > 0) 80 else 160)
+            with(region(editor)) {
+                check(if (direction > 0) scale == 2.0 && left > width else scale == 4.0 && left + width / scale < 0) {
+                    "Expected $title to be off origin at non-default zoom; got $this"
+                }
+            }
+            editAndSave(editor) { contact(NIB, mark) }
+            val dir = directory(editor)
+            val selected = bytes(dir)
+            verifyRevision(dir, 1, 2, 1)
+            val shifted = Point(mark.x + 32, mark.y)
+            StatusChanges(this, editor).use {
+                it.await(R.string.saved)
+                pair(mark, shifted)
+                expect("$title after pan of Saved ink", listOf(shifted), listOf(mark))
+                it.expectQuiet()
+            }
+            main {
+                val doc = checkNotNull(page(editor).document)
+                check(doc.revision == 1L && doc.canUndo && !doc.canRedo)
+            }
+            check(selected.contentEquals(bytes(dir)))
+            val view = region(editor)
+            // Test-only baseline, captured without reading the local view file.
+            Files.write(records.resolve("$title-region"), with(view) {
+                "$width $height $left $top $scale".toByteArray(Charsets.UTF_8)
+            })
+            Files.write(records.resolve("$title-checkpoint"), selected)
+            if (direction > 0) returnToList(editor, list) else {
+                sendKeyDownUpSync(KeyEvent.KEYCODE_BACK)
+                ui.awaitEditor(list)
+            }
+        }
+
+        var backup: String? = null
+        for ((title, direction) in titles) {
+            val (width, height, left, top, scale) = Files.readAllLines(records.resolve("$title-region"))
+                .single().split(' ').map(String::toDouble)
+            val selected = Files.readAllBytes(records.resolve("$title-checkpoint"))
+            val editor = openNamed(title)
+            checkEditor(editor, title, R.string.saved)
+            val box = bounds(editor, R.id.sheet)
+            val expected = ViewPng.Region(box.width(), box.height(),
+                left + (width - box.width()) / (2 * scale), top + (height - box.height()) / (2 * scale), scale)
+            check(region(editor) == expected) { "Expected $expected for $title, got ${region(editor)}" }
+            val dir = directory(editor)
+            check(selected.contentEquals(bytes(dir)))
+            assertNoHistory(editor)
+            val mark = checkNotNull(PrototypeCheckpoint.recover(dir))[0].samples.first()
+            val point = Point(box.left + ((mark.x - expected.left) * scale).roundToInt(),
+                box.top + ((mark.y - expected.top) * scale).roundToInt())
+            expect("$title ${width.toInt()}×${height.toInt()} → ${box.width()}×${box.height()} at ${scale}×",
+                listOf(point), listOf(Point(box.centerX(), box.centerY())))
+
+            if (!cold && direction > 0) {
+                ui.more(editor)
+                selectTarget(targetContext.getString(R.string.export_saved, 1L))
+                ui.chooseTestRoot()
+                val name = ui.filename(1)
+                ui.select("Save")
+                ui.awaitBackupNotice(targetContext.getString(R.string.export_ok, 1L))
+                ui.verifyPickedBytes(name, selected)
+                check(selected.contentEquals(bytes(dir)))
+                assertNoHistory(editor)
+                backup = name
+            }
+            returnToList(editor, list)
+        }
+        backup?.let { name ->
+            pickRestore("Far copy")
+            ui.chooseTestRoot()
+            ui.select(name)
+            ui.awaitBackupNotice(targetContext.getString(R.string.sketchbook_restore_ok, 1L, "Far copy"))
+            val copy = openNamed("Far copy")
+            checkEditor(copy, "Far copy", R.string.saved)
+            assertOrigin(copy)
+            val box = bounds(copy, R.id.sheet)
+            val center = Point(box.centerX(), box.centerY())
+            expect("copy does not inherit the off-origin view", emptyList(), listOf(center))
+            StatusChanges(this, copy).use {
+                it.await(R.string.saved)
+                tap(bounds(copy, R.id.overview))
+                expect("Overview finds the copy's off-origin ink", listOf(center), emptyList())
+                it.expectQuiet()
+            }
+            check(Files.readAllBytes(records.resolve("Far detail-checkpoint")).contentEquals(bytes(directory(copy))))
+            assertNoHistory(copy)
+            returnToList(copy, list)
+        }
+        return if (cold) "cold per-sketch center, zoom and visible ink with exact checkpoint bytes" else
+            "independent named views after Back/More, unchanged ink and backup, default restored copy and Overview"
     }
 
     private fun checkNamedBackup(cold: Boolean): String {

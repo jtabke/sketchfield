@@ -15,6 +15,7 @@ import android.view.View
 import android.view.ViewTreeObserver
 import android.view.accessibility.AccessibilityNodeInfo.AccessibilityAction.ACTION_CLICK
 import android.widget.TextView
+import org.sketchfield.prototype.checkpoint.EditorSession
 import org.sketchfield.prototype.checkpoint.EditorSession.Status
 import org.sketchfield.prototype.checkpoint.PrototypeCheckpoint
 import java.io.File
@@ -30,6 +31,8 @@ import kotlin.math.roundToInt
 
 /** Test APK only. Run the real session, worker and file code without touching the manual sketch. */
 class UiCheckApplication : EditorApplication() {
+    override var editDispatchTrial: EditorSession? = null
+
     // Selected once before starting the Activity. Cost runs cannot replace the small UI-check sheet.
     internal var workloadSize: Int? = null
     internal var backupTrial = false

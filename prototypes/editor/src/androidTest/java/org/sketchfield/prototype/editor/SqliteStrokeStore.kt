@@ -1,8 +1,12 @@
 package org.sketchfield.prototype.editor
 
 import android.content.ContentValues
+import android.database.Cursor
 import android.database.sqlite.SQLiteDatabase
+import android.database.sqlite.SQLiteDatabaseCorruptException
+import org.sketchfield.core.document.PlacedStroke
 import org.sketchfield.core.document.Stroke
+import org.sketchfield.core.document.StrokeDelta
 import org.sketchfield.core.document.StrokeDocument
 import org.sketchfield.core.ink.StrokeSample
 import java.io.Closeable
@@ -12,36 +16,53 @@ import java.nio.ByteBuffer
 
 /** Test-only store for completed whole-stroke edits. All calls belong to one ordered worker. */
 internal class SqliteStrokeStore private constructor(private val db: SQLiteDatabase) : Closeable {
-    data class Placed(val order: Long, val stroke: Stroke)
     data class Change(
         val base: Long, val revision: Long, val nextId: Long,
-        val insert: List<Placed> = emptyList(), val delete: List<Long> = emptyList(),
+        val insert: List<PlacedStroke> = emptyList(), val delete: List<Long> = emptyList(),
     )
     data class Receipt(val revision: Long, val inserted: Int, val deleted: Int, val blobBytes: Long)
     data class Settings(val version: String, val journal: String, val synchronous: Int)
     class StaleBase(expected: Long, found: Long) : IOException("Stale SQLite base: expected $expected, found $found")
 
-    /** Caller supplies touched records with stable order keys. Undo uses the original key, not
-     * today's list position. No full capture, diff, or read of unrelated stroke records here. */
-    fun publish(change: Change, beforeCommit: (() -> Unit)? = null): Receipt = transaction {
-        val (revision, nextId) = metadata()
-        if (change.base != revision) throw StaleBase(change.base, revision)
-        require(change.revision > revision && change.revision - revision == 1L)
-        require(change.nextId >= nextId && change.nextId - 1 <= change.revision)
-        require(change.insert.isNotEmpty() || change.delete.isNotEmpty())
+    fun publish(change: Change, beforeCommit: (() -> Unit)? = null): Receipt =
+        publishBatch(listOf(change), beforeCommit)
 
-        for (id in change.delete) check(db.delete("stroke", "id = ?", arrayOf(id.toString())) == 1)
+    /** Apply the actual ordered effects, including edits that later undo each other. */
+    fun publish(deltas: List<StrokeDelta>, beforeCommit: (() -> Unit)? = null): Receipt =
+        publishBatch(deltas.map { delta ->
+            if (delta.inserts) Change(delta.base, delta.revision, delta.nextId, insert = delta.touched)
+            else Change(delta.base, delta.revision, delta.nextId, delete = delta.touched.map { it.stroke.id })
+        }, beforeCommit)
+
+    /** One outer transaction and one receipt for the whole prefix. No unrelated stroke reads. */
+    private fun publishBatch(changes: List<Change>, beforeCommit: (() -> Unit)?): Receipt = transaction {
+        require(changes.isNotEmpty())
+        var (revision, nextId) = metadata()
         var bytes = 0L
-        for (row in change.insert) {
-            require(row.order >= 0 && row.stroke.id in 1 until change.nextId)
-            bytes += insert(row)
+        var inserted = 0
+        var deleted = 0
+        for (change in changes) {
+            if (change.base != revision) throw StaleBase(change.base, revision)
+            require(change.revision > revision && change.revision - revision == 1L)
+            require(change.nextId >= nextId && change.nextId - 1 <= change.revision)
+            require(change.insert.isNotEmpty() || change.delete.isNotEmpty())
+
+            for (id in change.delete) check(db.delete("stroke", "id = ?", arrayOf(id.toString())) == 1)
+            for (row in change.insert) {
+                require(row.order in 0 until change.revision && row.stroke.id in 1 until change.nextId)
+                bytes += insert(row)
+            }
+            inserted += change.insert.size
+            deleted += change.delete.size
+            revision = change.revision
+            nextId = change.nextId
         }
         check(db.update("document", ContentValues(2).apply {
-            put("revision", change.revision)
-            put("next_id", change.nextId)
+            put("revision", revision)
+            put("next_id", nextId)
         }, "slot = 1", null) == 1)
-        beforeCommit?.invoke() // Changes and metadata applied, but not yet committed.
-        Receipt(change.revision, change.insert.size, change.delete.size, bytes)
+        beforeCommit?.invoke() // All effects and metadata applied, but not yet committed.
+        Receipt(revision, inserted, deleted, bytes)
     }
 
     // Read on the transaction's writer connection, not a possible WAL reader connection.
@@ -53,29 +74,38 @@ internal class SqliteStrokeStore private constructor(private val db: SQLiteDatab
         Settings(scalar("SELECT sqlite_version()"), scalar("PRAGMA journal_mode"), scalar("PRAGMA synchronous").toInt())
     }
 
-    /** Full read only for audits; never called by publish. */
+    /** Full read only for recovery/audits; never called by publish. */
     fun read(): StrokeDocument {
         val (revision, nextId) = metadata()
-        val rows = db.rawQuery("SELECT id, samples FROM stroke ORDER BY paint_order", null).use { c ->
+        val rows = db.rawQuery("SELECT id, paint_order, samples FROM stroke ORDER BY paint_order", null).use { c ->
             buildList {
                 while (c.moveToNext()) {
-                    val b = ByteBuffer.wrap(c.getBlob(1))
+                    check(c.getType(2) == Cursor.FIELD_TYPE_BLOB)
+                    val b = ByteBuffer.wrap(c.getBlob(2))
                     check(b.remaining() > 0 && b.remaining() % SAMPLE_BYTES == 0)
-                    add(Stroke(c.getLong(0), List(b.remaining() / SAMPLE_BYTES) {
+                    add(PlacedStroke(c.readLong(1), Stroke(c.readLong(0), List(b.remaining() / SAMPLE_BYTES) {
                         StrokeSample(Double.fromBits(b.long), Double.fromBits(b.long), b.long, Float.fromBits(b.int))
-                    }))
+                    })))
                 }
             }
         }
-        return StrokeDocument(revision, nextId, rows)
+        return StrokeDocument.restoreOrdered(revision, nextId, rows)
     }
 
-    private fun metadata() = db.rawQuery("SELECT revision, next_id FROM document WHERE slot = 1", null).use { c ->
-        check(c.moveToFirst())
-        c.getLong(0) to c.getLong(1)
+    private fun Cursor.readLong(index: Int): Long {
+        check(getType(index) == Cursor.FIELD_TYPE_INTEGER)
+        return getLong(index)
     }
 
-    private fun insert(row: Placed): Int {
+    private fun metadata() = db.rawQuery("SELECT slot, revision, next_id FROM document", null).use { c ->
+        check(c.moveToFirst() && c.readLong(0) == 1L)
+        val revision = c.readLong(1)
+        val nextId = c.readLong(2)
+        check(!c.moveToNext() && nextId >= 1 && revision >= nextId - 1)
+        revision to nextId
+    }
+
+    private fun insert(row: PlacedStroke): Int {
         val samples = row.stroke.samples
         val blob = ByteBuffer.allocate(Math.multiplyExact(samples.size, SAMPLE_BYTES))
         for (p in samples) blob.putLong(p.x.toRawBits()).putLong(p.y.toRawBits()).putLong(p.timeMs).putInt(p.pressure.toRawBits())
@@ -88,6 +118,7 @@ internal class SqliteStrokeStore private constructor(private val db: SQLiteDatab
     }
 
     private inline fun <T> transaction(action: () -> T): T {
+        check(!db.inTransaction()) { "A receipt must describe an outer transaction" }
         db.beginTransactionNonExclusive()
         try {
             return action().also { db.setTransactionSuccessful() }
@@ -105,6 +136,8 @@ internal class SqliteStrokeStore private constructor(private val db: SQLiteDatab
             file, SQLiteDatabase.OpenParams.Builder()
                 .addOpenFlags(SQLiteDatabase.ENABLE_WRITE_AHEAD_LOGGING)
                 .setSynchronousMode("FULL") // Do not take Android's usual WAL sync relaxation.
+                // Android's default handler deletes corrupt databases. Preserve this slot and fail.
+                .setErrorHandler { throw SQLiteDatabaseCorruptException("Unreadable trial database; not replaced") }
                 .build(),
         ))
 
@@ -115,7 +148,7 @@ internal class SqliteStrokeStore private constructor(private val db: SQLiteDatab
                     store.db.execSQL("CREATE TABLE document (slot INTEGER PRIMARY KEY CHECK (slot = 1), revision INTEGER NOT NULL, next_id INTEGER NOT NULL)")
                     store.db.execSQL("CREATE TABLE stroke (id INTEGER PRIMARY KEY, paint_order INTEGER NOT NULL UNIQUE, samples BLOB NOT NULL)")
                     store.db.execSQL("INSERT INTO document VALUES (1, ?, ?)", arrayOf(capture.revision, capture.nextId))
-                    capture.strokes.forEachIndexed { order, stroke -> store.insert(Placed(order.toLong(), stroke)) }
+                    capture.strokes.forEachIndexed { order, stroke -> store.insert(PlacedStroke(order.toLong(), stroke)) }
                 }
             }
         }

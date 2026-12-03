@@ -11,12 +11,25 @@ class Stroke(val id: Long, input: List<StrokeSample>) {
     val inkBounds = BasicPen.bounds(samples)
 }
 
+/** A stable painter-order key, not the current list index and not the stroke ID. */
+data class PlacedStroke(val order: Long, val stroke: Stroke)
+
+/** One completed revision. Undo and Redo describe the effect actually applied, not its history entry. */
+class StrokeDelta internal constructor(
+    val base: Long, val revision: Long, val nextId: Long,
+    val inserts: Boolean, touched: List<PlacedStroke>,
+) {
+    val touched: List<PlacedStroke> = Collections.unmodifiableList(ArrayList(touched))
+}
+
 /** Committed strokes are in painter order. History keeps edit deltas, never copies of the samples. */
 class StrokeDocument() {
     private val strokes = ArrayList<Stroke>()
     private val history = ArrayList<Edit>()
     private var cursor = 0 // Next edit to redo.
     private var nextId = 1L
+    private var order: MutableMap<Stroke, Long>? = null // Only an ordered store needs persistent keys.
+    private var recording: Recording? = null
 
     var revision = 0L
         private set
@@ -38,6 +51,43 @@ class StrokeDocument() {
         this.revision = revision
         this.nextId = nextId
         strokes.addAll(restored)
+    }
+
+    companion object {
+        /** Recover keys from the ordered store. Gaps from removed strokes are significant. */
+        fun restoreOrdered(revision: Long, nextId: Long, rows: List<PlacedStroke>): StrokeDocument {
+            val doc = StrokeDocument(revision, nextId, rows.map { it.stroke })
+            var previous = -1L
+            doc.order = rows.associateTo(HashMap()) { row ->
+                require(row.order > previous && row.order < revision) { "Invalid painter order" }
+                previous = row.order
+                row.stroke to row.order
+            }
+            return doc
+        }
+    }
+
+    private class Recording(val admit: (StrokeDelta) -> Boolean, val applied: (StrokeDelta) -> Unit)
+    private class Refused : RuntimeException()
+
+    /** Run an owner action on an ordered document. Ask before mutation; report only applied deltas.
+     * A refusal ends the action without changing that edit's ink, cursor, branch, or allocator.
+     * Callbacks must not edit the document. A canceled gesture or no-op never calls either. */
+    fun recordEdits(
+        admit: (StrokeDelta) -> Boolean,
+        applied: (StrokeDelta) -> Unit,
+        action: (StrokeDocument) -> Unit,
+    ): Boolean {
+        check(order != null && recording == null)
+        recording = Recording(admit, applied)
+        return try {
+            action(this)
+            true
+        } catch (_: Refused) {
+            false
+        } finally {
+            recording = null
+        }
     }
 
     val strokeCount: Int get() = strokes.size
@@ -68,67 +118,94 @@ class StrokeDocument() {
         require(samples.isNotEmpty()) { "An empty gesture is not a stroke" }
         check(nextId < Long.MAX_VALUE) { "Stroke IDs exhausted" }
         val stroke = Stroke(nextId, samples)
-        commit(Add(stroke))
-        nextId++
+        // Seed keys are below the seed revision. A newly appended mark uses its *base* revision.
+        commit(Add(stroke, revision), nextId + 1)
         return stroke
     }
 
     internal fun erase(hits: Set<Stroke>): Boolean {
         if (hits.isEmpty()) return false
-        val removed = ArrayList<IndexedValue<Stroke>>(hits.size)
+        val removed = ArrayList<Removed>(hits.size)
         strokes.forEachIndexed { index, stroke ->
-            if (stroke in hits) removed.add(IndexedValue(index, stroke))
+            if (stroke in hits) removed.add(Removed(index, stroke, order?.getValue(stroke) ?: -1))
         }
         if (removed.isEmpty()) return false
         commit(Erase(removed))
         return true
     }
 
-    private inline fun change(apply: () -> Unit) {
+    private inline fun change(edit: Edit, inserts: Boolean, allocated: Long = nextId, advanceHistory: () -> Unit) {
         check(revision < Long.MAX_VALUE) { "Document revisions exhausted" }
-        apply()
+        val recorder = recording
+        val delta = recorder?.let { StrokeDelta(revision, revision + 1, allocated, inserts, edit.touched()) }
+        if (delta != null && !recorder.admit(delta)) throw Refused()
+        edit.apply(this, inserts)
+        advanceHistory()
+        nextId = allocated
         revision++
+        if (delta != null) recorder.applied(delta)
     }
 
-    private fun commit(edit: Edit) = change {
+    private fun commit(edit: Edit, allocated: Long = nextId) = change(edit, edit.forwardInserts, allocated) {
         if (canRedo) history.subList(cursor, history.size).clear()
         history.add(edit)
-        edit.redo(strokes)
         cursor++
     }
 
     fun undo() {
-        if (canUndo) change {
-            cursor--
-            history[cursor].undo(strokes)
+        if (canUndo) {
+            val edit = history[cursor - 1]
+            change(edit, !edit.forwardInserts) { cursor-- }
         }
     }
 
     fun redo() {
-        if (canRedo) change {
-            history[cursor].redo(strokes)
-            cursor++
+        if (canRedo) {
+            val edit = history[cursor]
+            change(edit, edit.forwardInserts) { cursor++ }
         }
+    }
+
+    private fun insert(index: Int, stroke: Stroke, key: Long) {
+        strokes.add(index, stroke)
+        order?.set(stroke, key)
+    }
+
+    private fun remove(index: Int) {
+        val stroke = strokes.removeAt(index)
+        order?.remove(stroke)
     }
 
     private interface Edit {
-        fun undo(strokes: MutableList<Stroke>)
-        fun redo(strokes: MutableList<Stroke>)
+        val forwardInserts: Boolean
+        fun apply(document: StrokeDocument, inserts: Boolean)
+        fun touched(): List<PlacedStroke>
     }
 
-    private class Add(val stroke: Stroke) : Edit {
-        override fun undo(strokes: MutableList<Stroke>) { strokes.removeAt(strokes.lastIndex) }
-        override fun redo(strokes: MutableList<Stroke>) { strokes.add(stroke) }
+    private class Add(val stroke: Stroke, val order: Long) : Edit {
+        override val forwardInserts get() = true
+        override fun apply(document: StrokeDocument, inserts: Boolean) {
+            val size = document.strokeCount
+            if (inserts) document.insert(size, stroke, order) else document.remove(size - 1)
+        }
+
+        override fun touched() = listOf(PlacedStroke(order, stroke))
     }
 
-    private class Erase(val removed: List<IndexedValue<Stroke>>) : Edit {
-        override fun undo(strokes: MutableList<Stroke>) {
-            for ((index, stroke) in removed) strokes.add(index, stroke)
+    // The index is for in-memory reversal; the key belongs to the store, even after other erases.
+    private data class Removed(val index: Int, val stroke: Stroke, val order: Long)
+
+    private class Erase(val removed: List<Removed>) : Edit {
+        override val forwardInserts get() = false
+        override fun apply(document: StrokeDocument, inserts: Boolean) {
+            if (inserts) {
+                for ((index, stroke, order) in removed) document.insert(index, stroke, order)
+            } else {
+                // Removing back to front keeps each remaining index valid.
+                for (i in removed.lastIndex downTo 0) document.remove(removed[i].index)
+            }
         }
 
-        override fun redo(strokes: MutableList<Stroke>) {
-            // Removing back to front keeps each remaining index valid.
-            for (i in removed.lastIndex downTo 0) strokes.removeAt(removed[i].index)
-        }
+        override fun touched() = removed.map { PlacedStroke(it.order, it.stroke) }
     }
 }

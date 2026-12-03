@@ -6,15 +6,18 @@ import android.content.Intent
 import android.os.Bundle
 import android.view.View
 import android.widget.PopupMenu
+import android.widget.Toast
 import java.io.FileDescriptor
 import java.io.PrintWriter
 import org.sketchfield.core.document.StrokeDocument
 import org.sketchfield.prototype.checkpoint.EditorSession.Attachment
+import org.sketchfield.prototype.checkpoint.EditorSession.EditResult
 import org.sketchfield.prototype.checkpoint.EditorSession.Status
 
 open class EditorActivity : Activity() {
     internal open val slot = Sheet.ORIGINAL
     private val app get() = application as EditorApplication
+    private val trial get() = if (slot == Sheet.ORIGINAL) app.editDispatchTrial else null
     private var picker = 0
     private var exportRevision = -1L
     private lateinit var sheet: EditorPane
@@ -35,38 +38,40 @@ open class EditorActivity : Activity() {
         picker = savedInstanceState?.getInt("picker") ?: 0
         exportRevision = savedInstanceState?.getLong("exportRevision", -1L) ?: -1L
         findViewById<View>(R.id.more).setOnClickListener(::showMenu)
-        sheet.page.commitEdit = { change -> attachment?.edit(change) }
+        sheet.page.commitEdit = ::edit
         toolbar.onRetry = { attachment?.retry() }
         undo.setOnClickListener { history(StrokeDocument::undo) }
     }
 
     private fun showMenu(anchor: View) {
-        val transfers = app.backups
         val editor = attachment ?: return
-        val revision = editor.document?.revision?.takeIf { editor.status == Status.SAVED }
-        val ready = !transfers.busy && picker == 0
         val popup = PopupMenu(this, anchor)
         with(popup.menu) {
             add(R.string.redo).apply {
                 isEnabled = editor.document?.canRedo == true
                 setOnMenuItemClickListener { history(StrokeDocument::redo); true }
             }
-            add(R.string.backup_heading).isEnabled = false
-            add(revision?.let { getString(R.string.export_saved, it) } ?: getString(R.string.export_disabled)).apply {
-                isEnabled = ready && revision != null
-                setOnMenuItemClickListener { pick(EXPORT, revision); true }
+            if (trial == null) {
+                val transfers = app.backups
+                val revision = editor.document?.revision?.takeIf { editor.status == Status.SAVED }
+                val ready = !transfers.busy && picker == 0
+                add(R.string.backup_heading).isEnabled = false
+                add(revision?.let { getString(R.string.export_saved, it) } ?: getString(R.string.export_disabled)).apply {
+                    isEnabled = ready && revision != null
+                    setOnMenuItemClickListener { pick(EXPORT, revision); true }
+                }
+                if (slot == Sheet.ORIGINAL) {
+                    add(R.string.restore_copy).apply {
+                        isEnabled = ready
+                        setOnMenuItemClickListener { pick(RESTORE); true }
+                    }
+                    add(R.string.open_copy).apply {
+                        isEnabled = ready
+                        setOnMenuItemClickListener { startActivity(Intent(this@EditorActivity, RecoveredActivity::class.java)); true }
+                    }
+                } else add(R.string.back_to_original).setOnMenuItemClickListener { finish(); true }
+                transfers.notice?.let { add(it).isEnabled = false }
             }
-            if (slot == Sheet.ORIGINAL) {
-                add(R.string.restore_copy).apply {
-                    isEnabled = ready
-                    setOnMenuItemClickListener { pick(RESTORE); true }
-                }
-                add(R.string.open_copy).apply {
-                    isEnabled = ready
-                    setOnMenuItemClickListener { startActivity(Intent(this@EditorActivity, RecoveredActivity::class.java)); true }
-                }
-            } else add(R.string.back_to_original).setOnMenuItemClickListener { finish(); true }
-            transfers.notice?.let { add(it).isEnabled = false }
         }
         popup.setOnDismissListener { sheet.menuVisible(false) }
         sheet.menuVisible(true)
@@ -117,9 +122,16 @@ open class EditorActivity : Activity() {
         }
     }
 
+    private fun edit(change: (StrokeDocument) -> Unit) {
+        if (attachment?.edit(change) == EditResult.REFUSED) {
+            sheet.page.redraw() // Restore a refused eraser preview even if UP didn't move.
+            Toast.makeText(this, R.string.dispatch_edit_refused, Toast.LENGTH_SHORT).show()
+        }
+    }
+
     private fun history(change: (StrokeDocument) -> Unit) {
         sheet.cancelGesture()
-        attachment?.edit(change)
+        edit(change)
         sheet.page.redraw()
     }
 
@@ -133,7 +145,7 @@ open class EditorActivity : Activity() {
 
     override fun onResume() {
         super.onResume()
-        attachment = (if (slot == Sheet.ORIGINAL) app.session else app.recoveredSession).attach(::render)
+        attachment = (if (slot == Sheet.ORIGINAL) trial ?: app.session else app.recoveredSession).attach(::render)
         // A prior visit may have found the slot empty, before the user restored a copy.
         if (slot == Sheet.RECOVERED && attachment?.status == Status.OPEN_FAILED) attachment?.retry()
     }

@@ -3,6 +3,7 @@ package org.sketchfield.prototype.editor
 import android.content.Context
 import android.os.Debug
 import android.os.SystemClock
+import org.sketchfield.core.document.PlacedStroke
 import org.sketchfield.core.document.Stroke
 import org.sketchfield.core.document.StrokeDocument
 import org.sketchfield.core.document.StrokeEraser
@@ -10,7 +11,6 @@ import org.sketchfield.core.ink.StrokeSample
 import org.sketchfield.fixtures.populateReplayScene
 import org.sketchfield.prototype.checkpoint.PrototypeCheckpoint
 import org.sketchfield.prototype.editor.SqliteStrokeStore.Change
-import org.sketchfield.prototype.editor.SqliteStrokeStore.Placed
 import org.sketchfield.prototype.editor.SqliteStrokeStore.Receipt
 import java.io.File
 import java.io.IOException
@@ -35,7 +35,7 @@ private inline fun <T> measure(action: () -> T): Measured<T> {
 
 private fun reopen(file: File) = SqliteStrokeStore.open(file).use { it.read() }
 
-private fun assertExact(label: String, expected: StrokeDocument.Snapshot, recovered: StrokeDocument) {
+internal fun assertExact(label: String, expected: StrokeDocument.Snapshot, recovered: StrokeDocument) {
     val actual = recovered.snapshot()
     check(!recovered.canUndo && !recovered.canRedo)
     check(expected.revision == actual.revision && expected.nextId == actual.nextId &&
@@ -74,7 +74,7 @@ private fun checkStream(file: File) {
     }
 
     val dot = document.addStroke(dotSamples)
-    val placed = Placed(dot.id, dot)
+    val placed = PlacedStroke(ack, dot)
     val add = Change(ack, document.revision, dot.id + 1, insert = listOf(placed))
     check(runCatching { attempt(add.copy(base = ack - 1)) }.exceptionOrNull() is SqliteStrokeStore.StaleBase)
     check(ack == seed.revision)
@@ -98,7 +98,7 @@ private fun checkStream(file: File) {
     val deleted = listOf(a.id, c.id)
     accept(Change(ack, document.revision, add.nextId, delete = deleted), "erase two separated strokes")
     document.undo()
-    accept(Change(ack, document.revision, add.nextId, insert = listOf(Placed(0, a), Placed(2, c))), "undo erase")
+    accept(Change(ack, document.revision, add.nextId, insert = listOf(PlacedStroke(0, a), PlacedStroke(2, c))), "undo erase")
     document.redo()
     accept(Change(ack, document.revision, add.nextId, delete = deleted), "redo erase")
 }
@@ -123,9 +123,9 @@ private fun compare(root: Path, size: Int, report: (String) -> Unit) {
     SqliteStrokeStore.seed(dbFile, seed)
     var sqliteAck = seed.revision
     val seedBytes = Files.size(checkpoint)
-    fun audit(expected: StrokeDocument.Snapshot) {
+    fun audit(expected: StrokeDocument.Snapshot, store: SqliteStrokeStore? = null) {
         assertExact("checkpoint W$size", expected, checkNotNull(PrototypeCheckpoint.recover(dir)))
-        assertExact("SQLite W$size", expected, reopen(dbFile))
+        assertExact("SQLite W$size", expected, store?.read() ?: reopen(dbFile))
     }
     audit(seed)
 
@@ -151,8 +151,8 @@ private fun compare(root: Path, size: Int, report: (String) -> Unit) {
                 if (i >= WARMUPS) fileTimes.add(WriteSample(capture.time, write.time))
             }
             fun sqliteAdd() {
-                // Seed uses positions < seed size; new IDs are strictly above all seed ranks.
-                val change = measure { Change(sqliteAck, document.revision, nextId, insert = listOf(Placed(dot.id, dot))) }
+                // Seed keys are below the first added mark's base revision.
+                val change = measure { Change(sqliteAck, document.revision, nextId, insert = listOf(PlacedStroke(base, dot))) }
                 val write = measure { store.publish(change.result) }
                 check(write.result == Receipt(base + 1, 1, 0, 56))
                 sqliteAck = write.result.revision
@@ -163,7 +163,7 @@ private fun compare(root: Path, size: Int, report: (String) -> Unit) {
             check(fileAck == base + 1 && sqliteAck == fileAck)
             fileBytes = Files.size(checkpoint)
             check(fileBytes == seedBytes + 68) // Draft-0 dot: ID, count, two samples.
-            if (i == WARMUPS + RUNS - 1) audit(document.snapshot())
+            if (i == WARMUPS + RUNS - 1) audit(document.snapshot(), store)
 
             // Commit the actual Undo to both stores before the next pair; never a timed no-op.
             document.undo()

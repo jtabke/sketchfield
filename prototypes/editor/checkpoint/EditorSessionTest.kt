@@ -5,6 +5,7 @@ import org.junit.Assert.*
 import org.junit.Rule
 import org.junit.Test
 import org.junit.rules.TemporaryFolder
+import org.sketchfield.core.document.StrokeDelta
 import org.sketchfield.core.document.StrokeDocument
 import org.sketchfield.core.document.StrokeEraser
 import org.sketchfield.core.ink.StrokeSample
@@ -28,6 +29,12 @@ internal abstract class SessionWorkerTest {
     protected val worker = Executors.newSingleThreadExecutor()
     protected var jobs = 0
         private set
+    private val ownerQueue = Executor { posted.add(it) }
+    private val writerQueue = Executor { task ->
+        assertSame(owner, Thread.currentThread())
+        jobs++
+        worker.execute(task)
+    }
 
     @After fun stopWorker() {
         worker.shutdownNow()
@@ -36,16 +43,23 @@ internal abstract class SessionWorkerTest {
 
     protected fun start(dir: Path, write: (Long?, StrokeDocument.Snapshot) -> Long = { base, capture ->
         PrototypeCheckpoint.save(dir, base, capture)
-    }) = EditorSession(Executor { posted.add(it) }, Executor { task ->
-        assertSame(owner, Thread.currentThread())
-        jobs++
-        worker.execute(task)
-    }, recover = {
+    }) = EditorSession(ownerQueue, writerQueue, recover = {
         assertNotSame(owner, Thread.currentThread())
         PrototypeCheckpoint.recover(dir)
     }, save = { base, capture ->
         assertNotSame(owner, Thread.currentThread())
         write(base, capture)
+    })
+
+    protected fun startDelta(
+        recover: () -> StrokeDocument? = { StrokeDocument.restoreOrdered(0, 1, emptyList()) },
+        publish: (List<StrokeDelta>) -> Long,
+    ) = EditorSession(ownerQueue, writerQueue, recover = {
+        assertNotSame(owner, Thread.currentThread())
+        recover()
+    }, trial = EditorSession.DeltaTrial {
+        assertNotSame(owner, Thread.currentThread())
+        publish(it)
     })
 
     protected fun next() = checkNotNull(posted.poll(10, SECONDS)) { "Missing session callback" }

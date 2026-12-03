@@ -58,10 +58,10 @@ class StrokeEraser(private val document: StrokeDocument, private val radius: Dou
         return false
     }
 
-    fun commit(): Boolean {
-        val changed = document.erase(hits)
-        cancel()
-        return changed
+    fun commit(): Boolean = try {
+        document.erase(hits)
+    } finally {
+        cancel() // A refused edit also drops the pending preview.
     }
 
     /** Forget the path as well as its preview. A new contact must never sweep from the old one. */

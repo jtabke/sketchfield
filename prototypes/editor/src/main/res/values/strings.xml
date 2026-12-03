@@ -29,6 +29,7 @@
     <string name="open_failed">Open failed\n<u>Retry</u></string>
     <string name="new_sheet">Use nib</string>
     <string name="unsaved">Not saved</string>
+    <string name="dispatch_edit_refused">Edit not accepted: save queue limit.</string>
     <string name="save_failed">Save failed\n<u>Retry</u></string>
     <string name="stroke_limit">Stroke limit\nUndo or erase, then <u>Retry</u></string>
     <string name="stroke_limit_compact">Stroke limit\nUndo. <u>Retry</u></string>

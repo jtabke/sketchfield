@@ -200,3 +200,28 @@ git archive HEAD | tar -x -C "$scratch"
 ```
 
 From `$scratch`, use the [same offline Docker AVD recipe](#repeat-on-a-disposable-avd) with `storage-write` in place of the final `checkpoint-cost` argument. It prints the sample counts, fixture hashes, writer settings, times and exact audit result. No host adb, no default timing loop and no absolute time assertion.
+
+## Opt-in SQLite Activity dispatch
+
+**Passed one bounded API 31 Activity scenario: the writer stall, held receipt and rollback did not lose accepted edits or report them as Saved early.** The normal and BOOX launch paths still use `PrototypeCheckpoint` and the same backup menus and slots. Only `UiCheckApplication`, in the opt-in [SQLite dispatch check](../src/androidTest/java/org/sketchfield/prototype/editor/SqliteDispatchCheck.kt), selects the SQLite session. It opens its own fresh test directory and omits backup actions. No existing file is migrated or exported from this session.
+
+The owner records an applied delta at each accepted revision: base, end, allocator and touched strokes. Seed keys are in painter order, not ID order. Appending uses the edit's base revision as a key; Undo and Redo use the original keys. The owner posts a bounded prefix, not a snapshot or a net diff. The lab limit is **4 edits and 8,192 logical encoded bytes** (metadata and touched rows, counting retained samples even for deletions). This includes in-flight edits until the matching owner receipt. Admission happens before ink, history or allocator changes. A refusal shows **Edit not accepted: save queue limit** without changing the save receipt. The limit is not a product capacity choice or a heap/SQLite page bound.
+
+The single worker applies the contiguous prefix in one outer transaction, validates the stored base and updates the metadata with the rows. The receipt follows successful `endTransaction()`. Failure leaves the base and pending prefix intact and stops automatic writes; Retry tries the full interval. The reader refuses unreadable data and uses a non-destructive Android corruption handler. The observed adapter settings were SQLite **3.32.2**, **WAL**, **`synchronous=2`** (FULL), with no change to automatic WAL checkpointing. Opens, writes and test audits were sequential on one worker.
+
+In the displayed Activity, the test injected stylus `DOWN`/`UP` through Android for one two-point stroke, three dots, a refused dot and eraser miss/hit. It tapped the actual Undo and Retry controls and used More → Redo via accessibility. The transaction and receipt holds were test seams, and the stale action was a direct call to the old Activity's callback. No physical pen or panel was involved.
+
+- At seed r3, IDs were `[3, 1, 2]`. The writer stopped just before commit of `[3,4]`. Two more nib lifts brought live to r6, still acknowledging r3, without another writer job.
+- The worker committed r4 and returned; its receipt was held off the owner. A replacement Activity accepted one more dot, not actions from the old one. The fifth pending lift was refused, including the held r4 in the count. The test saw the refusal text and live r7 still acknowledged only r3.
+- Delivering the receipt acknowledged r4, not r7. One injected exception after applying `[4,7]` but before commit rolled it all back to r4. A whole-stroke erase reached r8 without an automatic retry. The toolbar Retry committed `[4,8]` (three inserts and two deletions). Undo at r9 restored the two nonadjacent keys; Redo at r10 removed them again.
+- A new session in a real Activity reopened exactly r10, next ID 8, IDs `[1, 4, 5, 6, 7]`, all sample bits and empty session history. Separate worker assertions preserved r10 on a stale base and left an unreadable private copy unchanged. Host tests reuse the session queue and independent sketch oracle to check the byte fence, revocation, bad receipt, canceled/no-op, high-water ID and branching.
+
+**Repeat:** archive the committed sources into a fresh build directory as above. Build the generic app and test APK with the pinned offline toolchain, and use the [cached isolated AVD recipe](#repeat-on-a-disposable-avd) with `sqlite-dispatch` in place of `checkpoint-cost`. No other workload or write loop is enabled. For the host seam only:
+
+```sh
+./scripts/lab-build --offline :core:test --tests '*StrokeDeltaTest' --tests '*DeltaDispatchTest' --tests '*EditorSessionTest'
+```
+
+The successful run used the same cached API 31 build (`SE1A.220826.006.A1/10064458`), Emulator 37.3.10, KVM / SwiftShader, 720 × 1280 at 240 dpi. Staged app SHA-256 `9868c4f2cc4505daa2403fe59176df9d462679a31a649800b546c57bbe235cd5` is **not** the prior checkpoint APK's bytes: it contains the opt-in seam but no SQLite adapter. The instrumentation APK (with adapter) was `ea5e15ad8128a6d544fc256ec34d06596e2b02c1dfd6cf9b59107ae67f8470af`. Local APKs, patch, build/run logs and prior-artifact hash check are in ignored `captures/sqlite-dispatch-81905d5-UgQfHy/`.
+
+This checks dispatch and acknowledgement, not lift-to-Saved timing, rapid-input capacity, SQLite ENOSPC, process death, long-stream WAL maintenance, power-loss safety or BOOX support. Those gates remain separate.

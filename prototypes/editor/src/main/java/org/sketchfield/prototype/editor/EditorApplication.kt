@@ -23,6 +23,9 @@ open class EditorApplication : Application() {
     internal val session by lazy(LazyThreadSafetyMode.NONE) { newSession(Sheet.ORIGINAL) }
     internal val recoveredSession by lazy(LazyThreadSafetyMode.NONE) { newSession(Sheet.RECOVERED) }
 
+    // Only the instrumentation Application can select a different, isolated session.
+    internal open val editDispatchTrial: EditorSession? get() = null
+
     // First accessed on the main thread. Even obtaining the private directory can touch storage:
     // resolve and create it only inside recovery on the one worker.
     private fun newSession(sheet: Sheet): EditorSession {

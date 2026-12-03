@@ -70,7 +70,7 @@ open class EditorActivity : Activity() {
             }
         }
         findViewById<View>(R.id.more).setOnClickListener(::showMenu)
-        if (namedSketch?.storage == Sketchbook.Storage.SQLITE) (sheet as? EditorSheet)?.enableFastInkTrial()
+        if (namedSketch?.storage == Sketchbook.Storage.SQLITE) (sheet as? EditorSheet)?.enableNamedInk()
         sheet.page.commitEdit = ::edit
         toolbar.onRetry = { attachment?.retry() }
         undo.setOnClickListener { history(StrokeDocument::undo) }

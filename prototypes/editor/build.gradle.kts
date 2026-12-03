@@ -60,6 +60,7 @@ kotlin.compilerOptions { jvmTarget.set(JvmTarget.JVM_17) }
 
 dependencies {
     implementation(project(":core"))
+    implementation("androidx.graphics:graphics-core:1.0.4")
     if (booxSdk) {
         // Exact evaluation inputs from lab B (a4ad4fa); no transitives from a BOOX AAR.
         val config = if (fastInk) "debugImplementation" else "booxEditorImplementation"

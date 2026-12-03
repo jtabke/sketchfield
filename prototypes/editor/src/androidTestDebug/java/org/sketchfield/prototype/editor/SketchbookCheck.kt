@@ -50,6 +50,7 @@ class SketchbookCheck : RedrawCheck() {
                 "named-backup", "named-backup-reopen" -> checkNamedBackup(cold = phase == "named-backup-reopen")
                 "view-png" -> checkViewPng()
                 "nib-tools" -> checkNibTools()
+                "live-surface" -> checkLiveSurface()
                 "last-view", "last-view-reopen" -> checkLastView(cold = phase == "last-view-reopen")
                 "rename", "rename-reopen" -> checkRename(cold = phase == "rename-reopen")
                 "backup-roundtrip", "backup-reopen" -> checkBackup(coldReopen = phase == "backup-reopen")
@@ -92,6 +93,122 @@ class SketchbookCheck : RedrawCheck() {
         check(Sheet.entries.none { Files.exists(app.sketchDirectory(it).resolve(PrototypeCheckpoint.NAME)) })
         return if (cold) "cold list, titles and isolated ink on both sketches" else
             "create, draw, pending Back, Saved and reopen both named sketches"
+    }
+
+    /** Requires a real AndroidX front buffer. A working legacy fallback is not a pass here. */
+    private fun checkLiveSurface(): String {
+        val list = openBook()
+        val title = "Ink surface"
+        val editor = create(title)
+        checkEditor(editor, title, R.string.new_sheet)
+        check(entry(editor).storage == Sketchbook.Storage.SQLITE)
+        val sheet = main { editor.findViewById<EditorSheet>(R.id.sheet) }
+        val front = main { checkNotNull(sheet.page.front) }
+        fun ready() {
+            val end = android.os.SystemClock.uptimeMillis() + 4000
+            while (!main { front.ready } && android.os.SystemClock.uptimeMillis() < end) Thread.sleep(16)
+            check(main { front.ready }) { "No ready AndroidX surface" }
+        }
+        ready()
+        val box = bounds(editor, R.id.sheet)
+        fun p(x: Int, y: Int, pressure: Float) = Pointer(3, NIB, Point(box.left + x, box.top + y), pressure)
+        val a = p(60, 90, 0.5f) // Radius two: the sampled pixel is inside the antialiased rim.
+        val b = p(160, 90, 1f)
+        val c = p(160, 170, 0.5f)
+        val d = p(230, 170, 0.25f)
+        val other = p(240, 280, 1f)
+        val events = SheetEvents(editor)
+        events.send(MotionEvent.ACTION_DOWN, a)
+        expect("front dot before lift", listOf(a.p), listOf(b.p))
+        val replay = main { check(front.active); sheet.sceneDraws }
+        val downBatch = main { front.submitted }
+        events.send(MotionEvent.ACTION_MOVE, b, batchEnd = arrayOf(c))
+        val thickEdge = Point(box.left + 100, a.p.y - 2)
+        expect("front history and pressure", listOf(a.p, b.p, c.p, thickEdge),
+            listOf(Point(thickEdge.x, thickEdge.y - 2), d.p))
+        check(main { front.active && front.submitted == downBatch + 1 && sheet.sceneDraws == replay &&
+            sheet.page.document?.strokeCount == 0 }) { "MOVE replayed the sheet or bypassed the front" }
+
+        // Start a new contact immediately after UP; cancel it without publishing a second edit.
+        main {
+            sheet.setOnTouchListener { _, up ->
+                check(up.actionMasked == MotionEvent.ACTION_UP)
+                sheet.setOnTouchListener(null)
+                sheet.onTouchEvent(up)
+                // Same main-thread turn: no window frame can have covered the old front yet.
+                for (action in listOf(MotionEvent.ACTION_DOWN, MotionEvent.ACTION_CANCEL)) {
+                    val props = MotionEvent.PointerProperties().apply { id = 3; toolType = NIB }
+                    val pos = MotionEvent.PointerCoords().apply {
+                        x = (other.p.x - box.left).toFloat(); y = (other.p.y - box.top).toFloat()
+                        pressure = other.pressure
+                    }
+                    val next = MotionEvent.obtain(up.eventTime, up.eventTime, action, 1, arrayOf(props),
+                        arrayOf(pos), 0, 0, 1f, 1f, up.deviceId, 0, up.source, 0)
+                    try { sheet.dispatchTouchEvent(next) } finally { next.recycle() }
+                    check(!front.active && sheet.page.hasPenContact == (action == MotionEvent.ACTION_DOWN))
+                }
+                true
+            }
+        }
+        editAndSave(editor) { events.send(MotionEvent.ACTION_UP, d) }
+        val stored = verifyRevision(editor, 1, 2, 1)
+        val samples = stored.strokes.single().samples
+        check(samples.size == 4 && samples.zip(listOf(a, b, c, d)).all { (s, offered) ->
+            s.x == (offered.p.x - box.left).toDouble() && s.y == (offered.p.y - box.top).toDouble() &&
+                s.pressure == offered.pressure
+        })
+        expect("UP uses final vectors", listOf(a.p, c.p, d.p, thickEdge), listOf(other.p))
+        ready()
+        events.send(MotionEvent.ACTION_DOWN, other)
+        expect("new independent front", listOf(other.p, d.p), emptyList())
+        val withInk = main { check(front.active); sheet.sceneDraws }
+        val tail = p(300, 280, 1f)
+        events.send(MotionEvent.ACTION_MOVE, tail)
+        expect("new segment over saved sheet", listOf(other.p, tail.p, d.p), emptyList())
+        check(main { front.active && sheet.sceneDraws == withInk })
+        events.send(MotionEvent.ACTION_CANCEL, tail)
+        expect("cancel retired front", listOf(d.p), listOf(other.p, tail.p))
+
+        ready()
+        events.send(MotionEvent.ACTION_DOWN, other)
+        check(main { front.active })
+        val surface = main { (sheet.parent as android.view.ViewGroup).getChildAt(0) as android.view.SurfaceView }
+        main { surface.visibility = View.INVISIBLE }
+        events.send(MotionEvent.ACTION_MOVE, p(290, 280, 1f))
+        expect("surface lost: retained View draft", listOf(other.p, Point(box.left + 270, other.p.y), d.p), emptyList())
+        check(main { !front.active && sheet.page.hasPenContact })
+        main { editor.findViewById<View>(R.id.more).performClick() }
+        check(main { !sheet.page.hasPenContact })
+        sendKeyDownUpSync(KeyEvent.KEYCODE_BACK)
+        main { surface.visibility = View.VISIBLE }
+        ready()
+        expect("menu discarded interrupted draft", listOf(d.p), listOf(other.p))
+
+        val delta = 48
+        movePair(Point(box.left + 80, box.top + 300), Point(box.left + 180, box.top + 300),
+            Point(box.left + 80 + delta, box.top + 300), Point(box.left + 180 + delta, box.top + 300))
+        val moved = Point(c.p.x + delta, c.p.y)
+        expect("pan after lift", listOf(moved), listOf(a.p))
+        movePair(Point(moved.x - 30, moved.y), Point(moved.x + 30, moved.y),
+            Point(moved.x - 60, moved.y), Point(moved.x + 60, moved.y))
+        check(main { sheet.page.camera.scale == 2.0 })
+        ready()
+        events.send(MotionEvent.ACTION_DOWN, other)
+        expect("zoomed front matches 6px radius", listOf(Point(other.p.x + 4, other.p.y), moved),
+            listOf(Point(other.p.x + 7, other.p.y)))
+        check(main { front.active })
+        events.send(MotionEvent.ACTION_CANCEL, other)
+        editAndSave(editor) { tap(bounds(editor, R.id.undo)) }
+        expect("Undo", emptyList(), listOf(moved))
+        ui.more(editor)
+        editAndSave(editor) { selectTarget(text(R.string.redo)) }
+        expect("Redo", listOf(moved), listOf(a.p))
+        returnToList(editor, list)
+        val reopen = open(NamedEditorActivity::class.java) { selectTarget(title) }
+        check(verifyRevision(reopen, 3, 2, 1).strokes.single().samples == samples)
+        expect("Saved SQLite reopen", listOf(moved), listOf(a.p))
+        returnToList(reopen, list)
+        return "real AndroidX draft (dot + batched MOVE), zero sheet replays on MOVE, exact four-sample lift, recontact/cancel, pan/Undo/Redo/Saved/reopen"
     }
 
     private fun checkRename(cold: Boolean): String {

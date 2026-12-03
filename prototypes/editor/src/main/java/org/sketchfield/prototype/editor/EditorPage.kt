@@ -27,6 +27,7 @@ internal class EditorPage(private val view: View, val redraw: () -> Unit) {
         redraw()
     }
 
+    var front: LiveStrokeSurface? = null
     private val pen = CanvasPen(camera)
     private val live = ArrayList<StrokeSample>()
     private var penId = MotionEvent.INVALID_POINTER_ID
@@ -61,6 +62,7 @@ internal class EditorPage(private val view: View, val redraw: () -> Unit) {
     }
 
     fun cancelGesture() {
+        front?.finish()
         val changed = live.isNotEmpty() || eraser?.hasHits == true
         live.clear()
         eraser = null // Dropping the pending sweep restores its preview; nothing was committed.
@@ -95,6 +97,9 @@ internal class EditorPage(private val view: View, val redraw: () -> Unit) {
                     if (eraseWithNib || tool == MotionEvent.TOOL_TYPE_ERASER ||
                         event.buttonState and MotionEvent.BUTTON_STYLUS_PRIMARY != 0) {
                         eraser = StrokeEraser(doc, camera.worldLength(8.0))
+                    } else if (front != null) {
+                        view.requestUnbufferedDispatch(event)
+                        front?.begin()
                     }
                 }
             }
@@ -114,16 +119,22 @@ internal class EditorPage(private val view: View, val redraw: () -> Unit) {
         }
         if (down || action == MotionEvent.ACTION_MOVE || up) {
             val sweep = eraser
+            val start = live.size
             val changed = appendSamples(event, i, sweep) ?: run { cancelGesture(); return true }
             if (ending) {
                 commitEdit { document ->
                     if (sweep != null) sweep.commit() else document.addStroke(live)
                 }
+                // The UP batch (including history) belongs to the same final View frame
+                // that removes the overlay. Never submit a late UP to the next front buffer.
+                front?.finish()
                 live.clear() // The document now owns any committed samples.
                 penId = MotionEvent.INVALID_POINTER_ID
                 eraser = null
             }
-            if (changed) redraw()
+            if (!ending && front?.active == true) {
+                front?.append(camera, live, start)
+            } else if (changed) redraw()
         }
         return true
     }

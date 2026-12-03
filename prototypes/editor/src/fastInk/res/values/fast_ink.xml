@@ -1,0 +1,5 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="fast_ink_trial">BOOX fast ink trial</string>
+    <string name="fast_ink_fallback">BOOX trial stopped; using Android ink</string>
+</resources>

@@ -70,6 +70,7 @@ open class EditorActivity : Activity() {
             }
         }
         findViewById<View>(R.id.more).setOnClickListener(::showMenu)
+        if (namedSketch?.storage == Sketchbook.Storage.SQLITE) (sheet as? EditorSheet)?.enableFastInkTrial()
         sheet.page.commitEdit = ::edit
         toolbar.onRetry = { attachment?.retry() }
         undo.setOnClickListener { history(StrokeDocument::undo) }
@@ -80,7 +81,10 @@ open class EditorActivity : Activity() {
         val popup = PopupMenu(this, anchor)
         with(popup.menu) {
             val sketch = namedSketch
-            if (sketch != null) addNibTools(this)
+            if (sketch != null) {
+                addNibTools(this)
+                (sheet as? EditorSheet)?.addFastInkOption(this)
+            }
             add(R.string.redo).apply {
                 isEnabled = editor.document?.canRedo == true
                 setOnMenuItemClickListener { history(StrokeDocument::redo); true }
@@ -276,6 +280,7 @@ open class EditorActivity : Activity() {
     override fun onResume() {
         super.onResume()
         if (isFinishing) return
+        (sheet as? EditorSheet)?.setEditorResumed(true)
         val sketch = namedSketch
         val session = when {
             sketch != null -> app.sketchbook.open(sketch)
@@ -293,6 +298,7 @@ open class EditorActivity : Activity() {
     }
 
     override fun onPause() {
+        (sheet as? EditorSheet)?.setEditorResumed(false)
         sheet.cancelGesture()
         attachment?.detach()
         attachment = null

@@ -290,4 +290,35 @@ prototypes/editor/check-emulator emulator-5554 "${AVD_NAME:?}" sqlite-quota
 
 Use a fresh AVD and its private ADB server; the check refuses a reused slot. One run on API 31 x86_64 r3 (`SE1A.220826.006.A1/10064458`), Emulator 37.3.10 with KVM/SwiftShader, produced the above instrumentation PASS. The final runner checks its exact text marker. App SHA-256 stayed `9868c4f2cc4505daa2403fe59176df9d462679a31a649800b546c57bbe235cd5`; test APK SHA-256 was `2ebf6c058d072b8e567479adc121cb1ef2e73ee466b47a69b955633f65be75b1`. Logs, staged APKs and prior-artifact hash checks are in ignored `captures/sqlite-quota-e879051-XDey8B/`.
 
-This covers one failing insert and one Retry after cap restoration. It does not cover FULL midway through a multi-edit batch, commit I/O failure, Retry with the cap still in place, filesystem ENOSPC, process death, power loss, concurrent readers or sustained WAL maintenance. The Android gate did not measure timing or rendering, and did not exercise or change the default checkpoint or BOOX paths.
+This covers one failing insert and one Retry after cap restoration. It does not cover FULL midway through a multi-edit batch, commit I/O failure, Retry with the cap still in place, filesystem ENOSPC, process death, power loss, concurrent readers or sustained WAL maintenance. The Android gate did not measure timing or rendering, and did not exercise or change the default checkpoint or BOOX paths. The corrected shell wrapper later passed end to end on the [same AVD as the writer stream below](#sustained-sqlite-writer-stream).
+
+## Sustained SQLite writer stream
+
+**WAL/FULL reused its log 30 times at the system's 100-frame threshold.** In the same API 31 guest, DELETE/EXTRA also recovered the exact final W2 state. Its publish p95 was **0.852 ms** vs **0.228 ms** for WAL/FULL. This is a writer-only comparison, not lift-to-Saved.
+
+The [opt-in check](../src/androidTest/java/org/sketchfield/prototype/editor/SqliteMaintenanceCheck.kt) runs **1,025 commits per arm** (60 s in-app deadline, 120 s shell timeout), WAL first, on one writer lane with no Activity or concurrent reader. Two fresh app-private `/data` ext4 slots start from the same W2 seed: 10,000 strokes × 64 samples, SHA-256 `01f2e692533ac91c58cb6e97704ff88dc9305a1bbe3c2ce8bb910b6308eb4a5a`. The same prepared `StrokeDelta` list makes 256 repetitions of add two-sample dot → erase that dot → Undo erase → Redo erase, then one final add. Each publish changes one stroke row and the revision/allocator row. After each of the first four operations, an indexed check verifies the affected row and its painter key or confirms its absence, and checks metadata. No full-table audit runs in the stream. Before close and after reopen, both arms match all painter keys, ordered IDs and raw samples, with r11025, final dot ID 10257/key 11024 and next ID 10258. The reopened document allocates that next ID in memory.
+
+**Verified on the primary writer:** system SQLite **3.32.2**, page size **4,096**, `journal_mode=wal`, `synchronous=2` (FULL), or `journal_mode=delete`, `synchronous=3` (EXTRA). Both report `wal_autocheckpoint=100`; the setting does not apply in DELETE mode. The test explicitly requests each journal/sync combination and aborts on a mismatch. It doesn't set the threshold or call a checkpoint. A separate handle seeds and closes each store before the timed handle opens; the timed handle stays open through the whole stream.
+
+**Clocks:** elapsed real time and writer-thread CPU cover `publish` with a prepared, single-delta batch through return from `endTransaction()`, including any automatic checkpoint work in that call. All 1,025 commits count, with no discarded warm-ups. Post-commit sidecar observations and assertions are outside both clocks. Nearest-rank p50 / p95 / p99 / max, milliseconds:
+
+| Publish clock | WAL/FULL | DELETE/EXTRA |
+| --- | ---: | ---: |
+| Elapsed | 0.130 / 0.228 / 0.397 / 19.484 | 0.579 / 0.852 / 2.876 / 17.568 |
+| CPU | 0.097 / 0.127 / 0.152 / 0.665 | 0.202 / 0.268 / 0.361 / 1.033 |
+
+| Separate lifecycle clocks, elapsed / CPU ms (one observation each) | WAL/FULL | DELETE/EXTRA |
+| --- | ---: | ---: |
+| Create, seed and close | 183.673 / 175.873 | 137.699 / 131.513 |
+| Open for stream | 0.504 / 0.505 | 0.315 / 0.315 |
+| Close after stream | 0.504 / 0.332 | 0.180 / 0.181 |
+| Reopen | 0.465 / 0.466 | 0.333 / 0.334 |
+| Read and rebuild W2 after reopen | 119.041 / 118.541 | 122.426 / 121.739 |
+
+Reopen is in the same process after a normal close, with no cache flush. Exact comparisons are outside the lifecycle clocks.
+
+**Maintenance evidence:** after commit 34, frame slot 100 matched the WAL header salts. After commit 35, the sequence and first salt had incremented, frame 1 matched the new salts and slot 100 no longer matched; file length stayed **420,272 bytes**. That was the post-commit high-water. The same threshold → reuse sequence recurred after every 34 commits, for **30 verified cycles** before close; WAL length was zero or absent after close. The [SQLite 3.32.2 WAL format and restart code](https://github.com/sqlite/sqlite/blob/version-3.32.2/src/wal.c) distinguish backfilled log reuse from a retained file length, and the [automatic hook](https://github.com/sqlite/sqlite/blob/version-3.32.2/src/main.c) checkpoints at or above the configured frame count. The probe reads only WAL and frame headers, not checksums or OS writes. The 30 crossing publishes took **0.200–0.392 ms** elapsed, and the 30 next publishes that reused the log took **0.151–0.212 ms**. The **19.484 ms** WAL maximum was commit 724, neither a crossing nor a reuse; its cause was not measured.
+
+**Decision:** DELETE/EXTRA is a measured system-SQLite option if BOOX WAL patch provenance stays unavailable. It cost more per short publish here; this single guest run doesn't select a backend or verify a BOOX patch. It does not compare equivalent power durability, test parallel WAL safety or filesystem ENOSPC, or measure input, Activity receipts, optical/panel latency or BOOX hardware. No product setting, schema or format changed.
+
+**Repeat:** build the generic app/test APKs in a fresh archive using the pinned cached build image (`--offline`, Docker `--network none --pull=never`). Use the [cached isolated AVD recipe](#repeat-on-a-disposable-avd) with `sqlite-maintenance` instead of `checkpoint-cost`. To repeat the wrapper follow-up, run `sqlite-quota` immediately afterward on the same AVD. Both wrappers exited 0 in this run on default x86_64 API 31 r3 (`SE1A.220826.006.A1/10064458`), Emulator 37.3.10, KVM/SwiftShader, 2 guest cores / 2048 MiB, 720 × 1280 at 240 dpi. The app APK stayed `9868c4f2cc4505daa2403fe59176df9d462679a31a649800b546c57bbe235cd5`; test APK `b5ae860f0023b2b093af14b263a157944bc6d3bc026885b1e07da99630efc85b`. Per-commit samples, header transitions, runner exits, offline build logs, staged APKs and prior APK hash checks are in ignored `captures/sqlite-maintenance-55255ef-hpsQnm/`.

@@ -21,7 +21,12 @@ internal class SqliteStrokeStore private constructor(private val db: SQLiteDatab
         val insert: List<PlacedStroke> = emptyList(), val delete: List<Long> = emptyList(),
     )
     data class Receipt(val revision: Long, val inserted: Int, val deleted: Int, val blobBytes: Long)
-    data class Settings(val version: String, val journal: String, val synchronous: Int)
+    data class Settings(val version: String, val journal: String, val synchronous: Int,
+        val pageSize: Int, val walAutocheckpoint: Int, val sourceId: String)
+    enum class Mode(val journal: String, val sync: String, val synchronous: Int) {
+        WAL_FULL("WAL", "FULL", 2),
+        DELETE_EXTRA("DELETE", "EXTRA", 3),
+    }
     data class PageQuota(val pages: Long, val maxPages: Long, val pageSize: Long)
     class StaleBase(expected: Long, found: Long) : IOException("Stale SQLite base: expected $expected, found $found")
 
@@ -80,7 +85,20 @@ internal class SqliteStrokeStore private constructor(private val db: SQLiteDatab
             check(c.moveToFirst())
             c.getString(0)
         }
-        Settings(scalar("SELECT sqlite_version()"), scalar("PRAGMA journal_mode"), scalar("PRAGMA synchronous").toInt())
+        Settings(scalar("SELECT sqlite_version()"), scalar("PRAGMA main.journal_mode"),
+            scalar("PRAGMA synchronous").toInt(), scalar("PRAGMA main.page_size").toInt(),
+            scalar("PRAGMA wal_autocheckpoint").toInt(), scalar("SELECT sqlite_source_id()"))
+    }
+
+    /** Cheap after-commit check on the primary: metadata and the one affected stroke, not the table. */
+    fun checkApplied(delta: StrokeDelta) = transaction {
+        val want = delta.touched.single()
+        check(metadata() == (delta.revision to delta.nextId))
+        db.rawQuery("SELECT paint_order, samples FROM stroke WHERE id = ?", arrayOf(want.stroke.id.toString())).use { c ->
+            check(c.moveToFirst() == delta.inserts)
+            if (delta.inserts) check(c.readLong(0) == want.order && c.getType(1) == Cursor.FIELD_TYPE_BLOB &&
+                c.getBlob(1).contentEquals(sampleBlob(want.stroke)) && !c.moveToNext())
+        }
     }
 
     fun pageQuota(limit: Long? = null): PageQuota = transaction { writerPageQuota(limit) }
@@ -101,7 +119,19 @@ internal class SqliteStrokeStore private constructor(private val db: SQLiteDatab
     }
 
     /** Full read only for recovery/audits; never called by publish. */
-    fun read(expectedKeys: List<Long>? = null): StrokeDocument {
+    fun read(expectedKeys: List<Long>? = null): StrokeDocument = recover { rows ->
+        if (expectedKeys != null) check(rows.map { it.order } == expectedKeys) { "Wrong stored painter keys" }
+    }
+
+    // Avoid even an idle pooled reader in the writer stream. Return the recovered rows so key
+    // comparison can stay out of the recovery clock.
+    fun readOnWriter(): Pair<StrokeDocument, List<PlacedStroke>> = transaction {
+        lateinit var rows: List<PlacedStroke>
+        val doc = recover { rows = it }
+        doc to rows
+    }
+
+    private inline fun recover(captureRows: (List<PlacedStroke>) -> Unit): StrokeDocument {
         val (revision, nextId) = metadata()
         val rows = db.rawQuery("SELECT id, paint_order, samples FROM stroke ORDER BY paint_order", null).use { c ->
             buildList {
@@ -115,7 +145,7 @@ internal class SqliteStrokeStore private constructor(private val db: SQLiteDatab
                 }
             }
         }
-        if (expectedKeys != null) check(rows.map { it.order } == expectedKeys) { "Wrong stored painter keys" }
+        captureRows(rows)
         return StrokeDocument.restoreOrdered(revision, nextId, rows)
     }
 
@@ -132,16 +162,21 @@ internal class SqliteStrokeStore private constructor(private val db: SQLiteDatab
         revision to nextId
     }
 
-    private fun insert(row: PlacedStroke): Int {
-        val samples = row.stroke.samples
+    private fun sampleBlob(stroke: Stroke): ByteArray {
+        val samples = stroke.samples
         val blob = ByteBuffer.allocate(Math.multiplyExact(samples.size, SAMPLE_BYTES))
         for (p in samples) blob.putLong(p.x.toRawBits()).putLong(p.y.toRawBits()).putLong(p.timeMs).putInt(p.pressure.toRawBits())
+        return blob.array()
+    }
+
+    private fun insert(row: PlacedStroke): Int {
+        val blob = sampleBlob(row.stroke)
         db.insertOrThrow("stroke", null, ContentValues(3).apply {
             put("id", row.stroke.id)
             put("paint_order", row.order)
-            put("samples", blob.array())
+            put("samples", blob)
         })
-        return blob.capacity()
+        return blob.size
     }
 
     private inline fun <T> transaction(action: () -> T): T {
@@ -169,18 +204,19 @@ internal class SqliteStrokeStore private constructor(private val db: SQLiteDatab
     companion object {
         private const val SAMPLE_BYTES = 8 + 8 + 8 + 4
 
-        fun open(file: File): SqliteStrokeStore = SqliteStrokeStore(SQLiteDatabase.openDatabase(
-            file, SQLiteDatabase.OpenParams.Builder()
-                .addOpenFlags(SQLiteDatabase.ENABLE_WRITE_AHEAD_LOGGING)
-                .setSynchronousMode("FULL") // Do not take Android's usual WAL sync relaxation.
+        fun open(file: File, mode: Mode = Mode.WAL_FULL): SqliteStrokeStore = SqliteStrokeStore(SQLiteDatabase.openDatabase(
+            file, SQLiteDatabase.OpenParams.Builder().apply {
+                if (mode == Mode.WAL_FULL) addOpenFlags(SQLiteDatabase.ENABLE_WRITE_AHEAD_LOGGING)
+                setJournalMode(mode.journal)
+                setSynchronousMode(mode.sync) // Explicit, including in WAL; no Android sync relaxation.
                 // Android's default handler deletes corrupt databases. Preserve this slot and fail.
-                .setErrorHandler { throw SQLiteDatabaseCorruptException("Unreadable trial database; not replaced") }
-                .build(),
+                setErrorHandler { throw SQLiteDatabaseCorruptException("Unreadable trial database; not replaced") }
+            }.build(),
         ))
 
-        fun seed(file: File, capture: StrokeDocument.Snapshot) {
+        fun seed(file: File, capture: StrokeDocument.Snapshot, mode: Mode = Mode.WAL_FULL) {
             check(file.createNewFile())
-            open(file).use { store ->
+            open(file, mode).use { store ->
                 store.transaction {
                     store.db.execSQL("CREATE TABLE document (slot INTEGER PRIMARY KEY CHECK (slot = 1), revision INTEGER NOT NULL, next_id INTEGER NOT NULL)")
                     store.db.execSQL("CREATE TABLE stroke (id INTEGER PRIMARY KEY, paint_order INTEGER NOT NULL UNIQUE, samples BLOB NOT NULL)")

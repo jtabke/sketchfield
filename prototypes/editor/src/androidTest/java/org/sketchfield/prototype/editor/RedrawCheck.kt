@@ -89,6 +89,7 @@ open class RedrawCheck : Instrumentation() {
                 "storage-write" -> checkStorageWrites(targetContext) { sendStatus(0, message(it)) }
                 "sqlite-dispatch" -> checkSqliteDispatch { sendStatus(0, message(it)) }
                 "sqlite-quota" -> checkSqliteQuota { sendStatus(0, message(it)) }
+                "sqlite-maintenance" -> checkSqliteMaintenance { sendStatus(0, message(it)) }
                 "sqlite-activity-cost" -> checkSqliteActivityCost(size, checkNotNull(backend)) { sendStatus(0, message(it)) }
                 "sqlite-recovery-cut", "sqlite-recovery-open" ->
                     checkSqliteRecovery(mode == "sqlite-recovery-cut", checkNotNull(recoveryFence), killedPid?.toInt()) {

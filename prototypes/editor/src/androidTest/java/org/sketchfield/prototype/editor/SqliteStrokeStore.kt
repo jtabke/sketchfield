@@ -9,6 +9,7 @@ import org.sketchfield.core.document.Stroke
 import org.sketchfield.core.document.StrokeDelta
 import org.sketchfield.core.document.StrokeDocument
 import org.sketchfield.core.ink.StrokeSample
+import org.sketchfield.prototype.backup.PortableBackup
 import java.io.Closeable
 import java.io.File
 import java.io.IOException
@@ -29,6 +30,7 @@ internal class SqliteStrokeStore private constructor(private val db: SQLiteDatab
     }
     data class PageQuota(val pages: Long, val maxPages: Long, val pageSize: Long)
     class StaleBase(expected: Long, found: Long) : IOException("Stale SQLite base: expected $expected, found $found")
+    class BackupLimit(val axis: String, val count: Long) : IOException("Draft 0 $axis limit exceeded: $count")
 
     fun publish(change: Change, beforeCommit: (() -> Unit)? = null): Receipt =
         publishBatch(listOf(change), beforeCommit)
@@ -131,9 +133,32 @@ internal class SqliteStrokeStore private constructor(private val db: SQLiteDatab
         doc to rows
     }
 
+    /** One consistent read on the retained primary between publishes. No stream or cursor escapes. */
+    fun captureBackup(savedRevision: Long, onRows: () -> Unit): StrokeDocument.Snapshot = transaction {
+        val (revision, nextId) = metadata()
+        if (revision != savedRevision) throw PortableBackup.RevisionChanged()
+        fun scalar(sql: String) = db.rawQuery(sql, null).use { c ->
+            check(c.moveToFirst())
+            c.readLong(0)
+        }
+        val strokes = scalar("SELECT count(*) FROM (SELECT 1 FROM stroke LIMIT ${DRAFT0_STROKES + 1})")
+        if (strokes > DRAFT0_STROKES) throw BackupLimit("strokes", strokes)
+        // At most DRAFT0_STROKES rows. SQLite's BLOB length uses the stored size, not a cursor of samples.
+        val bytes = scalar("SELECT coalesce(sum(length(samples)), 0) FROM stroke")
+        if (bytes > DRAFT0_SAMPLES.toLong() * SAMPLE_BYTES) throw BackupLimit("samples", bytes / SAMPLE_BYTES)
+        StrokeDocument.restoreOrdered(revision, nextId, readRows(onRows)).snapshot()
+    }
+
     private inline fun recover(captureRows: (List<PlacedStroke>) -> Unit): StrokeDocument {
         val (revision, nextId) = metadata()
-        val rows = db.rawQuery("SELECT id, paint_order, samples FROM stroke ORDER BY paint_order", null).use { c ->
+        val rows = readRows()
+        captureRows(rows)
+        return StrokeDocument.restoreOrdered(revision, nextId, rows)
+    }
+
+    private fun readRows(onRows: () -> Unit = {}): List<PlacedStroke> {
+        onRows()
+        return db.rawQuery("SELECT id, paint_order, samples FROM stroke ORDER BY paint_order", null).use { c ->
             buildList {
                 while (c.moveToNext()) {
                     check(c.getType(2) == Cursor.FIELD_TYPE_BLOB)
@@ -145,8 +170,6 @@ internal class SqliteStrokeStore private constructor(private val db: SQLiteDatab
                 }
             }
         }
-        captureRows(rows)
-        return StrokeDocument.restoreOrdered(revision, nextId, rows)
     }
 
     private fun Cursor.readLong(index: Int): Long {
@@ -203,6 +226,9 @@ internal class SqliteStrokeStore private constructor(private val db: SQLiteDatab
 
     companion object {
         private const val SAMPLE_BYTES = 8 + 8 + 8 + 4
+        // Mirror Draft0's private limits in this test adapter. The opt-in check exercises both boundaries.
+        private const val DRAFT0_STROKES = 20_000
+        private const val DRAFT0_SAMPLES = 1_000_000
 
         fun open(file: File, mode: Mode = Mode.WAL_FULL): SqliteStrokeStore = SqliteStrokeStore(SQLiteDatabase.openDatabase(
             file, SQLiteDatabase.OpenParams.Builder().apply {

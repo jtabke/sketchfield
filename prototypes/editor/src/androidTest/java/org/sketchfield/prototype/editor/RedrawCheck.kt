@@ -88,6 +88,7 @@ open class RedrawCheck : Instrumentation() {
                     checkCheckpointCost(mode, size) { sendStatus(0, message(it)) }
                 "storage-write" -> checkStorageWrites(targetContext) { sendStatus(0, message(it)) }
                 "sqlite-dispatch" -> checkSqliteDispatch { sendStatus(0, message(it)) }
+                "sqlite-backup" -> checkSqliteBackup { sendStatus(0, message(it)) }
                 "sqlite-quota" -> checkSqliteQuota { sendStatus(0, message(it)) }
                 "sqlite-maintenance" -> checkSqliteMaintenance { sendStatus(0, message(it)) }
                 "sqlite-activity-cost" -> checkSqliteActivityCost(size, checkNotNull(backend)) { sendStatus(0, message(it)) }

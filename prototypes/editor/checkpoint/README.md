@@ -322,3 +322,27 @@ Reopen is in the same process after a normal close, with no cache flush. Exact c
 **Decision:** DELETE/EXTRA is a measured system-SQLite option if BOOX WAL patch provenance stays unavailable. It cost more per short publish here; this single guest run doesn't select a backend or verify a BOOX patch. It does not compare equivalent power durability, test parallel WAL safety or filesystem ENOSPC, or measure input, Activity receipts, optical/panel latency or BOOX hardware. No product setting, schema or format changed.
 
 **Repeat:** build the generic app/test APKs in a fresh archive using the pinned cached build image (`--offline`, Docker `--network none --pull=never`). Use the [cached isolated AVD recipe](#repeat-on-a-disposable-avd) with `sqlite-maintenance` instead of `checkpoint-cost`. To repeat the wrapper follow-up, run `sqlite-quota` immediately afterward on the same AVD. Both wrappers exited 0 in this run on default x86_64 API 31 r3 (`SE1A.220826.006.A1/10064458`), Emulator 37.3.10, KVM/SwiftShader, 2 guest cores / 2048 MiB, 720 × 1280 at 240 dpi. The app APK stayed `9868c4f2cc4505daa2403fe59176df9d462679a31a649800b546c57bbe235cd5`; test APK `b5ae860f0023b2b093af14b263a157944bc6d3bc026885b1e07da99630efc85b`. Per-commit samples, header transitions, runner exits, offline build logs, staged APKs and prior APK hash checks are in ignored `captures/sqlite-maintenance-55255ef-hpsQnm/`.
+
+## SQLite Saved revision backup (test only)
+
+The [opt-in check](../src/androidTest/java/org/sketchfield/prototype/editor/SqliteBackupCheck.kt) binds a test-only selection to the displayed SQLite session and its **Saved** revision. It does not enable the backup menu or invoke a picker. On the same ordered worker and retained WAL/FULL handle, one transaction reads metadata, counts at most 20,001 stroke rows, and sums sample BLOB lengths only if the stroke count fits. It reads sample rows in painter order only after both limits pass. The transaction ends before the separate encoder opens a fresh private file. Only one capture can be in flight; an edit submitted during capture must wait for that worker. The check does not measure that wait.
+
+- **Commit first:** select Saved r7, then erase on the displayed sheet. The r8 SQLite commit returned but its owner receipt was held; the Activity was Unsaved and still acknowledged r7. Delivering the r7 request rejected it as stale, with zero sample-row reads and zero destination open attempts. The same handle still held exact r8.
+- **Capture first:** after delivery of the r8 receipt, capture Saved r8 and hold encoding after the transaction ends. A later stylus edit reached matching Saved r9 before any destination open. The verified backup restored r8 with painter IDs `[5, 1]`, next ID 7, exact sample bits and timestamps, and empty history. Draft 0 preserves order, not the SQLite keys `[1, 3]`. The test launched the real recovered Activity directly, drew a different mark with ID 7, and reopened the copy's r9 checkpoint. The source still held its own exact r9. A repeat write to the backup and restore to the occupied copy both refused; neither file was overwritten.
+
+Separate headless sessions used real SQLite edit receipts on two synthetic stores. Both exact caps encoded, verified and decoded with every record intact. Adding one dot in each store passed SQLite save, but the next backup was refused before the sample-row query or either destination open. The **Saved** receipt and exact database state did not change.
+
+| Fence | At the cap: strokes / samples | Refused after one more dot |
+| --- | --- | --- |
+| Strokes | 20,000 / 20,000 | 20,001 strokes / 20,001 samples |
+| Total samples | 1,001 / 1,000,000 | 1,002 strokes / 1,000,001 samples |
+
+**Repeat:** stage the generic APK pair in a fresh archive using the pinned cached toolchain (`--offline`, Docker `--network none --pull=never`). In the [isolated API 31 AVD recipe](#repeat-on-a-disposable-avd), replace `checkpoint-cost` with:
+
+```sh
+prototypes/editor/check-emulator emulator-5554 "${AVD_NAME:?}" sqlite-backup
+```
+
+The runner passed on API 31 default x86_64 r3 (`SE1A.220826.006.A1/10064458`), Emulator 37.3.10, KVM/SwiftShader, 2 guest cores / 2048 MiB, 720 × 1280 at 240 dpi, SQLite 3.32.2 WAL with `synchronous=2`. Offline JVM, Python, lint and build checks passed, as did `backup`, `checkpoint` and `redraw` on the same AVD. The app APK stayed `9868c4f2cc4505daa2403fe59176df9d462679a31a649800b546c57bbe235cd5`; test APK `4ca06b6aec024a16e9ff41f9799b7eb3f8016229726ec5951ee475d590b4a93c`. Logs and prior-artifact checks, including `89a326d3`, are in ignored `captures/sqlite-backup-50addf8-0GDrW2/`.
+
+This is a private-file round trip, not SQLite backup through SAF, a migration, a new cap, corrupt-DB handling, a durability or performance claim, or a BOOX result. No production source changed.

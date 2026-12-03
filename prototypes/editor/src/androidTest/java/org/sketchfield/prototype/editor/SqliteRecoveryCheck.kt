@@ -62,6 +62,15 @@ private fun checkKilled(app: UiCheckApplication, old: Int) {
     error("No SIGKILL exit record for the killed test PID $old")
 }
 
+// Remove keys 0 and 2, keeping unsorted IDs 5 then 1. The surviving IDs do not imply the allocator.
+internal fun sqliteEraseFixture() = StrokeDocument(7, 7, listOf(
+    Stroke(3, listOf(StrokeSample(120.125, 120.0, Long.MIN_VALUE, -0.0f))),
+    Stroke(5, listOf(StrokeSample(210.25, 190.0, Long.MIN_VALUE + 1, -0.0f),
+        StrokeSample(231.875, 213.25, 41L, -0.125f))),
+    Stroke(2, listOf(StrokeSample(380.0, 120.0, Long.MAX_VALUE, 1.25f))),
+    Stroke(1, listOf(StrokeSample(Double.fromBits(1), 270.25, Long.MAX_VALUE - 1, Float.fromBits(1)))),
+)).snapshot()
+
 /** Real Activity and EditorSession, with one SQLite handle on one worker through the kill. */
 internal fun RedrawCheck.checkSqliteRecovery(cut: Boolean, fenceId: String, oldPid: Int?, report: (String) -> Unit): String {
     check(Build.VERSION.SDK_INT == 31 && Build.HARDWARE == "ranchu") { "Requires the disposable API 31 emulator" }
@@ -72,17 +81,8 @@ internal fun RedrawCheck.checkSqliteRecovery(cut: Boolean, fenceId: String, oldP
     val db = slot.resolve("sheet.db")
     val run = "fence=${fence.id} pid=$pid slot=${slot.name} fixture=erase-v1"
 
-    // Independent order/revision oracle. Remove keys 0 and 2, keeping unsorted IDs 5 then 1.
-    // The allocator must not be inferred from the surviving IDs. Compare raw sample bits on reopen.
-    val strokes = listOf(
-        Stroke(3, listOf(StrokeSample(120.125, 120.0, Long.MIN_VALUE, -0.0f))),
-        Stroke(5, listOf(StrokeSample(210.25, 190.0, Long.MIN_VALUE + 1, -0.0f),
-            StrokeSample(231.875, 213.25, 41L, -0.125f))),
-        Stroke(2, listOf(StrokeSample(380.0, 120.0, Long.MAX_VALUE, 1.25f))),
-        Stroke(1, listOf(StrokeSample(Double.fromBits(1), 270.25, Long.MAX_VALUE - 1, Float.fromBits(1)))),
-    )
-    val baseline = StrokeDocument(7, 7, strokes).snapshot()
-    val erased = StrokeDocument(8, 7, listOf(strokes[1], strokes[3])).snapshot()
+    val baseline = sqliteEraseFixture()
+    val erased = StrokeDocument(8, 7, listOf(baseline.strokes[1], baseline.strokes[3])).snapshot()
     val initial = if (cut || fence.recovered == 7L) baseline else erased
     check(cut == (oldPid == null))
     if (cut) Files.createDirectory(slot.toPath()) // Fail on reuse. Only a new, fixed private slot can be seeded.

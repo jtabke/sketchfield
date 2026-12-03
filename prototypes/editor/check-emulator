@@ -2,14 +2,14 @@
 # Install only on an explicitly selected disposable AVD. Never pick the first adb device.
 set -euo pipefail
 check=${3:-redraw}
-modes='redraw|zoom|overview|replay|replay-overview|backup|checkpoint|checkpoint-cost|checkpoint-dispatch|storage-write|sqlite-dispatch|sqlite-recovery|sqlite-activity-cost|sqlite-quota|sqlite-maintenance'
+modes='redraw|zoom|overview|replay|replay-overview|backup|checkpoint|checkpoint-cost|checkpoint-dispatch|storage-write|sqlite-dispatch|sqlite-recovery|sqlite-activity-cost|sqlite-quota|sqlite-maintenance|sqlite-backup'
 if [[ ($# != 2 && $# != 3) || ! $1 =~ ^emulator-[0-9]+$ || -z $2 || ! $check =~ ^($modes)$ ]]; then
     echo "Usage: $0 emulator-PORT your-disposable-avd-name [$modes]" >&2
     exit 2
 fi
 client=(adb)
 private_adb=false
-if [[ $check =~ ^sqlite-(recovery|activity-cost|quota|maintenance)$ ]]; then
+if [[ $check =~ ^sqlite-(recovery|activity-cost|quota|maintenance|backup)$ ]]; then
     private_adb=true
     if [[ ! -e /.dockerenv || -e /dev/bus/usb || $(ls /sys/class/net) != lo ]]; then
         echo "$check requires the private, networkless AVD container." >&2
@@ -95,7 +95,7 @@ if [[ $check == sqlite-recovery ]]; then
 fi
 launch=("${device[@]}")
 case $check in
-    replay-overview|checkpoint-cost|checkpoint-dispatch|storage-write|sqlite-dispatch|sqlite-activity-cost|sqlite-quota|sqlite-maintenance)
+    replay-overview|checkpoint-cost|checkpoint-dispatch|storage-write|sqlite-dispatch|sqlite-activity-cost|sqlite-quota|sqlite-maintenance|sqlite-backup)
         launch=(timeout 120 "${device[@]}");;
 esac
 run() {
@@ -111,6 +111,11 @@ if [[ $check == sqlite-quota ]]; then
     run "$check"
     # The text stream from am instrument -w omits the raw result code.
     grep -Fxq 'PASS: SQLite page quota and same-handle Retry' <<< "$result" && ! grep -q '^FAIL:' <<< "$result"
+    exit $?
+fi
+if [[ $check == sqlite-backup ]]; then
+    run "$check"
+    grep -Fxq 'PASS: SQLite Saved revision backup and isolated copy' <<< "$result" && ! grep -q '^FAIL:' <<< "$result"
     exit $?
 fi
 if [[ $check == sqlite-maintenance ]]; then

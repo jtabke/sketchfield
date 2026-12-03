@@ -38,11 +38,13 @@ class UiCheckApplication : EditorApplication() {
     internal var backupTrial = false
     internal var zoomTrial = false
     internal var overviewTrial = false
+    internal var sqliteBackupRoot: File? = null
     // Hold the worker before its first read, only while capturing the Opening frame.
     @Volatile
     internal var openingGate: CountDownLatch? = null
     override fun getNoBackupFilesDir(): File {
         check(openingGate?.await(10, TimeUnit.SECONDS) != false) { "Timed out gating the initial read" }
+        sqliteBackupRoot?.let { return it } // A fresh root also isolates the real recovered Activity.
         return File(super.getNoBackupFilesDir(), when {
             backupTrial -> "instrumentation-backup"
             zoomTrial -> "instrumentation-zoom"

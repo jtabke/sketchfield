@@ -89,12 +89,6 @@ open class EditorActivity : Activity() {
                 add(R.string.sketchbook_return).setOnMenuItemClickListener { returnToSketchbook(); true }
             }
             if (trial == null) {
-                if (sketch == null && slot == Sheet.ORIGINAL && resources.getBoolean(R.bool.sketchbook_preview)) {
-                    add(R.string.sketchbook).setOnMenuItemClickListener {
-                        startActivity(Intent(this@EditorActivity, SketchbookActivity::class.java))
-                        true
-                    }
-                }
                 val transfers = app.backups
                 val revision = editor.document?.revision?.takeIf { editor.status == Status.SAVED }
                 val ready = !transfers.busy && picker == 0

@@ -10,7 +10,7 @@
 sha256sum prototypes/editor/build/outputs/apk/booxEditor/editor-booxEditor.apk
 ```
 
-The **arm64 debug** APK is `org.sketchfield.prototype.editor.booxlab`, activity `org.sketchfield.prototype.editor.EditorActivity`. It has **no uses-permissions** and its own private synthetic checkpoint. Use only throwaway marks; do not import real files. Neither the normal editor nor either probe needs to be replaced. This build uses the standalone lab's six allowlisted BOOX AARs, support libraries and [existing verification hashes](../../gradle/verification-metadata.xml); no distribution grant is implied. Without either lab property there is no BOOX repository, variant, SDK code or native library in the default editor.
+The **arm64 debug** APK is `org.sketchfield.prototype.editor.booxlab`, activity `org.sketchfield.prototype.editor.EditorActivity`. Its icon still opens the original lab sheet, not Sketchbook. It has **no uses-permissions** and its own private synthetic checkpoint. Use only throwaway marks; do not import real files. Neither the normal editor nor either probe needs to be replaced. This build uses the standalone lab's six allowlisted BOOX AARs, support libraries and [existing verification hashes](../../gradle/verification-metadata.xml); no distribution grant is implied. Without either lab property there is no BOOX repository, variant, SDK code or native library in the default editor.
 
 ## What owns the stroke?
 

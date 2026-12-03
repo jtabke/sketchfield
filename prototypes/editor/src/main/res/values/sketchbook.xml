@@ -1,7 +1,7 @@
 <resources>
-    <bool name="sketchbook_preview">false</bool>
     <string name="sketchbook">Sketchbook</string>
     <string name="sketchbook_note">Preview · Test marks only</string>
+    <string name="sketchbook_open_original">Open original test sheet</string>
     <string name="sketchbook_new">New</string>
     <string name="sketchbook_new_title">New sketch</string>
     <string name="sketchbook_name">Sketch name</string>
@@ -9,7 +9,7 @@
     <string name="sketchbook_create">Create</string>
     <string name="sketchbook_loading">Loading sketches…</string>
     <string name="sketchbook_empty">No named sketches yet.</string>
-    <string name="sketchbook_list_failed">Could not load sketches. Go back and open Sketchbook again.</string>
+    <string name="sketchbook_list_failed">Could not load sketches. Reopen Sketchfield to try again.</string>
     <string name="sketchbook_creating">Creating sketch…</string>
     <string name="sketchbook_create_failed">Could not create the sketch. Try New again.</string>
     <string name="sketchbook_open_action">Open sketch %1$s</string>

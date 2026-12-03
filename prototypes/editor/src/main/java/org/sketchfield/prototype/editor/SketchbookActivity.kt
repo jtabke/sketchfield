@@ -15,10 +15,11 @@ import android.widget.ArrayAdapter
 import android.widget.Button
 import android.widget.EditText
 import android.widget.ListView
+import android.widget.PopupMenu
 import android.widget.TextView
 import kotlin.math.roundToInt
 
-/** The generic debug app opens this private list from the original editor. */
+/** Generic launcher and the task's root. The named and test editors open above it. */
 class SketchbookActivity : Activity() {
     private val app get() = application as EditorApplication
     private val book get() = app.sketchbook
@@ -52,7 +53,21 @@ class SketchbookActivity : Activity() {
                 else nameSketch(R.string.sketchbook_restore_title, R.string.sketchbook_choose_file, done = ::pickBackup)
             }
         }
+        findViewById<View>(R.id.more).setOnClickListener(::showMenu)
         list.itemsCanFocus = true
+    }
+
+    private fun showMenu(anchor: View) {
+        PopupMenu(this, anchor).apply {
+            menu.add(R.string.sketchbook_open_original).setOnMenuItemClickListener {
+                // Ignore an in-flight New callback as soon as we leave the list.
+                ++visit
+                allowActions(false)
+                startActivity(Intent(this@SketchbookActivity, EditorActivity::class.java))
+                true
+            }
+            show()
+        }
     }
 
     override fun onResume() {

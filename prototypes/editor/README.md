@@ -8,14 +8,16 @@ To install without a terminal, copy the editor debug APK to the tablet and open 
 
 Open **Sketchfield** (the black ink S on white), not **Sketchfield Probe** or **Sketchfield Pen Lab**. This is the prototype editor. **Use test marks only, not real notes.**
 
-1. On a new sheet the top bar says **Use nib**. Draw two separate lines with the pen. A finger should leave no ink.
-2. Sweep across one line with the pen eraser, or hold the pen’s primary button **before contact** and sweep with the nib. The whole line should be gone at lift. Tap **Undo** (curved arrow), **Redo** in **More actions** (three dots), then **Undo** to restore it. If the pen reports neither eraser nor button, try Undo/Redo on the last line instead.
+1. In **Sketchbook**, tap **New**, enter a name, then tap **Create**. The top bar says **Use nib**. Draw two separate lines with the pen. A finger should leave no ink.
+2. Sweep across one line with the pen eraser, or hold the pen’s primary button **before contact** and sweep with the nib. If the pen reports neither signal, choose **Eraser** in **More actions** (three dots), then switch back to **Pen** after the sweep. The whole line should be gone at lift. Use **Undo** (curved arrow) to restore it.
 3. Pan away or pinch with two fingers. Tap **Overview** (four corners around a line) to fit the marks.
-4. Wait for **Saved**, then leave with Back and reopen **Sketchfield**. The lines should still be there; tap **Overview** if they're out of view. If saving fails, tap the outlined **Save failed / Retry** control in the row and wait for **Saved** before leaving.
+4. Wait for **Saved**, press Back to return to Sketchbook, then tap the sketch's title to reopen it. The lines should still be there; tap **Overview** if they're out of view. If saving fails, tap **Save failed / Retry** and wait for **Saved** before leaving.
 
-### Sketchbook preview: named test sketches
+### Sketchbook: named test sketches
 
-In the generic debug APK, launch into the original sheet as before. Choose **More actions → Sketchbook → New**, enter a name, then choose **Create**. Wait for **Saved** after drawing, then use Back or **More actions → Return to Sketchbook**. Open a named sketch by tapping its title in the list. The toolbar shows the title and **Test only** beside or above the same strip of controls. The original and recovered slots keep their separate backup actions.
+A cold launch of the generic app opens Sketchbook with **New**, **Restore as new…**, and the named entries. The editor shows the title and **Test only** in its existing control strip. Use Back or **More actions → Return to Sketchbook** after **Saved**. Home leaves the current screen in the Android task; opening the app again can resume it.
+
+To visit an earlier test sheet, choose **More actions → Open original test sheet** from Sketchbook. In the original, **More actions → Open test copy** opens the recovered sheet. Back from the copy returns to the original, then Back returns to Sketchbook. Launching Sketchbook does not open, write, or migrate either test sheet.
 
 #### Correct a sketch name
 
@@ -26,7 +28,7 @@ Wait for **Saved** and return from the editor before renaming. If a picker is op
 #### Return to the same part of a sketch
 
 1. Pan away from the origin, pinch to zoom, and draw a test mark. Wait for **Saved**, then press Back or choose **More actions → Return to Sketchbook**.
-2. Give a second sketch a different view and return. Restart Sketchfield, open Sketchbook from the original sheet, and reopen both entries. Each opens at its own last center and zoom, using the current drawing area. Use **Overview** to find ink outside the view.
+2. Give a second sketch a different view and return. Restart Sketchfield and reopen both entries from Sketchbook. Each opens at its own last center and zoom, using the current drawing area. Use **Overview** to find ink outside the view.
 
 A deliberate return queues one best-effort update of the world center and scale for that sketch's private UUID. The worker reads it on open, and the editor applies it to the laid-out sheet before enabling drawing. New sketches and restored copies start at 1× at the origin, as do entries with missing or unusable view data. This local view does not change **Saved**, the ink checkpoint, or the editable backup. A fresh visit still starts with no Undo/Redo history.
 
@@ -99,7 +101,7 @@ for check in named-backup named-backup-reopen; do
 done
 ```
 
-The two phases above are one smoke workflow: New, erase/Undo/Redo, Rename, switch, both exports, independent Restore as new, and a cold reopen. The legacy fixture uses the old named layout. Use 720 × 1280 at 240 dpi; keep data between the phases and check that the PASS PIDs differ.
+The two phases above are one smoke workflow. Both enter through the package's only MAIN/LAUNCHER activity. They check New, erase/Undo/Redo, Home and launcher resume, Back, Rename, both exports, independent Restore as new, and cold reopen. They also check the legacy named layout and the explicit original/recovered route without changing either test checkpoint. Use 720 × 1280 at 240 dpi; keep data between the phases and check that the PASS PIDs differ.
 
 For just Rename, run `rename` then `rename-reopen` in the loop on one fresh disposable AVD. To include the list and named backup regressions, use `draw reopen rename rename-reopen named-backup named-backup-reopen`. Start at 720 × 1280 and 240 dpi. Keep the app data between phases; the two Rename PASS lines should report different PIDs.
 
@@ -164,7 +166,8 @@ For the UI check, **start and unlock your own disposable AVD**. Set `SERIAL` to 
 
 ```sh
 prototypes/editor/check-emulator "${SERIAL:?set the disposable emulator serial}" "${AVD_NAME:?set its AVD name}" && \
-  adb -s "$SERIAL" shell am start -n org.sketchfield.prototype.editor/.EditorActivity   # open the manual sketch
+  adb -s "$SERIAL" shell am start -a android.intent.action.MAIN -c android.intent.category.LAUNCHER \
+    -f 0x10200000 -p org.sketchfield.prototype.editor
 ```
 
 The check verifies the AVD name before installing the APKs. It draws, pans, and injects an eraser sweep with just two off-ink contact positions. Screen pixels must show both lines and one dot erased, a nearby dot intact, one-step Undo/Redo, and ordinary nib drawing after erase. It also checks cancellation, a miss at the pre-pan position, and switch-at-contact behavior. An exact mixed-pointer batch delivered to the displayed sheet exercises history and palm suppression. Screenshots stay in memory. Expect `PASS: pen erase, undo/redo, pan and return to nib`.

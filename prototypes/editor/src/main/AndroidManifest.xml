@@ -8,7 +8,10 @@
         android:allowBackup="false"
         android:supportsRtl="true">
         <activity android:name=".RecoveredActivity" android:exported="false" />
-        <activity android:name=".EditorActivity" android:exported="true">
+        <activity android:name=".EditorActivity" android:exported="false" />
+        <activity android:name=".NamedEditorActivity" android:exported="false"
+            android:enableOnBackInvokedCallback="false" />
+        <activity android:name=".SketchbookActivity" android:exported="true">
             <intent-filter>
                 <action android:name="android.intent.action.MAIN" />
                 <category android:name="android.intent.category.LAUNCHER" />

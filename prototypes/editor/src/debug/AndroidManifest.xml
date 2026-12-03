@@ -1,7 +1,0 @@
-<manifest xmlns:android="http://schemas.android.com/apk/res/android">
-    <application>
-        <activity android:name=".SketchbookActivity" android:label="@string/sketchbook" android:exported="false" />
-        <activity android:name=".NamedEditorActivity" android:exported="false"
-            android:enableOnBackInvokedCallback="false" />
-    </application>
-</manifest>

@@ -1,6 +1,8 @@
 package org.sketchfield.prototype.editor
 
+import android.accessibilityservice.AccessibilityService
 import android.app.Activity
+import android.content.Intent
 import android.graphics.BitmapFactory
 import android.graphics.Color
 import android.graphics.Point
@@ -60,9 +62,7 @@ class SketchbookCheck : RedrawCheck() {
     }
 
     private fun checkSketchbook(cold: Boolean): String {
-        val original = freshSheet()
-        StatusChanges(this, original).use { it.await(R.string.new_sheet) }
-        val list = openBook(original)
+        val list = openBook()
         if (!cold) {
             ui.await("empty Sketchbook") { it.text?.toString() == text(R.string.sketchbook_empty) }
             val first = create(FIRST)
@@ -88,17 +88,15 @@ class SketchbookCheck : RedrawCheck() {
                 listOf(mark(editor, first)), listOf(mark(editor, !first)))
             returnToList(editor, list)
         }
-        sendKeyDownUpSync(KeyEvent.KEYCODE_BACK)
-        ui.awaitEditor(original)
-        StatusChanges(this, original).use { it.await(R.string.new_sheet) }
-        expect("original untouched by named sketches", emptyList(), listOf(mark(original, true), mark(original, false)))
+        val app = targetContext.applicationContext as EditorApplication
+        check(Sheet.entries.none { Files.exists(app.sketchDirectory(it).resolve(PrototypeCheckpoint.NAME)) })
         return if (cold) "cold list, titles and isolated ink on both sketches" else
             "create, draw, pending Back, Saved and reopen both named sketches"
     }
 
     private fun checkRename(cold: Boolean): String {
         val app = targetContext.applicationContext as UiCheckApplication
-        val list = openBook(freshSheet())
+        val list = openBook()
         val records = Files.createDirectories(app.noBackupFilesDir.toPath().resolve("rename-check"))
         val fixtures = listOf(RENAME_FROM to records.resolve("source"), RENAME_OTHER to records.resolve("other"))
         val files = listOf(Sketchbook.Storage.SQLITE.dataFile, "last-view")
@@ -207,7 +205,7 @@ class SketchbookCheck : RedrawCheck() {
 
     private fun checkLastView(cold: Boolean): String {
         val app = targetContext.applicationContext as UiCheckApplication
-        val list = openBook(freshSheet())
+        val list = openBook()
         val records = Files.createDirectories(app.noBackupFilesDir.toPath().resolve("last-view-check"))
         val titles = listOf("Far detail" to 1, "Near detail" to -1)
         fun page(editor: NamedEditorActivity) = editor.findViewById<EditorSheet>(R.id.sheet).page
@@ -346,9 +344,29 @@ class SketchbookCheck : RedrawCheck() {
             PrototypeCheckpoint.save(legacyDir, null, legacyData)
             Files.write(legacyDir.resolve(legacy.storage.titleFile), legacy.title.toByteArray())
         }
-        val original = freshSheet()
-        StatusChanges(this, original).use { it.await(R.string.new_sheet) }
-        var list = openBook(original)
+        val testInk = Sheet.entries.associateWith { slot ->
+            val dot = if (slot == Sheet.ORIGINAL) StrokeSample(105.0, 100.0, 42, 1f)
+                else StrokeSample(225.0, 200.0, 43, 1f)
+            StrokeDocument().apply { addStroke(listOf(dot)) }.snapshot()
+        }
+        val testFiles = testInk.mapValues { (slot, ink) ->
+            val dir = app.sketchDirectory(slot)
+            if (!cold) PrototypeCheckpoint.save(Files.createDirectories(dir), null, ink)
+            dir.resolve(PrototypeCheckpoint.NAME)
+        }
+        val testFileTimes = testFiles.mapValues { Files.getLastModifiedTime(it.value) }
+        fun checkTestFiles() {
+            for ((slot, file) in testFiles) {
+                check(Files.readAllBytes(file).contentEquals(portableBytes(testInk.getValue(slot))) &&
+                    Files.getLastModifiedTime(file) == testFileTimes.getValue(slot)) { "$slot test checkpoint changed" }
+            }
+        }
+
+        var list = openBook()
+        awaitTarget(text(R.string.sketchbook_new))
+        awaitTarget(text(R.string.sketchbook_restore))
+        checkTestFiles()
+        sendStatus(0, message("The only launcher opens Sketchbook as the task root; test checkpoints untouched"))
         fun openNamed(title: String) = open(NamedEditorActivity::class.java) { selectTarget(title) }
         fun sqliteEntry(editor: NamedEditorActivity) = entry(editor).also { entry ->
             check(entry.storage == Sketchbook.Storage.SQLITE)
@@ -414,7 +432,12 @@ class SketchbookCheck : RedrawCheck() {
             val selected = verifyRevision(first, SELECTED, 3, 1, 2).also {
                 check(it.strokes.map { row -> row.id to row.samples } == drawn)
             }.let(::portableBytes)
-            returnToList(first, list)
+            check(uiAutomation.performGlobalAction(AccessibilityService.GLOBAL_ACTION_HOME))
+            ui.await("Home") { it.packageName?.toString() != targetContext.packageName }
+            launchFromIcon()
+            ui.awaitEditor(first) // The launcher resumes the open editor, not a new list.
+            sendKeyDownUpSync(KeyEvent.KEYCODE_BACK)
+            ui.awaitEditor(list)
             val renameAction = targetContext.getString(R.string.sketchbook_rename_action, draft)
             check(awaitTarget(renameAction, description = true).performAction(Node.ACTION_CLICK))
             val input = nameField()
@@ -500,9 +523,33 @@ class SketchbookCheck : RedrawCheck() {
             returnToList(copy, list)
         }
 
-        check(Sheet.entries.none { Files.exists(app.sketchDirectory(it).resolve(PrototypeCheckpoint.NAME)) })
-        return if (cold) "cold original legacy entry and three named SQLite IDs with exact Saved ink and allocators" else
-            "SQLite New, erase/Undo/Redo, Rename and switch; exact Saved r6 backup and PNG; Restore as new independent SQLite"
+        if (cold) visitTestSheets(list)
+        checkTestFiles()
+        return if (cold) "cold launcher, exact Saved SQLite and legacy ink; explicit test-sheet round trip, unchanged checkpoints" else
+            "SQLite New, launcher resume and Back, erase/Undo/Redo, Rename and switch; exact Saved r6 backup and PNG; Restore as new independent SQLite"
+    }
+
+    private fun visitTestSheets(list: SketchbookActivity) {
+        val original = open(EditorActivity::class.java) {
+            ui.more(list)
+            selectTarget(text(R.string.sketchbook_open_original))
+        }
+        StatusChanges(this, original).use { it.await(R.string.saved) }
+        expect("original test sheet", listOf(mark(original, true)), listOf(mark(original, false)))
+        val recovered = open(RecoveredActivity::class.java) {
+            ui.more(original)
+            val copy = awaitTarget(text(R.string.open_copy))
+            check(!hasText(uiAutomation.rootInActiveWindow, text(R.string.sketchbook))) {
+                "Original test sheet must return to its caller, not open another list"
+            }
+            check(copy.performAction(Node.ACTION_CLICK))
+        }
+        StatusChanges(this, recovered).use { it.await(R.string.saved) }
+        expect("recovered test sheet", listOf(mark(recovered, false)), listOf(mark(recovered, true)))
+        sendKeyDownUpSync(KeyEvent.KEYCODE_BACK)
+        ui.awaitEditor(original)
+        sendKeyDownUpSync(KeyEvent.KEYCODE_BACK)
+        ui.awaitEditor(list)
     }
 
     private fun checkNamedPng(editor: NamedEditorActivity, revision: Long) {
@@ -531,9 +578,7 @@ class SketchbookCheck : RedrawCheck() {
 
     private fun checkViewPng(): String {
         val app = targetContext.applicationContext as UiCheckApplication
-        val original = freshSheet()
-        StatusChanges(this, original).use { it.await(R.string.new_sheet) }
-        val list = openBook(original)
+        val list = openBook()
         awaitTarget(text(R.string.sketchbook_new))
         fun directory(editor: NamedEditorActivity) = app.sketchbook.publishedDirectory(main { checkNotNull(editor.namedSketch) })
         fun bytes(dir: Path) = Files.readAllBytes(dir.resolve(Sketchbook.Storage.SQLITE.dataFile))
@@ -646,8 +691,7 @@ class SketchbookCheck : RedrawCheck() {
 
     private fun checkNibTools(): String {
         val app = targetContext.applicationContext as UiCheckApplication
-        val original = freshSheet()
-        val list = openBook(original)
+        val list = openBook()
         val name = "Nib tools ${Process.myPid()}" // The two display profiles can share one disposable AVD.
         var editor = create(name)
         checkEditor(editor, name, R.string.new_sheet)
@@ -798,9 +842,20 @@ class SketchbookCheck : RedrawCheck() {
         Point(it.left + if (copy) 225 else 105, it.top + 300)
     }
 
-    private fun openBook(original: Activity) = open(SketchbookActivity::class.java) {
-        ui.more(original)
-        selectTarget(text(R.string.sketchbook))
+    private fun openBook() = open(SketchbookActivity::class.java, ::launchFromIcon).also {
+        check(main { it.isTaskRoot }) { "Sketchbook is not the task root" }
+    }
+
+    @Suppress("DEPRECATION") // This check uses the PackageManager API available on Android 12.
+    private fun launchFromIcon() {
+        val app = targetContext
+        val query = Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_LAUNCHER).setPackage(app.packageName)
+        val launchers = app.packageManager.queryIntentActivities(query, 0).map { it.activityInfo.name }
+        check(launchers == listOf(SketchbookActivity::class.java.name)) { "Unexpected launchers: $launchers" }
+        val launch = checkNotNull(app.packageManager.getLaunchIntentForPackage(app.packageName))
+        check(launch.action == Intent.ACTION_MAIN && launch.hasCategory(Intent.CATEGORY_LAUNCHER) &&
+            launch.component?.className == launchers.single())
+        app.startActivity(launch.addFlags(Intent.FLAG_ACTIVITY_RESET_TASK_IF_NEEDED))
     }
 
     private fun create(title: String): NamedEditorActivity {

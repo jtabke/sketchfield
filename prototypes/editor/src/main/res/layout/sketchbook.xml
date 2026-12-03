@@ -21,26 +21,40 @@
     <LinearLayout
         android:layout_width="match_parent"
         android:layout_height="wrap_content"
+        android:gravity="center_vertical"
         android:orientation="horizontal">
 
-        <Button
-            android:id="@+id/sketchbook_new"
-            android:layout_width="wrap_content"
+        <LinearLayout
+            android:layout_width="0dp"
             android:layout_height="wrap_content"
-            android:minWidth="48dp"
-            android:minHeight="48dp"
-            android:text="@string/sketchbook_new"
-            android:textAllCaps="false" />
+            android:layout_weight="1"
+            android:orientation="horizontal">
 
-        <Button
-            android:id="@+id/sketchbook_restore"
-            android:layout_width="wrap_content"
-            android:layout_height="wrap_content"
-            android:minWidth="48dp"
-            android:minHeight="48dp"
-            android:text="@string/sketchbook_restore"
-            android:textAllCaps="false" />
+            <Button
+                android:id="@+id/sketchbook_new"
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:minWidth="48dp"
+                android:minHeight="48dp"
+                android:text="@string/sketchbook_new"
+                android:textAllCaps="false" />
 
+            <Button
+                android:id="@+id/sketchbook_restore"
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:minWidth="48dp"
+                android:minHeight="48dp"
+                android:text="@string/sketchbook_restore"
+                android:textAllCaps="false" />
+        </LinearLayout>
+
+        <ImageButton
+            android:id="@id/more"
+            style="@style/EditorAction"
+            android:contentDescription="@string/more_actions"
+            android:src="@drawable/ic_more"
+            android:tooltipText="@string/more_actions" />
     </LinearLayout>
 
     <TextView

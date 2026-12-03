@@ -12,6 +12,9 @@ import org.sketchfield.core.canvas.TwoFingerNavigation
 import org.sketchfield.core.canvas.Viewport
 import org.sketchfield.core.document.StrokeDocument
 import org.sketchfield.core.document.StrokeEraser
+import org.sketchfield.core.document.PartialEraser
+import org.sketchfield.core.document.EraseGesture
+import org.sketchfield.core.ink.PenSize
 import org.sketchfield.core.ink.InkBounds
 import org.sketchfield.core.ink.StrokeSample
 
@@ -21,8 +24,11 @@ internal class EditorPage(private val view: View, val redraw: () -> Unit) {
     private val navigation = TwoFingerNavigation(camera)
     var document: StrokeDocument? = null
         private set
-    private var eraser: StrokeEraser? = null // Only during an eraser contact, at its frozen scale.
+    private var eraser: EraseGesture? = null // Only during an eraser contact, at its frozen scale.
     var eraseWithNib = false
+    var partialErase = false
+    var penSize = PenSize.MEDIUM
+    private var draftSize = PenSize.MEDIUM
     var lineTool = false
     var recognizeShapes = false
     val needsShapePreview get() = lineTool || recognizeShapes
@@ -145,10 +151,12 @@ internal class EditorPage(private val view: View, val redraw: () -> Unit) {
                     penId = event.getPointerId(index)
                     penTool = tool
                     // Latch mode and convert the 8-view-pixel eraser radius once at contact.
-                    if (eraseWithNib || tool == MotionEvent.TOOL_TYPE_ERASER ||
+                    if (eraseWithNib || partialErase || tool == MotionEvent.TOOL_TYPE_ERASER ||
                         event.buttonState and MotionEvent.BUTTON_STYLUS_PRIMARY != 0) {
-                        eraser = StrokeEraser(doc, camera.worldLength(8.0))
+                        val radius = camera.worldLength(8.0)
+                        eraser = if (partialErase) PartialEraser(doc, radius) else StrokeEraser(doc, radius)
                     } else {
+                        draftSize = penSize
                         drawingLine = lineTool
                         drawingShape = recognizeShapes && !drawingLine
                         if (!drawingLine && !drawingShape && front != null) {
@@ -185,8 +193,8 @@ internal class EditorPage(private val view: View, val redraw: () -> Unit) {
                     val fitted = shape
                     when {
                         sweep != null -> sweep.commit()
-                        fitted != null -> document.addRecognizedStroke(live, fitted)
-                        else -> document.addStroke(draft())
+                        fitted != null -> document.addRecognizedStroke(live, fitted, draftSize)
+                        else -> document.addStroke(draft(), draftSize)
                     }
                 }
                 // The UP batch belongs to the same final frame that removes the Android overlay.
@@ -202,7 +210,7 @@ internal class EditorPage(private val view: View, val redraw: () -> Unit) {
                 else if (sweep != null) preview?.let(::repaint)
                 else if (changed) redraw()
             } else if (front?.active == true) {
-                front?.append(camera, live, start)
+                front?.append(camera, live, start, draftSize)
             } else if (sweep != null) sweep.takeDamage()?.let(::repaint)
             else if (changed) redraw()
         }
@@ -210,7 +218,7 @@ internal class EditorPage(private val view: View, val redraw: () -> Unit) {
     }
 
     // Null discards a malformed contact; never commit a partial stroke or bridge an invalid sweep.
-    private fun appendSamples(event: MotionEvent, i: Int, sweep: StrokeEraser?): Boolean? {
+    private fun appendSamples(event: MotionEvent, i: Int, sweep: EraseGesture?): Boolean? {
         var redraw = false
         fun append(x: Float, y: Float, time: Long, pressure: Float): Boolean {
             val wx = camera.worldX(x.toDouble(), y.toDouble())
@@ -315,9 +323,11 @@ internal class EditorPage(private val view: View, val redraw: () -> Unit) {
         // SurfaceHolder may expand the requested damage; redraw its actual clip in painter order.
         val clip = canvas.clipBounds
         val bounds = camera.worldBounds(clip.left - 1.0, clip.top - 1.0, clip.right + 1.0, clip.bottom + 1.0)
+        val sweep = eraser
         for (stroke in document.strokesIn(bounds.left, bounds.top, bounds.right, bounds.bottom)) {
-            if (eraser?.hides(stroke) != true) pen.draw(canvas, stroke.samples)
+            val visible = if (sweep == null) stroke else sweep.preview(stroke) ?: continue
+            pen.draw(canvas, visible.samples, visible.size, visible.breaks)
         }
-        if (showDraft) pen.draw(canvas, draft())
+        if (showDraft) pen.draw(canvas, draft(), draftSize)
     }
 }

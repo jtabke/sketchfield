@@ -149,8 +149,10 @@ internal class EditorSession(
             return doc.recordEdits(admit = admit@{ delta ->
                 if (pending.size >= maxEdits) return@admit false
                 cost = 1 + 3 * 8L + 4 // Effect, base/end/allocator and row count.
+                cost += 8L * delta.removed.size
+                if (cost > maxBytes - bytes) return@admit false
                 for (row in delta.touched) {
-                    cost += 2 * 8L + 4 + 28L * row.stroke.samples.size // ID, order, size and samples.
+                    cost += 2 * 8L + 9 + 28L * row.stroke.samples.size + 4L * row.stroke.breaks.size // ID, order, size and samples.
                     if (cost > maxBytes - bytes) return@admit false
                 }
                 true

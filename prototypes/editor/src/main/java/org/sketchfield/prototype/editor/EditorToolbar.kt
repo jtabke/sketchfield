@@ -85,10 +85,11 @@ internal class EditorToolbar(context: Context, attrs: AttributeSet) : LinearLayo
         showNibTool(eraseWithNib, false)
     }
 
-    fun showNibTool(eraser: Boolean, line: Boolean) {
+    fun showNibTool(eraser: Boolean, line: Boolean, partial: Boolean = false) {
         val variants = namedTitles ?: return
         setTitle(if (eraser) variants.eraser else variants.pen)
         val tool = when {
+            partial -> R.string.sketchbook_partial_erase
             eraser -> R.string.sketchbook_eraser
             line -> R.string.sketchbook_line
             else -> R.string.sketchbook_pen
@@ -96,7 +97,7 @@ internal class EditorToolbar(context: Context, attrs: AttributeSet) : LinearLayo
         val label = resources.getString(R.string.editor_drawing_tool, resources.getText(tool))
         if (!TextUtils.equals(drawingTool.contentDescription, label)) {
             drawingTool.setImageResource(when {
-                eraser -> R.drawable.ic_eraser
+                eraser || partial -> R.drawable.ic_eraser
                 line -> R.drawable.ic_line
                 else -> R.drawable.ic_pen
             })

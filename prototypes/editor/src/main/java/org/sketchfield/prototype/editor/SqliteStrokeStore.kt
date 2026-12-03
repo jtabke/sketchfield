@@ -12,6 +12,7 @@ import org.sketchfield.core.document.Stroke
 import org.sketchfield.core.document.StrokeDelta
 import org.sketchfield.core.document.StrokeDocument
 import org.sketchfield.core.ink.StrokeSample
+import org.sketchfield.core.ink.PenSize
 import org.sketchfield.prototype.backup.PortableBackup
 import org.sketchfield.prototype.checkpoint.Draft0
 import java.io.Closeable
@@ -45,8 +46,8 @@ internal class SqliteStrokeStore private constructor(private val db: SQLiteDatab
         observeQuota: ((PageQuota) -> Unit)? = null,
         beforeCommit: (() -> Unit)? = null,
     ): Receipt = publishBatch(deltas.map { delta ->
-        if (delta.replaces) Change(delta.base, delta.revision, delta.nextId,
-            insert = delta.touched, delete = delta.touched.map { it.stroke.id })
+        if (delta.removed.isNotEmpty()) Change(delta.base, delta.revision, delta.nextId,
+            insert = delta.touched, delete = delta.removed.map { it.stroke.id })
         else if (delta.inserts) Change(delta.base, delta.revision, delta.nextId, insert = delta.touched)
         else Change(delta.base, delta.revision, delta.nextId, delete = delta.touched.map { it.stroke.id })
     }, beforeCommit, observeQuota)
@@ -147,8 +148,10 @@ internal class SqliteStrokeStore private constructor(private val db: SQLiteDatab
         if (strokes > Draft0.MAX_STROKES) throw BackupLimit("strokes", strokes)
         // At most MAX_STROKES rows. BLOB length uses the stored size, not a cursor of samples.
         val bytes = scalar("SELECT coalesce(sum(length(samples)), 0) FROM stroke")
-        if (bytes > Draft0.MAX_SAMPLES.toLong() * SAMPLE_BYTES) throw BackupLimit("samples", bytes / SAMPLE_BYTES)
-        StrokeDocument.restoreOrdered(revision, nextId, readRows(onRows)).snapshot()
+        val maxSamples = Draft0.MAX_SAMPLES.toLong()
+        if (bytes > maxSamples * (SAMPLE_BYTES + 4L) + strokes * 5L) throw BackupLimit("samples", maxSamples + 1)
+        val rows = readRows(onRows, maxSamples)
+        StrokeDocument.restoreOrdered(revision, nextId, rows).snapshot()
     }
 
     private fun scalar(sql: String) = db.rawQuery(sql, null).use { c ->
@@ -163,7 +166,7 @@ internal class SqliteStrokeStore private constructor(private val db: SQLiteDatab
         return StrokeDocument.restoreOrdered(revision, nextId, rows)
     }
 
-    private fun readRows(onRows: () -> Unit = {}): List<PlacedStroke> {
+    private fun readRows(onRows: () -> Unit = {}, sampleLimit: Long = Long.MAX_VALUE): List<PlacedStroke> {
         // A single valid Draft 0 stroke can exceed Android's default cursor window.
         // Size the window for this read, not for every sketch or write transaction.
         val largest = scalar("SELECT coalesce(max(length(samples)), 0) FROM stroke")
@@ -172,13 +175,38 @@ internal class SqliteStrokeStore private constructor(private val db: SQLiteDatab
         return db.rawQuery("SELECT id, paint_order, samples FROM stroke ORDER BY paint_order", null).use { c ->
             (c as SQLiteCursor).window = CursorWindow("sketchfield-strokes", maxOf(2L * 1_024 * 1_024, largest + 4_096))
             buildList {
+                var totalSamples = 0L
                 while (c.moveToNext()) {
                     check(c.getType(2) == Cursor.FIELD_TYPE_BLOB)
                     val b = ByteBuffer.wrap(c.getBlob(2))
+                    var size = PenSize.MEDIUM
+                    var breaks: Set<Int> = emptySet()
+                    if (b.remaining() % SAMPLE_BYTES != 0) {
+                        check(b.remaining() >= 5 + SAMPLE_BYTES)
+                        val tag = b.get().toInt()
+                        check(tag in 0x70..0x72)
+                        size = PenSize.decode(tag - 0x70)
+                        val count = b.int
+                        check(count in 0..((b.remaining() - SAMPLE_BYTES) / 4))
+                        val bytes = b.remaining() - count * 4
+                        check(bytes % SAMPLE_BYTES == 0 && count < bytes / SAMPLE_BYTES)
+                        breaks = buildSet {
+                            var previous = 0
+                            repeat(count) {
+                                val index = b.int
+                                check(index > previous && index < bytes / SAMPLE_BYTES)
+                                add(index)
+                                previous = index
+                            }
+                        }
+                    }
                     check(b.remaining() > 0 && b.remaining() % SAMPLE_BYTES == 0)
-                    add(PlacedStroke(c.readLong(1), Stroke(c.readLong(0), List(b.remaining() / SAMPLE_BYTES) {
+                    val points = b.remaining() / SAMPLE_BYTES
+                    totalSamples += points
+                    if (totalSamples > sampleLimit) throw BackupLimit("samples", totalSamples)
+                    add(PlacedStroke(c.readLong(1), Stroke(c.readLong(0), List(points) {
                         StrokeSample(Double.fromBits(b.long), Double.fromBits(b.long), b.long, Float.fromBits(b.int))
-                    })))
+                    }, size, breaks)))
                 }
             }
         }
@@ -199,9 +227,14 @@ internal class SqliteStrokeStore private constructor(private val db: SQLiteDatab
 
     private fun sampleBlob(stroke: Stroke): ByteArray {
         val samples = stroke.samples
-        val size = Math.multiplyExact(samples.size, SAMPLE_BYTES)
-        require(size <= MAX_PENDING_BYTES) { "Stroke blob outside supported size" }
-        val blob = ByteBuffer.allocate(size)
+        val extended = stroke.size != PenSize.MEDIUM || stroke.breaks.isNotEmpty()
+        val bytes = samples.size * SAMPLE_BYTES.toLong() + if (extended) 5L + stroke.breaks.size * 4L else 0L
+        require(bytes <= MAX_PENDING_BYTES) { "Stroke blob outside supported size" }
+        val blob = ByteBuffer.allocate(bytes.toInt())
+        if (extended) {
+            blob.put((0x70 + stroke.size.wire).toByte()).putInt(stroke.breaks.size)
+            for (index in stroke.breaks) blob.putInt(index)
+        }
         for (p in samples) blob.putLong(p.x.toRawBits()).putLong(p.y.toRawBits()).putLong(p.timeMs).putInt(p.pressure.toRawBits())
         return blob.array()
     }

@@ -31,6 +31,10 @@
     <string name="sketchbook_pen">Pen</string>
     <string name="sketchbook_eraser">Eraser</string>
     <string name="sketchbook_line">Line</string>
+    <string name="sketchbook_partial_erase">Partial eraser</string>
+    <string name="pen_thin">Thin ink</string>
+    <string name="pen_medium">Medium ink</string>
+    <string name="pen_thick">Thick ink</string>
     <string name="sketchbook_shape_hold">Recognize shapes on pen hold</string>
     <string name="editor_drawing_tool_initial">Drawing tool</string>
     <string name="editor_drawing_tool">Drawing tool: %1$s</string>

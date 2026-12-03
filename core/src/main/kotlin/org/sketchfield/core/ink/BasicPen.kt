@@ -18,11 +18,22 @@ class InkBounds internal constructor(
         maxOf(right, other.right), maxOf(bottom, other.bottom))
 }
 
-/** One round dot, then round-ended segments. Width in world units follows the arriving sample. */
-object BasicPen {
-    fun width(pressure: Float): Float = 2f + 4f * pressure.coerceIn(0f, 1f)
+enum class PenSize(val wire: Int, val scale: Float) {
+    MEDIUM(0, 1f), THIN(1, .65f), THICK(2, 1.65f);
 
-    internal fun bounds(samples: List<StrokeSample>): InkBounds {
+    companion object {
+        fun decode(wire: Int) = entries.firstOrNull { it.wire == wire }
+            ?: throw IllegalArgumentException("Unknown pen size")
+    }
+}
+
+/** One round dot per contour, then round-ended segments. Width follows the arriving sample. */
+object BasicPen {
+    fun width(pressure: Float, size: PenSize = PenSize.MEDIUM): Float =
+        (2f + 4f * pressure.coerceIn(0f, 1f)) * size.scale
+    val maxRadius: Double get() = width(1f, PenSize.THICK) * .5
+
+    internal fun bounds(samples: List<StrokeSample>, size: PenSize = PenSize.MEDIUM): InkBounds {
         val first = samples.first()
         var left = first.x
         var right = first.x
@@ -36,21 +47,24 @@ object BasicPen {
             bottom = maxOf(bottom, p.y)
         }
         // The maximum clamped width covers the dot and *both* caps of any arriving segment.
-        val radius = width(1f) * 0.5
+        val radius = width(1f, size) * 0.5
         return InkBounds(left - radius, top - radius, right + radius, bottom + radius)
     }
 
     inline fun replay(
         samples: List<StrokeSample>,
+        size: PenSize = PenSize.MEDIUM,
+        breaks: Set<Int> = emptySet(),
         dot: (StrokeSample, Float) -> Unit,
         segment: (StrokeSample, StrokeSample, Float) -> Unit,
     ) {
         if (samples.isEmpty()) return
         var from = samples[0]
-        dot(from, width(from.pressure))
+        dot(from, width(from.pressure, size))
         for (i in 1 until samples.size) {
             val to = samples[i]
-            segment(from, to, width(to.pressure))
+            if (i in breaks) dot(to, width(to.pressure, size))
+            else segment(from, to, width(to.pressure, size))
             from = to
         }
     }

@@ -107,7 +107,7 @@ private class DirectPen(private val sheet: EditorSheet, private val selection: D
         if (!resumed || menu || !host.isAttachedToWindow || !host.isShown || !host.hasWindowFocus() ||
             host.windowVisibility != View.VISIBLE || !host.isLaidOut || sheet.isLayoutRequested ||
             host.width != sheet.width || host.height != sheet.height ||
-            sheet.page.document == null || sheet.page.eraseWithNib || sheet.page.needsShapePreview) return false
+            sheet.page.document == null || sheet.page.eraseWithNib || sheet.page.partialErase || sheet.page.needsShapePreview) return false
         if (!host.getLocalVisibleRect(visible) || visible.left != 0 || visible.top != 0 ||
             visible.right != host.width || visible.bottom != host.height) return false
         host.getLocationOnScreen(current)
@@ -145,8 +145,9 @@ private class DirectPen(private val sheet: EditorSheet, private val selection: D
                 before = null; during = null; after = null
             }
             val scale = sheet.page.camera.scale
-            width = (BasicPen.width(0.5f) * scale).toFloat()
-            capInset = (BasicPen.width(1f) * scale / 2).toFloat()
+            val size = sheet.page.penSize
+            width = (BasicPen.width(0.5f, size) * scale).toFloat()
+            capInset = (BasicPen.width(1f, size) * scale / 2).toFloat()
             if (!androidOnly && (active || scene?.ready == true) && eligibleHost() && validBatch(event)) {
                 start(event)
             } else {

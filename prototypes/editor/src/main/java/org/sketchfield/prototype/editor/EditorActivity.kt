@@ -4,14 +4,17 @@ import android.app.Activity
 import android.content.ActivityNotFoundException
 import android.content.Intent
 import android.os.Bundle
+import android.os.Build
 import android.view.Menu
 import android.view.View
 import android.view.ViewTreeObserver
+import android.view.WindowInsetsController
 import android.widget.PopupMenu
 import android.widget.Toast
 import java.io.FileDescriptor
 import java.io.PrintWriter
 import org.sketchfield.core.document.StrokeDocument
+import org.sketchfield.core.ink.PenSize
 import org.sketchfield.prototype.checkpoint.EditorSession.Attachment
 import org.sketchfield.prototype.checkpoint.EditorSession.EditResult
 import org.sketchfield.prototype.checkpoint.EditorSession.Status
@@ -20,6 +23,7 @@ open class EditorActivity : Activity() {
     internal open val slot = Sheet.ORIGINAL
     internal open val namedSketch: Sketchbook.Entry? get() = null
     private val app get() = application as EditorApplication
+    private val toolPreferences by lazy { getSharedPreferences("editor-tools", MODE_PRIVATE) }
     private val trial get() = if (slot == Sheet.ORIGINAL && namedSketch == null) app.editDispatchTrial else null
     private data class SavedExport(val revision: Long, val sketchId: String?, val region: ViewPng.Region?)
 
@@ -36,6 +40,10 @@ open class EditorActivity : Activity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         setContentView(R.layout.editor)
+        if (Build.VERSION.SDK_INT >= 30) {
+            val darkIcons = WindowInsetsController.APPEARANCE_LIGHT_STATUS_BARS
+            window.insetsController?.setSystemBarsAppearance(darkIcons, darkIcons)
+        }
         val sheetView = findViewById<View>(R.id.sheet)
         sheet = sheetView as EditorPane
         toolbar = findViewById(R.id.toolbar)
@@ -48,10 +56,14 @@ open class EditorActivity : Activity() {
         namedSketch?.let {
             sheet.page.eraseWithNib = savedInstanceState?.getBoolean(NIB_ERASER) == true
             sheet.page.lineTool = savedInstanceState?.getBoolean(LINE_TOOL) == true
+            sheet.page.partialErase = savedInstanceState?.getBoolean(PARTIAL_ERASE) == true
+            sheet.page.penSize = PenSize.entries.firstOrNull {
+                it.wire == toolPreferences.getInt(PEN_SIZE, PenSize.MEDIUM.wire)
+            } ?: PenSize.MEDIUM
             sheet.page.recognizeShapes = savedInstanceState?.getBoolean(SHAPE_HOLD) == true
             sheet.page.undoGesture = { history(StrokeDocument::undo) }
             toolbar.showNamedTitle(it.title, sheet.page.eraseWithNib)
-            toolbar.showNibTool(sheet.page.eraseWithNib, sheet.page.lineTool)
+            toolbar.showNibTool(sheet.page.eraseWithNib, sheet.page.lineTool, sheet.page.partialErase)
             // Recovery can finish before the first layout. If so, finish opening at the
             // first usable sheet size, before its drawing or input is enabled.
             sheetView.viewTreeObserver.addOnPreDrawListener(object : ViewTreeObserver.OnPreDrawListener {
@@ -142,22 +154,37 @@ open class EditorActivity : Activity() {
 
     private fun addNibTools(menu: Menu) {
         val page = sheet.page
-        for (label in listOf(R.string.sketchbook_pen, R.string.sketchbook_eraser, R.string.sketchbook_line)) {
+        for (label in listOf(R.string.sketchbook_pen, R.string.sketchbook_line,
+            R.string.sketchbook_eraser, R.string.sketchbook_partial_erase)) {
             menu.add(NIB_TOOLS, Menu.NONE, Menu.NONE, label).apply {
                 isChecked = when (label) {
                     R.string.sketchbook_eraser -> page.eraseWithNib
                     R.string.sketchbook_line -> page.lineTool
-                    else -> !page.eraseWithNib && !page.lineTool
+                    R.string.sketchbook_partial_erase -> page.partialErase
+                    else -> !page.eraseWithNib && !page.lineTool && !page.partialErase
                 }
                 setOnMenuItemClickListener {
                     page.eraseWithNib = label == R.string.sketchbook_eraser
                     page.lineTool = label == R.string.sketchbook_line
-                    toolbar.showNibTool(page.eraseWithNib, page.lineTool)
+                    page.partialErase = label == R.string.sketchbook_partial_erase
+                    toolbar.showNibTool(page.eraseWithNib, page.lineTool, page.partialErase)
                     true
                 }
             }
         }
         menu.setGroupCheckable(NIB_TOOLS, true, true)
+        for ((size, label) in listOf(PenSize.THIN to R.string.pen_thin, PenSize.MEDIUM to R.string.pen_medium,
+            PenSize.THICK to R.string.pen_thick)) {
+            menu.add(PEN_SIZES, Menu.NONE, Menu.NONE, label).apply {
+                isChecked = page.penSize == size
+                setOnMenuItemClickListener {
+                    page.penSize = size
+                    toolPreferences.edit().putInt(PEN_SIZE, size.wire).apply()
+                    true
+                }
+            }
+        }
+        menu.setGroupCheckable(PEN_SIZES, true, true)
         menu.add(R.string.sketchbook_shape_hold).apply {
             isCheckable = true
             isChecked = page.recognizeShapes
@@ -209,6 +236,7 @@ open class EditorActivity : Activity() {
         if (namedSketch != null) {
             outState.putBoolean(NIB_ERASER, sheet.page.eraseWithNib)
             outState.putBoolean(LINE_TOOL, sheet.page.lineTool)
+            outState.putBoolean(PARTIAL_ERASE, sheet.page.partialErase)
             outState.putBoolean(SHAPE_HOLD, sheet.page.recognizeShapes)
         }
         outState.putInt("picker", picker)
@@ -350,6 +378,9 @@ open class EditorActivity : Activity() {
         const val NIB_ERASER = "eraseWithNib"
         const val NIB_TOOLS = 1
         const val LINE_TOOL = "lineTool"
+        const val PARTIAL_ERASE = "partialErase"
+        const val PEN_SIZE = "penSize"
+        const val PEN_SIZES = 2
         const val SHAPE_HOLD = "recognizeShapes"
         const val EXPORT = 10
         const val RESTORE = 11

@@ -15,6 +15,7 @@ import androidx.graphics.lowlatency.CanvasFrontBufferedRenderer
 import androidx.graphics.surface.SurfaceControlCompat
 import org.sketchfield.core.canvas.Viewport
 import org.sketchfield.core.ink.BasicPen
+import org.sketchfield.core.ink.PenSize
 import org.sketchfield.core.ink.StrokeSample
 
 /** Transparent, sheet-sized preview only. EditorPage remains the sole input and edit owner. */
@@ -70,7 +71,7 @@ internal class LiveStrokeSurface(private val sheet: EditorSheet) : SurfaceHolder
         }
     }
 
-    fun append(camera: Viewport, samples: List<StrokeSample>, start: Int) {
+    fun append(camera: Viewport, samples: List<StrokeSample>, start: Int, size: PenSize) {
         if (!active) return
         val marks = ArrayList<Mark>(samples.size - start)
         for (i in start until samples.size) {
@@ -78,7 +79,7 @@ internal class LiveStrokeSurface(private val sheet: EditorSheet) : SurfaceHolder
             val from = samples[if (i == 0) 0 else i - 1]
             marks.add(Mark(camera.viewX(from.x, from.y), camera.viewY(from.y, from.x),
                 camera.viewX(to.x, to.y), camera.viewY(to.y, to.x),
-                camera.viewLength(BasicPen.width(to.pressure).toDouble()), i == 0))
+                camera.viewLength(BasicPen.width(to.pressure, size).toDouble()), i == 0))
         }
         renderer?.renderFrontBufferedLayer(Batch(++issued, marks))
         if (expected == 0L) watchBatch()

@@ -1,8 +1,13 @@
 <resources>
-    <color name="editor_paper">#FAF8F0</color>
-    <color name="editor_ink">#24221C</color>
-    <color name="editor_disabled">#6B665C</color>
-    <color name="editor_pressed">#E0DCD1</color>
+    <color name="editor_paper">#FFFFFF</color>
+    <color name="editor_ink">#171717</color>
+    <color name="editor_disabled">#595959</color>
+    <color name="editor_pressed">#EBEBEB</color>
+
+    <style name="SketchfieldTheme" parent="android:style/Theme.Material.Light.NoActionBar">
+        <item name="android:statusBarColor">@color/editor_paper</item>
+        <item name="android:windowLightStatusBar">true</item>
+    </style>
 
     <style name="EditorAction" parent="@android:style/Widget.Material.ImageButton">
         <item name="android:layout_width">48dp</item>

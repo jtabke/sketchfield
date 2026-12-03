@@ -51,6 +51,14 @@ The choice applies at the next nib contact and does not save anything. Recreatio
 
 Line and hold recognition use Android preview in this prototype, even on the optional BOOX build. Ordinary Pen with recognition off can still use direct BOOX ink. The `shape-tools` Sketchbook check exercises the real toolbar, composed pixels, rotation, the two-finger shortcut, exact saved freehand Undo/Redo, and rotated erase and reopen on a disposable API 31 emulator.
 
+#### Pen thickness and partial erase
+
+In **Drawing tool**, choose **Thin ink**, **Medium ink**, or **Thick ink**. This sets the width of future Pen and Line strokes and remembers your choice for the next visit. Earlier strokes keep their widths. All presets use pressure, and Medium keeps the earlier brush widths. The optional BOOX path requests the selected width; confirm that Thin and Thick match Android's final ink on the tablet.
+
+Choose **Partial eraser** to cut only the ink under the sweep. **Eraser** still removes whole strokes. Lift to commit one cut; a cancel restores the preview, and one Undo restores all original marks from that sweep. The two sides of a cut keep their original painter order and reopen with the gap intact.
+
+The `brush-cut` emulator check covers white editor and status bar chrome, dark status icons, a thick pressure stroke, and partial-erase preview, cancel, Undo/Redo and SQLite reopen. It does not measure physical E Ink contrast or BOOX redraw timing.
+
 #### Back up or restore a named sketch
 
 To back up a named sketch as editable test data:
@@ -77,7 +85,7 @@ The PNG is the drawing area at the moment you choose the action: white paper and
 
 The selection keeps the sketch ID, exact Saved revision, area size and camera through picker recreation. The transfer worker uses only the saved snapshot for that selection and refuses an unusable area before opening provider streams. It checks the destination is empty before opening for write. **PNG written** means encoding and stream close succeeded, not that the app verified read-back or that the provider made the data durable. The emptiness check and write are not an atomic provider operation. A failed write may leave a partial file; retry with a new file. Export does not wait for a submitted frame or imply panel visibility.
 
-**Limits:** use test marks only. The editable backup is Draft 0, not interchange v1. There are no thumbnails, delete, organization or migration. Duplicate titles are possible; use distinct names to tell the rows apart. A process kill can still lose unacknowledged ink. This is not evidence of power-loss survival, a tablet trial, or a change to the [Phase 0b gate](../../docs/roadmap.md#increments-and-exit-evidence). The BOOX build has no Sketchbook entry.
+**Limits:** use test marks only. The editable backup is a prototype format, not interchange v1. The app still reads and writes Draft 0 for medium-width, uncut ink. Presets and cut contours use the extended Draft 1 record layout. Older builds cannot open styled ink or restore Draft 1 backups; don't downgrade with sketches that use these tools. There are no thumbnails, delete, organization or migration. Duplicate titles are possible; use distinct names to tell the rows apart. A process kill can still lose unacknowledged ink. This is not evidence of power-loss survival, a tablet trial, or a change to the [Phase 0b gate](../../docs/roadmap.md#increments-and-exit-evidence). The BOOX build has no Sketchbook entry.
 
 #### Repeat the Sketchbook check
 

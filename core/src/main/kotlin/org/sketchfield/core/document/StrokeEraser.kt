@@ -6,25 +6,26 @@ import org.sketchfield.core.ink.InkBounds
 import org.sketchfield.core.ink.StrokeSample
 
 /** Pending whole-stroke erase. The sheet can hide the hits; the document changes only at commit. */
-class StrokeEraser(private val document: StrokeDocument, private val radius: Double) {
+class StrokeEraser(private val document: StrokeDocument, private val radius: Double) : EraseGesture {
     init { require(radius.isFinite() && radius >= 0.0) }
 
     // Allow a few ULPs of the combined reach: the exact test rounds local differences and
     // squared products; the broad phase pads two separate world-space intervals.
-    private val boundsRadius = radius + 4 * Math.ulp(radius + BasicPen.width(1f) * 0.5)
+    private val boundsRadius = radius + 4 * Math.ulp(radius + BasicPen.maxRadius)
     private val hits = HashSet<Stroke>()
     private var hasPoint = false
     private var lastX = 0.0
     private var lastY = 0.0
     val hasHits get() = hits.isNotEmpty()
-    var previewBounds: InkBounds? = null
+    override var previewBounds: InkBounds? = null
         private set
     private var damage: InkBounds? = null
-    fun takeDamage(): InkBounds? = damage.also { damage = null }
+    override fun takeDamage(): InkBounds? = damage.also { damage = null }
     fun hides(stroke: Stroke): Boolean = stroke in hits
+    override fun preview(stroke: Stroke): Stroke? = stroke.takeUnless(::hides)
 
     /** Append a world position. The first is a tap; later positions sweep from the previous one. */
-    fun moveTo(x: Double, y: Double): Boolean = moveTo(x, y) { _, _ -> }
+    override fun moveTo(x: Double, y: Double): Boolean = moveTo(x, y) { _, _ -> }
 
     // The JVM audit observes actual exact tests. The empty observer in normal input compiles away.
     internal inline fun moveTo(x: Double, y: Double, beforeExactTest: (StrokeSample, StrokeSample) -> Unit): Boolean {
@@ -59,7 +60,7 @@ class StrokeEraser(private val document: StrokeDocument, private val radius: Dou
     }
 
     private inline fun touches(stroke: Stroke, overlaps: (StrokeSample, StrokeSample, Float) -> Boolean): Boolean {
-        BasicPen.replay(stroke.samples, dot = { p, width ->
+        BasicPen.replay(stroke.samples, stroke.size, stroke.breaks, dot = { p, width ->
             if (overlaps(p, p, width)) return true
         }, segment = { a, b, width ->
             if (overlaps(a, b, width)) return true
@@ -67,7 +68,7 @@ class StrokeEraser(private val document: StrokeDocument, private val radius: Dou
         return false
     }
 
-    fun commit(): Boolean = try {
+    override fun commit(): Boolean = try {
         document.erase(hits)
     } finally {
         cancel() // A refused edit also drops the pending preview.

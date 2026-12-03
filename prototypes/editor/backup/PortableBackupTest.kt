@@ -56,8 +56,8 @@ class PortableBackupTest {
         assertEquals(ramp, recovered[0].samples)
         assertEquals(farDot, recovered[1].samples)
         val widths = mutableListOf<Float>()
-        BasicPen.replay(recovered[0].samples, { p, w -> assertEquals(ramp[0], p); widths.add(w) },
-            { a, b, w -> assertEquals(ramp[widths.size - 1], a); assertEquals(ramp[widths.size], b); widths.add(w) })
+        BasicPen.replay(recovered[0].samples, dot = { p, w -> assertEquals(ramp[0], p); widths.add(w) },
+            segment = { a, b, w -> assertEquals(ramp[widths.size - 1], a); assertEquals(ramp[widths.size], b); widths.add(w) })
         assertEquals(listOf(2f, 4f, 6f), widths)
         assertEquals(5L, recovered.addStroke(ramp).id) // Erased ID 4 stays allocated.
         Checkpoint.save(copy, 7L, recovered.snapshot())
@@ -75,7 +75,7 @@ class PortableBackupTest {
             buf.edit()
             buf.putInt(bytes.size - 4, CRC32().apply { update(bytes, 0, bytes.size - 4) }.value.toInt())
         }
-        val unknown = altered { putInt(4, 1) }
+        val unknown = altered { putInt(4, 2) }
         assertThrows(Draft0.UnsupportedVersion::class.java) { PortableBackup.restore(copy) { unknown.inputStream() } }
         for (bad in listOf(good.copyOf(0), good.copyOf(53), good.copyOf(good.size - 1), good + 0,
             good.copyOf().apply { this[lastIndex]++ }, altered { putInt(0, 12) },
@@ -92,6 +92,21 @@ class PortableBackupTest {
             assertNull(Checkpoint.recover(copy))
         }
         assertEquals(7L, PortableBackup.restore(copy) { good.inputStream() })
+    }
+
+    @Test fun styledBackupKeepsRawPressureAndContourBreaks() {
+        val size = org.sketchfield.core.ink.PenSize.THICK
+        val stroke = org.sketchfield.core.document.Stroke(1, ramp, size, setOf(2))
+        val doc = StrokeDocument(1, 2, listOf(stroke))
+        val backup = ByteArrayOutputStream()
+        PortableBackup.export(doc.snapshot(), { backup.toByteArray().inputStream() }, { backup })
+        assertEquals(1, ByteBuffer.wrap(backup.toByteArray()).getInt(4))
+        val copy = temp.newFolder().toPath()
+        assertEquals(1L, PortableBackup.restore(copy) { backup.toByteArray().inputStream() })
+        val reopened = Checkpoint.recover(copy)!![0]
+        assertEquals(size, reopened.size)
+        assertEquals(setOf(2), reopened.breaks)
+        assertEquals(ramp, reopened.samples)
     }
 
     @Test fun oversizedSavedSnapshotDoesNotOpenTheDestination() {

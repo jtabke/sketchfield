@@ -51,6 +51,7 @@ class SketchbookCheck : RedrawCheck() {
                 "view-png" -> checkViewPng()
                 "nib-tools" -> checkNibTools()
                 "shape-tools" -> checkShapeTools()
+                "brush-cut" -> checkBrushCut()
                 "live-surface" -> checkLiveSurface()
                 "last-view", "last-view-reopen" -> checkLastView(cold = phase == "last-view-reopen")
                 "rename", "rename-reopen" -> checkRename(cold = phase == "rename-reopen")
@@ -996,6 +997,71 @@ class SketchbookCheck : RedrawCheck() {
         check(verifyRevision(reopened, 7, 3, 2).strokes.single().samples == fitted.samples)
         expect("Rotated ink after erase, Undo and reopen", listOf(at(150, 240)), emptyList())
         return "Line drag; twist; two-finger double-tap Undo; held recognition; exact saved freehand Undo/Redo; rotated erase and reopen"
+    }
+
+    private fun checkBrushCut(): String {
+        val list = openBook()
+        val name = "Brush and cut"
+        val editor = create(name)
+        val box = bounds(editor, R.id.sheet)
+        main {
+            check(editor.window.statusBarColor == Color.WHITE)
+            val toolbar = editor.findViewById<View>(R.id.toolbar)
+            check((toolbar.background as android.graphics.drawable.ColorDrawable).color == Color.WHITE)
+            val appearance = checkNotNull(editor.window.insetsController).systemBarsAppearance
+            check(appearance and android.view.WindowInsetsController.APPEARANCE_LIGHT_STATUS_BARS != 0)
+        }
+        fun at(x: Int, y: Int) = Point(box.left + x, box.top + y)
+        fun openTools(activity: NamedEditorActivity, current: Int) {
+            val nameOfTool = targetContext.getString(R.string.editor_drawing_tool, text(current))
+            check(awaitTarget(nameOfTool, description = true).performAction(Node.ACTION_CLICK))
+            ui.await("drawing tools") { it.text == text(R.string.pen_thick) }
+            check(activity.findViewById<View>(R.id.drawing_tool).isShown)
+        }
+        fun choose(current: Int, label: Int) {
+            openTools(editor, current)
+            selectTarget(text(label))
+            ui.awaitEditor(editor)
+        }
+        choose(R.string.sketchbook_pen, R.string.pen_thick)
+        val a = at(70, 130)
+        val b = at(240, 130)
+        val left = at(83, 130)
+        val right = at(225, 130)
+        val middle = at(155, 130)
+        editAndSave(editor) { contact(NIB, a, b) }
+        val original = verifyRevision(editor, 1, 2, 1).strokes.single()
+        check(original.size == org.sketchfield.core.ink.PenSize.THICK && original.breaks.isEmpty())
+        check(original.samples.size == 2 && original.samples.all { it.pressure == 1f })
+        expect("Thick preset is wider than medium", listOf(at(155, 134)), emptyList())
+        choose(R.string.sketchbook_pen, R.string.sketchbook_partial_erase)
+        val events = SheetEvents(editor)
+        val down = Pointer(9, NIB, at(155, 90))
+        val up = down.copy(p = at(155, 168))
+        events.send(MotionEvent.ACTION_DOWN, down)
+        events.send(MotionEvent.ACTION_MOVE, up)
+        expect("Cut previews only the swept part", listOf(left, right), listOf(middle))
+        check(main { page(editor).document?.revision == 1L })
+        events.send(MotionEvent.ACTION_CANCEL, up)
+        expect("Cancel restores the intact line", listOf(left, middle, right), emptyList())
+        editAndSave(editor) { contact(NIB, down.p, up.p) }
+        val cut = verifyRevision(editor, 2, 2, 1).strokes.single()
+        check(cut.breaks == setOf(2) && cut.size == original.size)
+        editAndSave(editor) { ui.undo(editor) }
+        val undo = verifyRevision(editor, 3, 2, 1).strokes.single()
+        check(undo.samples == original.samples && undo.breaks.isEmpty() && undo.size == original.size)
+        editAndSave(editor) { ui.redo(editor) }
+        returnToList(editor, list)
+        val reopened = open(NamedEditorActivity::class.java) { selectTarget(name) }
+        checkEditor(reopened, name, R.string.saved)
+        val persisted = verifyRevision(reopened, 4, 2, 1).strokes.single()
+        check(persisted.samples == cut.samples && persisted.breaks == cut.breaks && persisted.size == cut.size)
+        expect("Gap and thick ends survive reopen", listOf(left, right, at(90, 134)), listOf(middle))
+        openTools(reopened, R.string.sketchbook_pen)
+        toolChoice(R.string.pen_thick, checked = true)
+        selectTarget(text(R.string.pen_medium)) // Leave the other workflows at their default.
+        ui.awaitEditor(reopened)
+        return "white chrome; thick ink retains raw pressure; partial erase preview, cancel, exact Undo/Redo and Saved reopen"
     }
 
     private fun toolChoice(label: Int, checked: Boolean): Node {

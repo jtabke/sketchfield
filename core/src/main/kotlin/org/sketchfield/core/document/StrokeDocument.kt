@@ -2,13 +2,18 @@ package org.sketchfield.core.document
 
 import org.sketchfield.core.ink.BasicPen
 import org.sketchfield.core.ink.InkBounds
+import org.sketchfield.core.ink.PenSize
 import org.sketchfield.core.ink.StrokeSample
 import java.util.Collections
 
 /** Stable identity within one document. Only the list needs a snapshot: its samples are values. */
-class Stroke(val id: Long, input: List<StrokeSample>) {
+class Stroke(val id: Long, input: List<StrokeSample>, val size: PenSize = PenSize.MEDIUM,
+    contourBreaks: Set<Int> = emptySet()) {
     val samples: List<StrokeSample> = Collections.unmodifiableList(ArrayList(input))
-    val inkBounds = BasicPen.bounds(samples)
+    val breaks: Set<Int> = if (contourBreaks.isEmpty()) emptySet()
+        else Collections.unmodifiableSet(LinkedHashSet(contourBreaks.sorted()))
+    init { require(breaks.all { it in 1 until samples.size }) }
+    val inkBounds = BasicPen.bounds(samples, size)
 }
 
 /** A stable painter-order key, not the current list index and not the stroke ID. */
@@ -17,9 +22,11 @@ data class PlacedStroke(val order: Long, val stroke: Stroke)
 /** One completed revision. Undo and Redo describe the effect actually applied, not its history entry. */
 class StrokeDelta internal constructor(
     val base: Long, val revision: Long, val nextId: Long,
-    val inserts: Boolean, touched: List<PlacedStroke>, val replaces: Boolean = false,
+    val inserts: Boolean, touched: List<PlacedStroke>, removed: List<PlacedStroke> = emptyList(),
 ) {
     val touched: List<PlacedStroke> = Collections.unmodifiableList(ArrayList(touched))
+    val removed: List<PlacedStroke> = if (removed.isEmpty()) emptyList()
+        else Collections.unmodifiableList(ArrayList(removed))
 }
 
 /** Committed strokes are in painter order. History keeps edit deltas, never copies of the samples. */
@@ -123,21 +130,21 @@ class StrokeDocument() {
     }
 
     /** Commit once at lift. The caller can immediately clear and reuse its input buffer. */
-    fun addStroke(samples: List<StrokeSample>): Stroke {
+    fun addStroke(samples: List<StrokeSample>, size: PenSize = PenSize.MEDIUM): Stroke {
         require(samples.isNotEmpty()) { "An empty gesture is not a stroke" }
         check(nextId < Long.MAX_VALUE) { "Stroke IDs exhausted" }
-        val stroke = Stroke(nextId, samples)
+        val stroke = Stroke(nextId, samples, size)
         // Seed keys are below the seed revision. A newly appended mark uses its *base* revision.
         commit(Add(stroke, revision), nextId + 1)
         return stroke
     }
 
     /** One persisted add; session Undo steps back through the original ink, then removes it. */
-    fun addRecognizedStroke(original: List<StrokeSample>, fitted: List<StrokeSample>) {
+    fun addRecognizedStroke(original: List<StrokeSample>, fitted: List<StrokeSample>, size: PenSize = PenSize.MEDIUM) {
         require(original.isNotEmpty() && fitted.isNotEmpty())
         check(nextId < Long.MAX_VALUE)
-        val raw = Stroke(nextId, original)
-        val shape = Stroke(nextId, fitted)
+        val raw = Stroke(nextId, original, size)
+        val shape = Stroke(nextId, fitted, size)
         val key = revision
         change(Add(shape, key), true, nextId + 1) {
             if (canRedo) history.subList(cursor, history.size).clear()
@@ -162,17 +169,33 @@ class StrokeDocument() {
         return true
     }
 
+    internal fun clip(replacements: Map<Stroke, Stroke?>): Boolean {
+        if (replacements.isEmpty()) return false
+        val changes = replacements.mapNotNull { (original, clipped) ->
+            val key = spatial.keyOrNull(original) ?: return@mapNotNull null
+            val index = strokes.binarySearchBy(key, selector = spatial::key)
+            check(index >= 0 && strokes[index] === original && (clipped == null || clipped.id == original.id))
+            CutRow(index, PlacedStroke(key, original), clipped?.let { PlacedStroke(key, it) })
+        }.sortedBy { it.index }
+        if (changes.isEmpty()) return false
+        commit(Cut(changes))
+        return true
+    }
+
     private inline fun change(edit: Edit, inserts: Boolean, allocated: Long = nextId, advanceHistory: () -> Unit) {
         check(revision < Long.MAX_VALUE) { "Document revisions exhausted" }
         val recorder = recording
         val touched = edit.touched(inserts)
-        val replaces = edit is Substitute
-        val delta = recorder?.let { StrokeDelta(revision, revision + 1, allocated, inserts || replaces, touched, replaces) }
+        val replaced = edit.replaced(inserts)
+        val delta = recorder?.let {
+            StrokeDelta(revision, revision + 1, allocated, edit.writesRows(inserts), touched, replaced)
+        }
         if (delta != null && !recorder.admit(delta)) throw Refused()
         edit.apply(this, inserts)
-        var damage = touched.first().stroke.inkBounds
+        var damage = (touched.firstOrNull() ?: replaced.first()).stroke.inkBounds
         for (i in 1 until touched.size) damage = damage.union(touched[i].stroke.inkBounds)
-        lastEditBounds = if (edit is Substitute) damage.union(edit.touched(!inserts).single().stroke.inkBounds) else damage
+        for (i in (if (touched.isEmpty()) 1 else 0) until replaced.size) damage = damage.union(replaced[i].stroke.inkBounds)
+        lastEditBounds = damage
         advanceHistory()
         nextId = allocated
         revision++
@@ -215,6 +238,8 @@ class StrokeDocument() {
         val forwardInserts: Boolean
         fun apply(document: StrokeDocument, inserts: Boolean)
         fun touched(inserts: Boolean): List<PlacedStroke>
+        fun replaced(inserts: Boolean): List<PlacedStroke> = emptyList()
+        fun writesRows(inserts: Boolean): Boolean = inserts
     }
 
     private class Add(val stroke: Stroke, val order: Long) : Edit {
@@ -237,6 +262,37 @@ class StrokeDocument() {
         }
 
         override fun touched(inserts: Boolean) = listOf(PlacedStroke(order, if (inserts) shape else raw))
+        override fun replaced(inserts: Boolean) = touched(!inserts)
+        override fun writesRows(inserts: Boolean) = true
+    }
+
+    private data class CutRow(val index: Int, val original: PlacedStroke, val clipped: PlacedStroke?)
+
+    private class Cut(val rows: List<CutRow>) : Edit {
+        override val forwardInserts = true
+        private val clippedIndices = IntArray(rows.size)
+        init {
+            var deleted = 0
+            rows.forEachIndexed { i, row ->
+                clippedIndices[i] = row.index - deleted
+                if (row.clipped == null) deleted++
+            }
+        }
+
+        override fun apply(document: StrokeDocument, inserts: Boolean) {
+            for (i in rows.indices.reversed()) {
+                if (inserts) document.remove(rows[i].index)
+                else if (rows[i].clipped != null) document.remove(clippedIndices[i])
+            }
+            rows.forEachIndexed { i, row ->
+                val target = if (inserts) row.clipped else row.original
+                if (target != null) document.insert(if (inserts) clippedIndices[i] else row.index, target.stroke, target.order)
+            }
+        }
+
+        override fun touched(inserts: Boolean) = if (inserts) rows.mapNotNull { it.clipped } else rows.map { it.original }
+        override fun replaced(inserts: Boolean) = touched(!inserts)
+        override fun writesRows(inserts: Boolean) = true
     }
 
     // The index is for in-memory reversal; the key belongs to the store, even after other erases.

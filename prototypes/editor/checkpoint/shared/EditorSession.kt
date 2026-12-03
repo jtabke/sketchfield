@@ -34,6 +34,15 @@ internal class EditorSession(
         }
     }
 
+    // OPEN_FAILED is safe to leave: no editable document was installed. In all other
+    // failure states the current live revision still needs its writer and Retry.
+    private val atSaveBoundary get() = !busy && when (status) {
+        Status.NEW, Status.SAVED, Status.OPEN_FAILED -> true
+        else -> false
+    }
+
+    val canRelease get() = attached == null && atSaveBoundary
+
     init { open() }
 
     fun attach(render: (Attachment) -> Unit): Attachment {
@@ -47,6 +56,7 @@ internal class EditorSession(
 
     inner class Attachment internal constructor(private val render: (Attachment) -> Unit) {
         val status get() = if (attached === this) this@EditorSession.status else Status.INACTIVE
+        val canLeave get() = attached === this && atSaveBoundary
         // For replay and erase preview. All mutations must go through edit, including erase commit.
         val document get() = if (attached === this) this@EditorSession.document else null
 

@@ -34,6 +34,7 @@ internal class EditorToolbar(context: Context, attrs: AttributeSet) : LinearLayo
         }
     }
     private var identity = R.string.temporary_sketch
+    private var namedTitle: CharSequence? = null
     private var penLabel: CharSequence? = null
     private var state = Status.OPENING
     private var compactReceipt = true
@@ -69,13 +70,19 @@ internal class EditorToolbar(context: Context, attrs: AttributeSet) : LinearLayo
         updateTitle()
     }
 
+    fun showNamedTitle(name: String) {
+        namedTitle = resources.getString(R.string.sketchbook_editor_title, name, resources.getText(R.string.temporary_sketch))
+        lastWidthSpec = -1
+        updateTitle()
+    }
+
     fun showPenLabel(label: Int?) {
         penLabel = label?.let(resources::getText)
         updateTitle()
     }
 
     private fun updateTitle() {
-        val text = titleText(identity, penLabel)
+        val text = namedTitle ?: titleText(identity, penLabel)
         if (!TextUtils.equals(title.text, text)) title.text = text
     }
 
@@ -124,7 +131,8 @@ internal class EditorToolbar(context: Context, attrs: AttributeSet) : LinearLayo
         if (lastWidthSpec != widthMeasureSpec) {
             lastWidthSpec = widthMeasureSpec
             val actionWidth = (0 until actions.childCount).sumOf { actions.getChildAt(it).layoutParams.width }
-            val titleWidth = title.preferredWidth(titles)
+            val titleLabels = namedTitle?.let { listOf(it) } ?: titles
+            val titleWidth = title.preferredWidth(titleLabels)
             val fullReceiptWidth = receipt.preferredWidth(labels.values)
             val available = if (MeasureSpec.getMode(widthMeasureSpec) == MeasureSpec.UNSPECIFIED) {
                 actionWidth + titleWidth + fullReceiptWidth
@@ -141,7 +149,7 @@ internal class EditorToolbar(context: Context, attrs: AttributeSet) : LinearLayo
             val beside = actionWidth + titleWidth + receiptWidth <= available
             start.orientation = if (beside) HORIZONTAL else VERTICAL
             val left = if (beside) titleWidth else maxOf(actionWidth, available - receiptWidth)
-            title.reserve(left, titles)
+            title.reserve(left, titleLabels)
             val rest = available - left - (if (beside) actionWidth else 0)
             receipt.reserve(minOf(receiptWidth, maxOf(receipt.minWidth, rest)), texts)
             updateReceiptText()

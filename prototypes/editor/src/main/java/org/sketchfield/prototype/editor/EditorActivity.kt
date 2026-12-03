@@ -16,8 +16,9 @@ import org.sketchfield.prototype.checkpoint.EditorSession.Status
 
 open class EditorActivity : Activity() {
     internal open val slot = Sheet.ORIGINAL
+    internal open val namedSketch: Sketchbook.Entry? get() = null
     private val app get() = application as EditorApplication
-    private val trial get() = if (slot == Sheet.ORIGINAL) app.editDispatchTrial else null
+    private val trial get() = if (slot == Sheet.ORIGINAL && namedSketch == null) app.editDispatchTrial else null
     private var picker = 0
     private var exportRevision = -1L
     private lateinit var sheet: EditorPane
@@ -35,6 +36,7 @@ open class EditorActivity : Activity() {
         overview.setOnClickListener { sheet.overview() }
         undo = findViewById(R.id.undo)
         if (slot == Sheet.RECOVERED) toolbar.showRecoveredTitle()
+        namedSketch?.let { toolbar.showNamedTitle(it.title) }
         picker = savedInstanceState?.getInt("picker") ?: 0
         exportRevision = savedInstanceState?.getLong("exportRevision", -1L) ?: -1L
         findViewById<View>(R.id.more).setOnClickListener(::showMenu)
@@ -51,7 +53,15 @@ open class EditorActivity : Activity() {
                 isEnabled = editor.document?.canRedo == true
                 setOnMenuItemClickListener { history(StrokeDocument::redo); true }
             }
-            if (trial == null) {
+            if (namedSketch != null) {
+                add(R.string.sketchbook_return).setOnMenuItemClickListener { returnToSketchbook(); true }
+            } else if (trial == null) {
+                if (slot == Sheet.ORIGINAL && resources.getBoolean(R.bool.sketchbook_preview)) {
+                    add(R.string.sketchbook).setOnMenuItemClickListener {
+                        startActivity(Intent(this@EditorActivity, SketchbookActivity::class.java))
+                        true
+                    }
+                }
                 val transfers = app.backups
                 val revision = editor.document?.revision?.takeIf { editor.status == Status.SAVED }
                 val ready = !transfers.busy && picker == 0
@@ -143,9 +153,42 @@ open class EditorActivity : Activity() {
         toolbar.display(editor.status)
     }
 
+    internal fun returnToSketchbook() {
+        val sketch = namedSketch
+        val editor = attachment
+        if (sketch == null || editor == null || editor.status == Status.INACTIVE) {
+            finish()
+        } else if (editor.canLeave) {
+            sheet.cancelGesture()
+            editor.detach()
+            attachment = null
+            app.sketchbook.release(sketch)
+            finish()
+        } else {
+            val message = when (editor.status) {
+                Status.OPENING -> R.string.sketchbook_wait_open
+                Status.SAVE_FAILED, Status.STROKE_LIMIT -> R.string.sketchbook_wait_retry
+                else -> R.string.sketchbook_wait_saved
+            }
+            Toast.makeText(this, message, Toast.LENGTH_SHORT).show()
+        }
+    }
+
     override fun onResume() {
         super.onResume()
-        attachment = (if (slot == Sheet.ORIGINAL) trial ?: app.session else app.recoveredSession).attach(::render)
+        if (isFinishing) return
+        val sketch = namedSketch
+        val session = when {
+            sketch != null -> app.sketchbook.open(sketch)
+            slot == Sheet.RECOVERED -> app.recoveredSession
+            else -> trial ?: app.session
+        }
+        if (session == null) {
+            Toast.makeText(this, R.string.sketchbook_busy, Toast.LENGTH_LONG).show()
+            finish()
+            return
+        }
+        attachment = session.attach(::render)
         // A prior visit may have found the slot empty, before the user restored a copy.
         if (slot == Sheet.RECOVERED && attachment?.status == Status.OPEN_FAILED) attachment?.retry()
     }

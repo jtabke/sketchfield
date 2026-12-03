@@ -6,6 +6,7 @@ plugins {
 }
 
 val booxEditorLab = providers.gradleProperty("booxEditorLab").orNull == "true"
+val sketchbookCheck = providers.gradleProperty("sketchbookCheck").orNull == "true"
 
 android {
     namespace = "org.sketchfield.prototype.editor"
@@ -18,7 +19,8 @@ android {
         targetSdk = 34
         versionCode = 1
         versionName = "0.0.1-prototype"
-        testInstrumentationRunner = "org.sketchfield.prototype.editor.RedrawCheck"
+        val check = if (sketchbookCheck) "SketchbookCheck" else "RedrawCheck"
+        testInstrumentationRunner = "org.sketchfield.prototype.editor.$check"
     }
     if (booxEditorLab) {
         buildTypes.create("booxEditor") {

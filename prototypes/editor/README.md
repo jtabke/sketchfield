@@ -13,9 +13,50 @@ Open **Sketchfield** (the black ink S on white), not **Sketchfield Probe** or **
 3. Pan away or pinch with two fingers. Tap **Overview** (four corners around a line) to fit the marks.
 4. Wait for **Saved**, then leave with Back and reopen **Sketchfield**. The lines should still be there; tap **Overview** if they're out of view. If saving fails, tap the outlined **Save failed / Retry** control in the row and wait for **Saved** before leaving.
 
+### Sketchbook preview: named test sketches
+
+In the generic debug APK, launch into the original sheet as before. Choose **More actions → Sketchbook → New**, enter a name, then choose **Create**. Draw with the same pen tools. Wait for **Saved**, then use Back or **More actions → Return to Sketchbook**. Open a named sketch by tapping its title in the list. The toolbar shows the title and **Test only** beside or above the same strip of controls. The original and recovered slots stay separate, with their existing backup actions. Nothing is imported into the list.
+
+New publishes a trimmed, nonempty title (up to 32 UTF-16 code units) in its own private `no_backup/sketchbook-preview/<UUID>/` slot. The UUID, not the title, selects a fixed checkpoint directory. A title is published by atomic rename; interrupted creations without a published title do not appear. An empty sketch needs no ink checkpoint. List, title and ink I/O run off the UI thread. Ink still uses `PrototypeCheckpoint` and Draft 0.
+
+One named session stays bound to its slot until it can be released. A blank sketch or settled open failure can return immediately. If an edit is pending, Back stays on the sheet until **Saved**; then press Back again. If saving fails, follow the **Retry** receipt before returning. Rotation or going to the background does not redirect a pending save. Closing a named editor to the list releases its session; opening it again starts at 1× at the origin with no Undo/Redo history.
+
+**Limits:** use test marks only. There are no named-sketch backups, thumbnails, rename, delete, organization or migration. Duplicate titles are possible; use distinct names to tell the rows apart. A process kill can still lose unacknowledged ink. This is not evidence of power-loss survival, a tablet trial, or a change to the [Phase 0b gate](../../docs/roadmap.md#increments-and-exit-evidence). The BOOX build has no Sketchbook entry.
+
+#### Repeat the Sketchbook check
+
+From a fresh source archive with the pinned build cache, build both generic APKs. The flag selects only the [Sketchbook test runner](src/androidTestDebug/java/org/sketchfield/prototype/editor/SketchbookCheck.kt); the ordinary test runner stays the default without it.
+
+```sh
+./scripts/lab-build --offline -PsketchbookCheck=true :core:test :prototypes:editor:lintDebug \
+  :prototypes:editor:assembleDebug :prototypes:editor:assembleDebugAndroidTest
+```
+
+Use the [offline API 31/KVM setup](checkpoint/README.md#repeat-on-a-disposable-avd) with a **fresh** disposable AVD. In its final `docker exec`, run this instead of the cost check. Use the private adb server inside that container, not host adb. The test uses scratch checkpoints under the prototype package; do not clear app data to repeat it on another device.
+
+```bash
+set -euo pipefail
+d=(adb -s emulator-5554)
+[[ $("${d[@]}" emu avd name | tr -d '\r' | head -1) == "${AVD_NAME:?}" ]]
+"${d[@]}" install prototypes/editor/build/outputs/apk/debug/editor-debug.apk
+"${d[@]}" install prototypes/editor/build/outputs/apk/androidTest/debug/editor-debug-androidTest.apk
+app=org.sketchfield.prototype.editor
+for check in draw reopen backup-roundtrip backup-reopen; do
+  "${d[@]}" shell am force-stop "$app"
+  if "${d[@]}" shell pidof "$app"; then echo 'Target process still alive' >&2; exit 1; fi
+  result=$(timeout 110 "${d[@]}" shell am instrument -w -e check "$check" "$app.test/$app.SketchbookCheck")
+  printf '%s\n' "$result"
+  grep -q '^PASS:' <<< "$result"
+done
+```
+
+**Observed 2026-12-03, `4101789` plus this feature:** one offline API 31 x86_64/KVM AVD (`SE1A.220826.006.A1/10064458`, cached image `e4bd9fca37a3`, 720 × 1280, 240 dpi). The check created **Hinge / north** and **Bracket west** via the actual list and name dialog. It drew a line and a separate dot with Android stylus events. On the first lift the test called Back from the **Not saved** notification before the posted capture could run. The editor stayed open and later displayed **Saved**. After return, both sketches showed their own title and mark, not the other mark, in composed screen pixels. The same checks passed after force-stop, with no prototype PID before reopen and a different PID after launch. The original stayed blank while the named sketches changed. The titles, single control strip and list/open/return targets also passed the cold check at 320 dp / 2× text on the same AVD.
+
+The existing original-and-recovered [backup check](backup/README.md#repeat) passed through the real system pickers, including an editable restore and a cold reopen of both slots. Offline host tests and both debug lint tasks passed (zero errors); the cached BOOX APK built but was not installed. Local logs and APK hashes are in ignored `captures/sketchbook-preview-4101789-5GPTDc/` (`tested-avd-*.log`, `tested-cold-pids.log`, `tested-offline-build.log`, `tested-boox-build.log`, `tested-apks.sha256`).
+
 ### Autosave: one private checkpoint per sheet
 
-- **Open:** editing starts only after the worker checks the app’s private `no_backup/synthetic-sheet/sheet.sf-checkpoint`. No file means a new sheet with the **Use nib** prompt. A valid file restores the original marks, painter order and next ID. Activity recreation keeps the same session; a process restart restores the edits’ effects but starts with empty Undo/Redo history and the camera at the origin at 1×.
+- **Open:** editing starts only after the worker checks the app’s private checkpoint (`no_backup/synthetic-sheet/sheet.sf-checkpoint` for the original). No file means a new sheet with the **Use nib** prompt. A valid file restores the marks, painter order and next ID. Activity recreation keeps the same session; a process restart restores the edits’ effects but starts with empty Undo/Redo history and the camera at the origin at 1×.
 - **Edit:** each completed add, nonempty erase, Undo or Redo shows **Not saved**. Only the return from a successful whole-file replacement for the current revision changes it to **Saved**. Saved never includes a pen still down. A preview, cancel, miss, pan, pinch, Overview or idle screen does not request a save.
 - **Retry:** **Save failed / Retry** keeps the edited sheet on screen. Keep editing, or tap the failure receipt to save the latest state. If opening fails (including an unknown or truncated file), **Open failed / Retry** leaves editing off. Its Retry reads the file again; it does not reset or overwrite it.
 - **Close:** drawing does not wait for storage. Leaving the Activity does not flush it; wait for **Saved** before closing if you need the latest marks on reopen. Process death can lose unacknowledged edits. Autosave is not a power-loss guarantee or a backup. See the [checkpoint tests and limits](checkpoint/README.md).

@@ -165,6 +165,28 @@ internal class EditorSessionTest : SessionWorkerTest() {
         assertEquals(1, jobs)
     }
 
+    @Test fun leavingAndReleasingRequireTheDeliveredSaveBoundary() {
+        val session = start(temp.root.toPath())
+        val sheet = session.attach {}
+        assertFalse(sheet.canLeave) // Opening read pending.
+        step()
+        assertTrue(sheet.canLeave) // Blank slot, no edit.
+        assertFalse(session.canRelease) // Still attached.
+        sheet.edit { it.addStroke(line(1)) }
+        assertFalse(sheet.canLeave) // Capture pending.
+        sheet.detach()
+        assertFalse(session.canRelease)
+        step()
+        val receipt = next()
+        assertFalse(session.canRelease) // Write returned, but main has not received the acknowledgement.
+        val resumed = session.attach {}
+        assertFalse(resumed.canLeave)
+        receipt.run()
+        assertTrue(resumed.canLeave)
+        resumed.detach()
+        assertTrue(session.canRelease)
+    }
+
     @Test fun failedWriteRetainsLastFileAndLiveEditsUntilDeliberateRetry() {
         val directory = temp.root.toPath()
         val file = directory.resolve(PrototypeCheckpoint.NAME)
@@ -185,6 +207,7 @@ internal class EditorSessionTest : SessionWorkerTest() {
         assertEquals(UNSAVED, sheet.status)
         saveAndReceive()
         assertEquals(SAVE_FAILED, sheet.status)
+        assertFalse(sheet.canLeave)
         assertEquals(1L, session.acknowledged)
         assertEquals(line(2), sheet.document!![1].samples)
         fail.set(false)
@@ -223,6 +246,7 @@ internal class EditorSessionTest : SessionWorkerTest() {
                 sheet.edit { fail("Writable during recovery") }
                 step()
                 assertEquals(OPEN_FAILED, sheet.status)
+                assertTrue(sheet.canLeave)
                 assertNull(sheet.document)
                 sheet.edit { fail("Writable after blocked recovery") }
                 assertNull(session.acknowledged)

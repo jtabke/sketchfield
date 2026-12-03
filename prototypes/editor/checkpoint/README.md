@@ -161,3 +161,42 @@ docker exec "$cid" bash -euc '
 )
 ```
 </details>
+
+## Matched Android writer check: checkpoint vs SQLite
+
+**On the API 31 AVD, W2's one-dot write took 174.926 ms p95 with the checkpoint and 0.992 ms with SQLite.** This is evidence to try an Activity delta writer, not to migrate the editor or pass the lift-to-Saved gate.
+
+The [opt-in test](../src/androidTest/java/org/sketchfield/prototype/editor/StorageWriteCheck.kt) runs both stores on one ordered worker, in private temporary files on the same `/data` ext4 filesystem. The [SQLite adapter](../src/androidTest/java/org/sketchfield/prototype/editor/SqliteStrokeStore.kt) follows [tldraw's changed-record transaction](https://github.com/tldraw/tldraw/blob/16dc977d8c88f294a1769c60e9343817d15730c9/packages/editor/src/lib/utils/sync/LocalIndexedDb.ts#L203-L247), not its browser sync or failure behavior. One transaction checks the committed base, inserts or deletes the touched stroke rows, and updates the revision and allocator. Each stroke has an explicit painter-order key and one binary sample blob. The worker returns a receipt only after `endTransaction()` succeeds.
+
+**Matched workload:** hash-checked seed-31 W1/W2 (1,000 / 10,000 strokes × 64 samples; same 100 home strokes in 512 × 512). Both stores commit the same two-sample dot at (320, 360). A real Undo commits to both stores before the next pair, removing the dot without reusing its ID. Revisions advance by two per pair. Four unscored warm-up pairs and 20 scored add pairs per size; alternate which writer goes first, starting with checkpoint for W1 and SQLite for W2.
+
+**Clocks:** writer-only starts with a prepared capture or delta. It includes the real `PrototypeCheckpoint.save` (including its own old-file decode/validation, write, verify, rename and lock release) or a real SQLite transaction (including sample encoding and commit). The separate prep clock measures `snapshot()` for checkpoint or construction of the touched-record delta for SQLite, on the test worker. Sum is calculated per trial before ranking. Seed/setup, old-state equality checks, edits and Undo reset, reopen and exact comparison are outside both clocks. There is no Activity, input injection, camera change or drawing in this check. Elapsed uses `elapsedRealtimeNanos`; CPU uses `threadCpuTimeNanos`. Nearest-rank p50 / p95 in ms:
+
+| Span | W1 checkpoint | W1 SQLite | W2 checkpoint | W2 SQLite |
+| --- | ---: | ---: | ---: | ---: |
+| **Writer elapsed** | **16.385 / 18.257** | **0.407 / 0.620** | **173.019 / 174.926** | **0.459 / 0.992** |
+| Writer CPU | 16.330 / 18.134 | 0.164 / 0.259 | 172.583 / 174.478 | 0.183 / 0.308 |
+| Prep elapsed | 0.004 / 0.008 | 0.004 / 0.008 | 0.018 / 0.025 | 0.007 / 0.008 |
+| Prep CPU | 0.004 / 0.007 | 0.003 / 0.005 | 0.016 / 0.023 | 0.007 / 0.008 |
+| Prep + writer elapsed | 16.389 / 18.261 | 0.411 / 0.624 | 173.044 / 174.942 | 0.465 / 0.999 |
+| Prep + writer CPU | 16.333 / 18.138 | 0.167 / 0.265 | 172.601 / 174.493 | 0.190 / 0.314 |
+
+**Work touched:** each SQLite add inserts one stroke and updates one metadata row: 56 sample bytes, 88 logical value bytes including ID, order, revision and next ID (four 64-bit values). The actual published checkpoints were 1,804,100 / 18,040,100 bytes. Each unscored Undo deletes one stroke and updates one metadata row (16 new logical value bytes, no sample encoding) or rewrites 1,804,032 / 18,040,032 checkpoint bytes. Logical payload, file sizes and row counts do not measure OS writes, SQLite pages, indexes or journal I/O.
+
+**Exact reopen:** both stores matched the seeded data, last add, and final Undo, including all original sample bits, IDs in painter order, revision and next ID (1048 / 1025, 10048 / 10025 after Undo). The small SQLite stream closes and reopens after real add/Undo/Redo and after erasing two nonadjacent strokes, Undo and Redo. Its ID order is not sorted. A stale base and an injected exception after applying the add and its metadata but before commit left the old records, allocator and last receipt intact; retry committed the same add.
+
+**Settings and limits:** observed SQLite **3.32.2**, journal **WAL**, `synchronous=2` (**FULL**) on the writer. No change to automatic checkpoint policy; any work before transaction return is timed, later WAL maintenance and connection close are not. The checkpoint is unchanged and does not fsync. These timings do not compare equivalent durability, measure sustained WAL behavior or establish power-loss safety. The injected rollback is neither ENOSPC nor process death. Next gate: actual Activity delta dispatch and receipt timing under writes, SQLite ENOSPC and kill before/after receipt, and reopen/WAL maintenance under a longer stream. No GPU, pen or panel timings.
+
+### Repeat the matched write check
+
+The run used the same [cached API 31 profile](#repeat-on-a-disposable-avd) as the cost check: official default x86_64 r3 (`SE1A.220826.006.A1/10064458`), Emulator 37.3.10, KVM / SwiftShader, 2 guest cores, 2048 MiB, 720 × 1280 at 240 dpi, Ryzen 9 7900X host. App source is unchanged from `046ec21`. Pinned offline app/test APK SHA-256: `04b12c094d917d3f92f599dd025ef601be407253e542cd0d060d76273e394d98` / `a5fcbaf2495dcd09b8dfe8123458bf9e1a517a5f4a4b80382c6d0960dcfa90af`.
+
+Build in a scratch archive so existing APKs stay intact. Use only the cached build image and dependencies:
+
+```sh
+scratch=$(mktemp -d)
+git archive HEAD | tar -x -C "$scratch"
+(cd "$scratch" && ./scripts/lab-build --offline :prototypes:editor:assembleDebug :prototypes:editor:assembleDebugAndroidTest)
+```
+
+From `$scratch`, use the [same offline Docker AVD recipe](#repeat-on-a-disposable-avd) with `storage-write` in place of the final `checkpoint-cost` argument. It prints the sample counts, fixture hashes, writer settings, times and exact audit result. No host adb, no default timing loop and no absolute time assertion.

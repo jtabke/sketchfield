@@ -80,6 +80,7 @@ open class RedrawCheck : Instrumentation() {
                 "checkpoint-open" -> checkOpenFailure(scratch())
                 "cost-seed", "cost-save", "cost-save-label", "cost-save-settled", "cost-cold", "cost-writer" ->
                     checkCheckpointCost(mode, size) { sendStatus(0, message(it)) }
+                "storage-write" -> checkStorageWrites(targetContext) { sendStatus(0, message(it)) }
                 else -> error("Unknown editor check")
             }
             finish(Activity.RESULT_OK, message("PASS: $pass"))

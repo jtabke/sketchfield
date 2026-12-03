@@ -12,7 +12,6 @@ internal object BooxHandwritingAccess {
     // Notable enables every hidden API; this build does not.
     private val methods = listOf(
         "setScreenHandWritingPenState(I)V",
-        "getPenState()I",
         "setStrokeStyle(I)V",
         "setStrokeColor(I)V",
         "setStrokeWidth(F)V",

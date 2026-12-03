@@ -9,7 +9,6 @@ import com.onyx.android.sdk.device.SDMDevice
 import com.onyx.android.sdk.pen.EpdPenManager
 
 internal interface DirectEdge {
-    fun state(): Int
     fun start(host: View, width: Float, argb: Int)
     fun first(host: View, x: Float, y: Float, width: Float, pressure: Float)
     fun point(host: View, x: Float, y: Float, pressure: Float)
@@ -42,7 +41,6 @@ internal fun sdkDirectSelection(): DirectSelection {
 
 internal class BooxDirectEdge : DirectEdge {
     private val pen = EpdPenManager()
-    override fun state() = EpdController.getPenState()
     override fun start(host: View, width: Float, argb: Int) {
         pen.setHostView(host)
         pen.startDrawing()

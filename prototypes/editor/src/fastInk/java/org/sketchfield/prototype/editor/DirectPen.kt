@@ -59,9 +59,7 @@ private class DirectPen(private val sheet: EditorSheet, private val selection: D
     private var androidLifts = 0L
     private var fallbackTips = 0L
     private var reason = if (androidOnly) "unavailable" else "ready"
-    private var before: Int? = null
-    private var during: Int? = null
-    private var after: Int? = null
+    private val batch = StylusSampleBatch()
 
     init {
         scene?.let { sheet.addView(it, FrameLayout.LayoutParams(-1, -1)) }
@@ -124,17 +122,12 @@ private class DirectPen(private val sheet: EditorSheet, private val selection: D
         return !active || origin.contentEquals(current)
     }
 
-    private fun validBatch(e: MotionEvent): Boolean {
-        if (e.pointerCount != 1 || e.getToolType(0) != MotionEvent.TOOL_TYPE_STYLUS ||
-            e.buttonState != 0 || (Build.VERSION.SDK_INT >= 33 && e.flags and MotionEvent.FLAG_CANCELED != 0)) return false
-        // Use the widest replay cap for every sample, including those in a batched MOVE.
-        fun inside(x: Float, y: Float, p: Float) = x >= capInset && x < sheet.width - capInset &&
-            y >= capInset && y < sheet.height - capInset && p.isFinite()
-        for (h in 0 until e.historySize) {
-            if (!inside(e.getHistoricalX(0, h), e.getHistoricalY(0, h), e.getHistoricalPressure(0, h))) return false
-        }
-        return inside(e.x, e.y, e.pressure)
-    }
+    private fun canForward(e: MotionEvent): Boolean =
+        e.pointerCount == 1 && e.getToolType(0) == MotionEvent.TOOL_TYPE_STYLUS &&
+            e.buttonState == 0 && (Build.VERSION.SDK_INT < 33 || e.flags and MotionEvent.FLAG_CANCELED == 0)
+
+    private fun prepareForFirmware(event: MotionEvent): Boolean =
+        canForward(event) && batch.capture(event, capInset, sheet.width, sheet.height)
 
     override fun touch(event: MotionEvent): Boolean {
         val action = event.actionMasked
@@ -148,11 +141,11 @@ private class DirectPen(private val sheet: EditorSheet, private val selection: D
             stream = event.downTime
         }
         if (!resumed || menu || !sheet.hasWindowFocus() || stream != event.downTime) return true
+        batch.clear()
         if (down) {
             if (event.getToolType(0) == MotionEvent.TOOL_TYPE_STYLUS) {
                 epoch++
                 starts = 0; firsts = 0; points = 0; ups = 0; stops = 0
-                before = null; during = null; after = null
             }
             val scale = sheet.page.camera.scale
             val size = sheet.page.penSize
@@ -163,7 +156,7 @@ private class DirectPen(private val sheet: EditorSheet, private val selection: D
             capInset = (BasicPen.width(1f, size, style) * scale / 2).toFloat()
             val compatible = sessionBrush?.let { it.width == width && it.argb == color && it.fixedPressure == fixed } == true
             if (active && !compatible) release("brush-changed")
-            if (!androidOnly && (active || scene?.ready == true) && eligibleHost() && validBatch(event)) {
+            if (!androidOnly && (active || scene?.ready == true) && eligibleHost() && prepareForFirmware(event)) {
                 start(event, width, color, fixed)
             } else {
                 release("handoff-for-input") // Pan, eraser, or an ineligible stylus.
@@ -178,16 +171,16 @@ private class DirectPen(private val sheet: EditorSheet, private val selection: D
             }
         } else if (contact) {
             if ((!lift && action != MotionEvent.ACTION_MOVE) || !eligibleHost() ||
-                event.getPointerId(0) != id || !validBatch(event)) {
+                event.getPointerId(0) != id || !prepareForFirmware(event)) {
                 release(if (action == MotionEvent.ACTION_CANCEL) "cancel" else "interrupted-batch")
             } else {
-                sendBatch(event)
+                sendBatch(lift)
                 if (lift && contact) finishContact() // Keep display ownership for a fast recontact.
             }
         }
         val doc = sheet.page.document
         val count = doc?.strokeCount
-        val consumed = sheet.page.touch(event)
+        val consumed = sheet.page.touch(event, batch.takeIf { it.size != 0 })
         if (lift) {
             val committed = count != null && doc.strokeCount == count + 1
             if (committed) androidLifts++
@@ -210,16 +203,14 @@ private class DirectPen(private val sheet: EditorSheet, private val selection: D
         id = e.getPointerId(0)
         if (!active) {
             current.copyInto(origin)
-            before = readState()
             active = true // Own cleanup even if START partially succeeds.
             sessionBrush = Brush(width, color, fixedPressure)
             starts++
             if (!request("start") { pen.start(host, width, color) }) { release("start-error"); return }
-            during = readState()
         }
-        val x = if (e.historySize == 0) e.x else e.getHistoricalX(0, 0)
-        val y = if (e.historySize == 0) e.y else e.getHistoricalY(0, 0)
-        val pressure = if (e.historySize == 0) e.pressure else e.getHistoricalPressure(0, 0)
+        val x = batch.x(0)
+        val y = batch.y(0)
+        val pressure = batch.pressure(0)
         needsUp = true
         firsts++
         if (!request("moveTo") { pen.first(host, x, y, width, previewPressure(pressure)) }) {
@@ -229,29 +220,23 @@ private class DirectPen(private val sheet: EditorSheet, private val selection: D
         lastSentX = x
         lastSentY = y
         reason = "drawing-requested"
-        if (e.historySize > 0) sendBatch(e, 1)
+        if (batch.size > 1) sendBatch(lift = false, start = 1)
     }
 
     private fun previewPressure(input: Float) =
         if (sessionBrush?.fixedPressure == true) .5f else input.coerceIn(0f, 1f)
 
-    private fun sendBatch(e: MotionEvent, fromHistory: Int = 0) {
+    private fun sendBatch(lift: Boolean, start: Int = 0) {
         val pen = edge ?: return
         val host = checkNotNull(scene)
         if (!request("quadTo") {
-            for (h in fromHistory until e.historySize) {
-                lastSentX = e.getHistoricalX(0, h)
-                lastSentY = e.getHistoricalY(0, h)
+            for (i in start until batch.size) {
+                val x = batch.x(i)
+                val y = batch.y(i)
+                // Skip a stationary terminal point only in firmware. Keep it in the document.
+                if (lift && i == batch.size - 1 && x == lastSentX && y == lastSentY) continue
                 points++
-                pen.point(host, lastSentX, lastSentY, previewPressure(e.getHistoricalPressure(0, h)))
-            }
-            val x = e.x
-            val y = e.y
-            // A stationary lift adds no segment. Skip that extra firmware command, but keep
-            // the raw UP sample for the editable stroke and send genuine terminal movement.
-            if (e.actionMasked != MotionEvent.ACTION_UP || x != lastSentX || y != lastSentY) {
-                points++
-                pen.point(host, x, y, previewPressure(e.pressure))
+                pen.point(host, x, y, previewPressure(batch.pressure(i)))
                 lastSentX = x
                 lastSentY = y
             }
@@ -280,7 +265,6 @@ private class DirectPen(private val sheet: EditorSheet, private val selection: D
         request("pause") { pen.pause() }
         stops++
         request("stop") { pen.stop() }
-        after = readState()
         active = false
         sessionBrush = null
         id = MotionEvent.INVALID_POINTER_ID
@@ -310,16 +294,12 @@ private class DirectPen(private val sheet: EditorSheet, private val selection: D
         failed = failed?.let { "$it,$detail" } ?: detail
     }
 
-    // The SDK can return zero for unavailable firmware queries. Never use this value as a gate.
-    private fun readState(): Int? = try { edge?.state() }
-        catch (_: Exception) { null } catch (_: LinkageError) { null }
-
     override fun diagnostics() = "sf-direct-pen capability=${selection.capability} backend=" +
         (if (androidOnly) "android-fallback" else "boox-direct") +
         " epoch=$epoch active=$active contact=$contact frameReady=${scene?.ready == true} reason=$reason failure=${failed ?: "none"}" +
         " scenePosts=${scene?.posts ?: 0} partialPosts=${scene?.partialRequests ?: 0}" +
         " startReq=$starts moveToReq=$firsts quadReq=$points upReq=$ups stopReq=$stops" +
-        " sdkState(before/drawing/stopped)=$before/$during/$after fallbackTips=$fallbackTips" +
+        " fallbackTips=$fallbackTips" +
         " androidLifts=$androidLifts finalOwner=android panel=unverified"
 
     private companion object {

@@ -28,6 +28,7 @@ class FastInkCheck : Instrumentation() {
 
     override fun onStart() {
         try {
+            checkBatchCapture()
             checkFlow()
             finish(Activity.RESULT_OK, Bundle().apply {
                 putString("stream", "PASS: SDK linkage; pressure history; recontact on isolated ink surface; colored native requests; incremental translucent preview; Saved during ownership; partial replay; lifecycle/error cleanup; SQLite reopen (no panel)\n")
@@ -37,11 +38,37 @@ class FastInkCheck : Instrumentation() {
         }
     }
 
+    private fun checkBatchCapture() {
+        val captured = StylusSampleBatch()
+        val at = SystemClock.uptimeMillis()
+        val prop = MotionEvent.PointerProperties().apply { id = 3; toolType = MotionEvent.TOOL_TYPE_STYLUS }
+        val p = MotionEvent.PointerCoords().apply { x = 10f; y = 20f; pressure = .25f }
+        val point = arrayOf(p)
+        val event = MotionEvent.obtain(at, at, MotionEvent.ACTION_MOVE, 1, arrayOf(prop), point, 0, 0,
+            1f, 1f, 0, 0, InputDevice.SOURCE_STYLUS, 0)
+        try {
+            for (i in 1..16) {
+                p.x = 10f + i
+                p.y = 20f + i
+                p.pressure = i / 8f // Above 1 must survive capture for the document.
+                event.addBatch(at + i, point, 0)
+            }
+            check(captured.capture(event, 1f, 80, 80) && captured.size == 17)
+            for (i in 0..16) {
+                check(captured.x(i) == 10f + i && captured.y(i) == 20f + i)
+                check(captured.time(i) == at + i && captured.pressure(i) == if (i == 0) .25f else i / 8f)
+            }
+            check(!captured.capture(event, 12f, 80, 80)) // Invalid first history, valid current sample.
+            check(captured.size == 17 && captured.x(0) == 10f && captured.pressure(16) == 2f)
+            captured.clear()
+            check(captured.size == 0)
+        } finally { event.recycle() }
+    }
+
     private class Edge : DirectEdge {
         val calls = mutableListOf<String>()
         var failPoint = false
         var started = false
-        override fun state() = if (started) 2 else 0
         val colors = mutableListOf<Int>()
         var width = 0f
         override fun start(host: View, width: Float, argb: Int) {
@@ -103,8 +130,8 @@ class FastInkCheck : Instrumentation() {
                 // BaseDevice. This can detect a missing runtime dependency, not a working panel.
                 check(sdkDirectSelection().capability == "unsupported-BaseDevice")
                 BooxDirectEdge().apply {
-                    state(); start(sheet, 4f, Color.BLACK); first(sheet, 90f, 110f, 4f, 0.25f)
-                    point(sheet, 100f, 110f, 0.75f); up(); pause(); stop(); state()
+                    start(sheet, 4f, Color.BLACK); first(sheet, 90f, 110f, 4f, 0.25f)
+                    point(sheet, 100f, 110f, 0.75f); up(); pause(); stop()
                 }
             }
             val down = SystemClock.uptimeMillis()

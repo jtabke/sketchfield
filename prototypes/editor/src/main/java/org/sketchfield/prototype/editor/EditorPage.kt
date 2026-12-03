@@ -141,7 +141,7 @@ internal class EditorPage(private val view: View, val redraw: () -> Unit) {
         if (inkDraft) redraw() else preview?.let(::repaint)
     }
 
-    fun touch(event: MotionEvent): Boolean {
+    fun touch(event: MotionEvent, prepared: StylusSampleBatch? = null): Boolean {
         val doc = document ?: return true // No editable page during (or after failed) recovery.
         val action = event.actionMasked
         if (action == MotionEvent.ACTION_CANCEL) {
@@ -202,7 +202,7 @@ internal class EditorPage(private val view: View, val redraw: () -> Unit) {
             val start = live.size
             val replacing = sweep == null && (drawingLine || drawingShape) && canRepairDraft()
             val previous = if (replacing) draftBounds() else null
-            val changed = appendSamples(event, i, sweep) ?: run { cancelGesture(); return true }
+            val changed = appendSamples(event, i, sweep, prepared) ?: run { cancelGesture(); return true }
             if (drawingShape) updateHold(ending)
             if (ending) {
                 val before = doc.revision
@@ -247,7 +247,7 @@ internal class EditorPage(private val view: View, val redraw: () -> Unit) {
     }
 
     // Null discards a malformed contact; never commit a partial stroke or bridge an invalid sweep.
-    private fun appendSamples(event: MotionEvent, i: Int, sweep: EraseGesture?): Boolean? {
+    private fun appendSamples(event: MotionEvent, i: Int, sweep: EraseGesture?, prepared: StylusSampleBatch?): Boolean? {
         var redraw = false
         fun append(x: Float, y: Float, time: Long, pressure: Float): Boolean {
             val wx = camera.worldX(x.toDouble(), y.toDouble())
@@ -267,6 +267,12 @@ internal class EditorPage(private val view: View, val redraw: () -> Unit) {
                 redraw = true
             } else if (sweep.moveTo(wx, wy)) redraw = true
             return true
+        }
+        if (prepared != null && i == 0) {
+            for (h in 0 until prepared.size) {
+                if (!append(prepared.x(h), prepared.y(h), prepared.time(h), prepared.pressure(h))) return null
+            }
+            return redraw
         }
         for (h in 0 until event.historySize) {
             if (!append(event.getHistoricalX(i, h), event.getHistoricalY(i, h),

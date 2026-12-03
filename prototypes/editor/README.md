@@ -17,6 +17,12 @@ Open **Sketchfield** (the black ink S on white), not **Sketchfield Probe** or **
 
 In the generic debug APK, launch into the original sheet as before. Choose **More actions → Sketchbook → New**, enter a name, then choose **Create**. Wait for **Saved** after drawing, then use Back or **More actions → Return to Sketchbook**. Open a named sketch by tapping its title in the list. The toolbar shows the title and **Test only** beside or above the same strip of controls. The original and recovered slots keep their separate backup actions.
 
+#### Correct a sketch name
+
+In Sketchbook, tap **Rename** beside the title. The dialog starts with the current name. Edit it and tap **Rename**, or tap **Cancel** to keep the old name. Tap the title itself to open the sketch. Rename uses the same title rules as New: a trimmed, nonempty name of up to 32 UTF-16 code units.
+
+Wait for **Saved** and return from the editor before renaming. If a picker is open, finish or cancel it; if a transfer is still running, wait for it to finish. The sketchbook worker atomically replaces only the title in the same UUID directory. The ink, Saved revision, remembered view and backup bytes do not change. If the title cannot be saved, the old name stays. Reopen Sketchbook and try Rename again.
+
 #### Return to the same part of a sketch
 
 1. Pan away from the origin, pinch to zoom, and draw a test mark. Wait for **Saved**, then press Back or choose **More actions → Return to Sketchbook**.
@@ -56,7 +62,7 @@ The PNG is the drawing area at the moment you choose the action: white paper and
 
 The selection keeps the sketch ID, exact Saved revision, area size and camera through picker recreation. The transfer worker reads only that sketch's published checkpoint and refuses an unusable area or a different revision before opening provider streams. It checks the destination is empty before opening for write. **PNG written** means encoding and stream close succeeded, not that the app verified read-back or that the provider made the data durable. The emptiness check and write are not an atomic provider operation. A failed write may leave a partial file; retry with a new file. Export does not wait for a submitted frame or imply panel visibility.
 
-**Limits:** use test marks only. The editable backup is Draft 0, not interchange v1. There are no thumbnails, rename, delete, organization or migration. Duplicate titles are possible; use distinct names to tell the rows apart. A process kill can still lose unacknowledged ink. This is not evidence of power-loss survival, a tablet trial, or a change to the [Phase 0b gate](../../docs/roadmap.md#increments-and-exit-evidence). The BOOX build has no Sketchbook entry.
+**Limits:** use test marks only. The editable backup is Draft 0, not interchange v1. There are no thumbnails, delete, organization or migration. Duplicate titles are possible; use distinct names to tell the rows apart. A process kill can still lose unacknowledged ink. This is not evidence of power-loss survival, a tablet trial, or a change to the [Phase 0b gate](../../docs/roadmap.md#increments-and-exit-evidence). The BOOX build has no Sketchbook entry.
 
 #### Repeat the Sketchbook check
 
@@ -89,6 +95,8 @@ for check in draw reopen nib-tools view-png named-backup named-backup-reopen bac
 done
 ```
 
+For just Rename, run `rename` then `rename-reopen` in the loop on one fresh disposable AVD. To include the list and named backup regressions, use `draw reopen rename rename-reopen named-backup named-backup-reopen`. Start at 720 × 1280 and 240 dpi. Keep the app data between phases; the two Rename PASS lines should report different PIDs.
+
 For just the remembered-view check, run `last-view` then `last-view-reopen` on the same disposable AVD. Start at 720 × 1280 and 240 dpi. The resize before the cold open checks centering on a different sheet size; the two PASS lines should report different PIDs.
 
 For just the Pen/Eraser check, set the loop to `nib-tools`. On the same disposable AVD at 240 dpi, use `"${d[@]}" shell wm size 480x960` and `"${d[@]}" shell settings put system font_scale 2.0` to repeat at 320 dp / 2× text. To check the native tip and switch, build without `-PsketchbookCheck=true` and run the [ordinary `redraw` check](#build-and-repeat-the-check) on the private AVD.
@@ -104,6 +112,8 @@ The existing original-and-recovered [backup check](backup/README.md#repeat) pass
 **PNG check, 2026-12-03:** `view-png` used the real system picker on the same pinned API 31 profile with the test provider. At Saved r5, the check panned and pinched to 2× at world (80, 60), canceled once, then saved through Activity recreation. It decoded a 720 × 1019 opaque PNG via the picker grant. The clipped edge crossing, thin and thick parts of the pressure stroke, round cap and isolated dot were present. The rest of the drawing area was white, with no toolbar, offscreen dot, undone mark or ink from the other r5 sketch. Both checkpoints were byte-identical after export, and the selected sketch's revision and Undo/Redo were unchanged. `named-backup`, `named-backup-reopen`, `backup-roundtrip` and `backup-reopen` passed on the same isolated AVD. To repeat only these export checks, use these five phases in the loop above. Logs and the synthetic PNG are in ignored `captures/sketchbook-png-0c6e8c3-4xQtyC/evidence/`, separate from the staged APKs.
 
 **Last-view check, 2026-12-03:** the pinned API 31 AVD reopened two off-origin Saved r1 marks at their own zooms (2× and 4×). Both appeared at the expected sheet positions after force-stop and resize from a 720 × 1019 drawing area to 660 × 859. The checkpoints were byte-identical, and pan did not change the revision or Undo. The picker backup matched the source bytes; its restored copy started at 1× at the origin, and Overview found the offscreen mark without editing. All phases above passed. Local logs and APK hashes are in ignored `captures/sketchbook-last-view-de3de51-jnPY7e/`.
+
+**Rename check, 2026-12-03:** one offline API 31 x86_64/KVM AVD (`SE1A.220826.006.A1/10064458`, cached image `e4bd9fca37a3`, 720 × 1280, 240 dpi). The two labeled 48 dp targets did not overlap. Cancel kept **Rail / west**. A second visit to the prefilled dialog renamed it to **A / rail** without adding a directory or changing its UUID, Saved r1 checkpoint, or remembered 2× view. After force-stop (PID 3013 → 3104), both sketches showed their distinct marks at their saved views. **Bracket jig** and its files were unchanged; the system picker backup exactly matched **A / rail**'s pre-rename r1. The existing list and named backup/restore checks passed. Pinned offline build, host tests and lint passed with zero lint errors. Logs and APK hashes are in ignored `captures/sketchbook-rename-2186b38-608sGE/evidence/` (`*-final.log`, `tested-apks-final.sha256`). This covers process reopen and the synthetic provider, not power loss or a tablet.
 
 ### Autosave: one private checkpoint per sheet
 

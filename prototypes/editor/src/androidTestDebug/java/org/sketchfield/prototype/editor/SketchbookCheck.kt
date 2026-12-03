@@ -17,6 +17,7 @@ import android.view.View
 import android.view.accessibility.AccessibilityNodeInfo as Node
 import android.widget.TextView
 import org.sketchfield.prototype.checkpoint.PrototypeCheckpoint
+import java.nio.ByteBuffer
 import java.nio.file.Files
 import java.nio.file.Path
 import java.util.concurrent.FutureTask
@@ -41,6 +42,7 @@ class SketchbookCheck : RedrawCheck() {
                 "view-png" -> checkViewPng()
                 "nib-tools" -> checkNibTools()
                 "last-view", "last-view-reopen" -> checkLastView(cold = phase == "last-view-reopen")
+                "rename", "rename-reopen" -> checkRename(cold = phase == "rename-reopen")
                 "backup-roundtrip", "backup-reopen" -> checkBackup(coldReopen = phase == "backup-reopen")
                 else -> error("Unknown Sketchbook check")
             }
@@ -85,6 +87,114 @@ class SketchbookCheck : RedrawCheck() {
         expect("original untouched by named sketches", emptyList(), listOf(mark(original, true), mark(original, false)))
         return if (cold) "cold list, titles and isolated ink on both sketches" else
             "create, draw, pending Back, Saved and reopen both named sketches"
+    }
+
+    private fun checkRename(cold: Boolean): String {
+        val app = targetContext.applicationContext as UiCheckApplication
+        val list = openBook(freshSheet())
+        val records = Files.createDirectories(app.noBackupFilesDir.toPath().resolve("rename-check"))
+        val fixtures = listOf(RENAME_FROM to records.resolve("source"), RENAME_OTHER to records.resolve("other"))
+        val files = listOf(PrototypeCheckpoint.NAME, "last-view")
+        fun directory(editor: NamedEditorActivity) = app.sketchbook.publishedDirectory(main { checkNotNull(editor.namedSketch) })
+        fun page(editor: NamedEditorActivity) = editor.findViewById<EditorSheet>(R.id.sheet).page
+        fun checkpoint(dir: Path) = Files.readAllBytes(dir.resolve(PrototypeCheckpoint.NAME))
+        fun checkFiles(dir: Path, before: Path, title: String) {
+            check(Files.readAllLines(before.resolve("id")).single() == dir.fileName.toString()) { "Changed sketch ID for $title" }
+            check(Files.readAllLines(dir.resolve("title")).single() == title)
+            for (file in files) {
+                check(Files.readAllBytes(before.resolve(file)).contentEquals(Files.readAllBytes(dir.resolve(file)))) {
+                    "Rename changed $file for $title"
+                }
+            }
+        }
+        fun openTarget(title: String) = awaitTarget(title).also {
+            check(it.contentDescription?.toString() == targetContext.getString(R.string.sketchbook_open_action, title))
+        }
+
+        if (!cold) {
+            val dirs = fixtures.map { (title, before) ->
+                val isSource = title == RENAME_FROM
+                val editor = create(title)
+                checkEditor(editor, title, R.string.new_sheet)
+                val point = mark(editor, first = isSource)
+                editAndSave(editor) { contact(NIB, point) }
+                if (isSource) {
+                    movePair(Point(point.x - 40, point.y), Point(point.x + 40, point.y),
+                        Point(point.x - 80, point.y + 30), Point(point.x + 80, point.y + 30))
+                    check(main { page(editor).camera.scale == 2.0 })
+                }
+                val dir = directory(editor)
+                verifyRevision(dir, 1, 2, 1)
+                returnToList(editor, list)
+                awaitTarget(title) // This list read is queued after the deliberate return's view write.
+                Files.createDirectory(before)
+                Files.write(before.resolve("id"), dir.fileName.toString().toByteArray())
+                for (file in files) Files.copy(dir.resolve(file), before.resolve(file))
+                dir
+            }
+            val (source, other) = dirs
+            check(source != other && !checkpoint(source).contentEquals(checkpoint(other)))
+            fun slots() = Files.newDirectoryStream(source.parent).use { it.toSet() }
+            val beforeRename = slots()
+            fun editTitle(name: String) {
+                val openBox = Rect().also(openTarget(RENAME_FROM)::getBoundsInScreen)
+                val action = targetContext.getString(R.string.sketchbook_rename_action, RENAME_FROM)
+                val rename = awaitTarget(action, description = true)
+                check(rename.text?.toString() == text(R.string.sketchbook_rename))
+                val renameBox = Rect().also(rename::getBoundsInScreen)
+                check(!Rect.intersects(openBox, renameBox)) { "Open and Rename overlap" }
+                tap(renameBox)
+                val input = nameField()
+                check(input.text?.toString() == RENAME_FROM) { "Rename did not prefill the current title" }
+                setName(input, name)
+            }
+
+            editTitle("Discard this name")
+            selectTarget(text(android.R.string.cancel))
+            ui.awaitEditor(list)
+            openTarget(RENAME_FROM)
+            check(slots() == beforeRename)
+            fixtures.zip(dirs).forEach { (fixture, dir) -> checkFiles(dir, fixture.second, fixture.first) }
+
+            editTitle("  $RENAME_TO  ") // Same trimming rules as New and Restore.
+            selectTarget(text(R.string.sketchbook_rename))
+            openTarget(RENAME_TO)
+            check(slots() == beforeRename) { "Rename created a sketch directory" }
+        }
+
+        awaitTarget(RENAME_TO)
+        check(!hasText(uiAutomation.rootInActiveWindow, RENAME_FROM))
+        for ((oldTitle, before) in fixtures) {
+            val title = if (oldTitle == RENAME_FROM) RENAME_TO else oldTitle
+            val editor = open(NamedEditorActivity::class.java) { tap(Rect().also(openTarget(title)::getBoundsInScreen)) }
+            checkEditor(editor, title, R.string.saved)
+            val dir = directory(editor)
+            checkFiles(dir, before, title)
+            val view = ByteBuffer.wrap(Files.readAllBytes(before.resolve("last-view")))
+            val center = main { checkNotNull(page(editor).captureCenter()) }
+            check(center.x == view.double && center.y == view.double && center.scale == view.double) { "Changed view for $title" }
+            val mark = main { checkNotNull(page(editor).document)[0].samples.first() }
+            val box = bounds(editor, R.id.sheet)
+            val region = main { checkNotNull(page(editor).captureView()) }
+            val point = Point(box.left + ((mark.x - region.left) * region.scale).roundToInt(),
+                box.top + ((mark.y - region.top) * region.scale).roundToInt())
+            expect("$title at remembered view", listOf(point), emptyList())
+
+            if (cold && title == RENAME_TO) {
+                ui.more(editor)
+                selectTarget(targetContext.getString(R.string.export_saved, 1L))
+                ui.chooseTestRoot()
+                val filename = ui.filename(1)
+                ui.select("Save")
+                ui.awaitBackupNotice(targetContext.getString(R.string.export_ok, 1L))
+                ui.verifyPickedBytes(filename, checkpoint(before))
+                checkFiles(dir, before, title)
+            }
+            returnToList(editor, list)
+        }
+        check(Sheet.entries.none { Files.exists(app.sketchDirectory(it).resolve(PrototypeCheckpoint.NAME)) })
+        return if (cold) "renamed sketch reopened cold with same ID, view and checkpoint; exact Saved backup and other sketch intact" else
+            "separate Open and Rename targets; prefill, Cancel unchanged, renamed title with same ID, view and checkpoint"
     }
 
     private fun checkLastView(cold: Boolean): String {
@@ -587,7 +697,12 @@ class SketchbookCheck : RedrawCheck() {
 
     private fun enterName(action: Int, title: String) {
         selectTarget(text(action))
-        val input = ui.await("name field") { it.className == "android.widget.EditText" && it.isVisibleToUser }
+        setName(nameField(), title)
+    }
+
+    private fun nameField() = ui.await("name field") { it.className == "android.widget.EditText" && it.isVisibleToUser }
+
+    private fun setName(input: Node, title: String) {
         check(input.performAction(Node.ACTION_SET_TEXT, Bundle().apply {
             putCharSequence(Node.ACTION_ARGUMENT_SET_TEXT_CHARSEQUENCE, title)
         }))
@@ -671,11 +786,12 @@ class SketchbookCheck : RedrawCheck() {
 
     private fun selectTarget(label: String) = check(awaitTarget(label).performAction(Node.ACTION_CLICK))
 
-    private fun awaitTarget(label: String): Node {
+    private fun awaitTarget(label: String, description: Boolean = false): Node {
         // Opening a popup can expose a partially clipped accessibility node during its reveal.
         var target: Node? = null
         ui.await("$label (at least 48 dp)") { node ->
-            if (!node.isVisibleToUser || !node.text?.toString().equals(label, ignoreCase = true)) return@await false
+            val name = if (description) node.contentDescription else node.text
+            if (!node.isVisibleToUser || !name?.toString().equals(label, ignoreCase = true)) return@await false
             var candidate: Node? = node
             while (candidate != null && !candidate.isClickable) candidate = candidate.parent
             if (candidate == null || !candidate.isEnabled || !candidate.isVisibleToUser) return@await false
@@ -697,6 +813,9 @@ class SketchbookCheck : RedrawCheck() {
     private companion object {
         const val FIRST = "Hinge / north"
         const val SECOND = "Bracket west"
+        const val RENAME_FROM = "Rail / west"
+        const val RENAME_TO = "A / rail"
+        const val RENAME_OTHER = "Bracket jig"
         const val SOURCE = "Panel / east"
         const val OTHER = "Tray west"
         const val COPY = "Panel spare"

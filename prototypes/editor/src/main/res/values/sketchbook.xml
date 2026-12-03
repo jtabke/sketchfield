@@ -12,6 +12,13 @@
     <string name="sketchbook_list_failed">Could not load sketches. Go back and open Sketchbook again.</string>
     <string name="sketchbook_creating">Creating sketch…</string>
     <string name="sketchbook_create_failed">Could not create the sketch. Try New again.</string>
+    <string name="sketchbook_open_action">Open sketch %1$s</string>
+    <string name="sketchbook_rename_action">Rename sketch %1$s</string>
+    <string name="sketchbook_rename">Rename</string>
+    <string name="sketchbook_rename_title">Rename sketch</string>
+    <string name="sketchbook_renaming">Renaming sketch…</string>
+    <string name="sketchbook_rename_busy">Return from any open sketch and wait for transfers to finish. Then try Rename again.</string>
+    <string name="sketchbook_rename_failed">Could not rename the sketch. Reopen Sketchbook and try Rename again.</string>
     <string name="sketchbook_restore">Restore as new…</string>
     <string name="sketchbook_restore_title">Restore as new sketch</string>
     <string name="sketchbook_choose_file">Choose backup…</string>
@@ -24,6 +31,7 @@
     <string name="sketchbook_pen">Pen</string>
     <string name="sketchbook_eraser">Eraser</string>
     <string name="sketchbook_return">Return to Sketchbook</string>
+    <string name="sketchbook_wait_picker">Finish or cancel the file picker, then go back.</string>
     <string name="sketchbook_wait_open">Wait for the sketch to open, then go back.</string>
     <string name="sketchbook_wait_saved">Wait for Saved, then go back.</string>
     <string name="sketchbook_wait_retry">Save this sketch before going back. Check the Retry message.</string>

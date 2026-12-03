@@ -9,6 +9,7 @@ import android.os.Bundle
 import android.text.InputFilter
 import android.text.InputType
 import android.view.View
+import android.view.ViewGroup
 import android.view.WindowManager
 import android.widget.ArrayAdapter
 import android.widget.Button
@@ -26,7 +27,6 @@ class SketchbookActivity : Activity() {
     private lateinit var restoreSketch: Button
     private lateinit var list: ListView
     private lateinit var status: TextView
-    private var entries = emptyList<Sketchbook.Entry>()
     private var naming: AlertDialog? = null
     private var pendingRestoreTitle: String? = null
     private var visit = 0
@@ -41,14 +41,18 @@ class SketchbookActivity : Activity() {
         list = findViewById(R.id.sketchbook_list)
         status = findViewById(R.id.sketchbook_status)
         pendingRestoreTitle = savedInstanceState?.getString("restoreTitle")?.let(Sketchbook::validTitle)
-        newSketch.setOnClickListener { if (ready && naming == null) nameSketch() }
+        newSketch.setOnClickListener {
+            if (ready && naming == null) {
+                nameSketch(R.string.sketchbook_new_title, R.string.sketchbook_create, done = ::create)
+            }
+        }
         restoreSketch.setOnClickListener {
             if (ready && naming == null && pendingRestoreTitle == null) {
                 if (backups.busy) backups.report(getString(R.string.backup_busy))
-                else nameSketch(restore = true)
+                else nameSketch(R.string.sketchbook_restore_title, R.string.sketchbook_choose_file, done = ::pickBackup)
             }
         }
-        list.setOnItemClickListener { _, _, position, _ -> if (ready) open(entries[position]) }
+        list.itemsCanFocus = true
     }
 
     override fun onResume() {
@@ -68,8 +72,7 @@ class SketchbookActivity : Activity() {
         book.list { result ->
             if (current != visit || isFinishing) return@list
             result.onSuccess {
-                entries = it
-                list.adapter = ArrayAdapter(this, R.layout.sketchbook_item, it.map(Sketchbook.Entry::title))
+                list.adapter = SketchRows(it)
                 showStatus(if (it.isEmpty()) R.string.sketchbook_empty else null)
                 allowActions(true)
             }.onFailure { showStatus(R.string.sketchbook_list_failed) }
@@ -101,6 +104,37 @@ class SketchbookActivity : Activity() {
         newSketch.isEnabled = enabled
         restoreSketch.isEnabled = enabled && pendingRestoreTitle == null
         list.isEnabled = enabled
+        for (i in 0 until list.childCount) updateRowActions(list.getChildAt(i))
+    }
+
+    private fun updateRowActions(row: View) {
+        row.findViewById<Button>(R.id.sketchbook_open).isEnabled = ready
+        row.findViewById<Button>(R.id.sketchbook_rename).isEnabled = ready && pendingRestoreTitle == null
+    }
+
+    private inner class SketchRows(entries: List<Sketchbook.Entry>) :
+        ArrayAdapter<Sketchbook.Entry>(this@SketchbookActivity, R.layout.sketchbook_item, entries) {
+        override fun getView(position: Int, convertView: View?, parent: ViewGroup): View {
+            val row = convertView ?: layoutInflater.inflate(R.layout.sketchbook_item, parent, false)
+            val entry = checkNotNull(getItem(position))
+            row.findViewById<Button>(R.id.sketchbook_open).apply {
+                text = entry.title
+                contentDescription = getString(R.string.sketchbook_open_action, entry.title)
+                setOnClickListener { if (ready && naming == null) open(entry) }
+            }
+            row.findViewById<Button>(R.id.sketchbook_rename).apply {
+                contentDescription = getString(R.string.sketchbook_rename_action, entry.title)
+                setOnClickListener {
+                    if (ready && naming == null && pendingRestoreTitle == null) {
+                        nameSketch(R.string.sketchbook_rename_title, R.string.sketchbook_rename, entry.title) {
+                            rename(entry, it)
+                        }
+                    }
+                }
+            }
+            updateRowActions(row)
+            return row
+        }
     }
 
     private fun open(entry: Sketchbook.Entry) {
@@ -108,7 +142,25 @@ class SketchbookActivity : Activity() {
         startActivity(NamedEditorActivity.intent(this, entry))
     }
 
-    private fun nameSketch(restore: Boolean = false) {
+    private fun rename(entry: Sketchbook.Entry, title: String) {
+        if (!ready || pendingRestoreTitle != null) return
+        val current = visit
+        if (!book.rename(entry, title) { result ->
+            if (current != visit || isFinishing) return@rename
+            if (result.isSuccess) reload()
+            else {
+                showStatus(R.string.sketchbook_rename_failed)
+                allowActions(true)
+            }
+        }) {
+            showStatus(R.string.sketchbook_rename_busy)
+            return
+        }
+        allowActions(false)
+        showStatus(R.string.sketchbook_renaming)
+    }
+
+    private fun nameSketch(heading: Int, action: Int, initial: String = "", done: (String) -> Unit) {
         val target = (48 * resources.displayMetrics.density).roundToInt()
         val input = EditText(this).apply {
             hint = getText(R.string.sketchbook_name)
@@ -116,12 +168,16 @@ class SketchbookActivity : Activity() {
             setSingleLine()
             minHeight = target
             filters = arrayOf(InputFilter.LengthFilter(Sketchbook.TITLE_LIMIT))
+            if (initial.isNotEmpty()) {
+                setText(initial)
+                setSelection(length())
+            }
         }
         val dialog = AlertDialog.Builder(this)
-            .setTitle(if (restore) R.string.sketchbook_restore_title else R.string.sketchbook_new_title)
+            .setTitle(heading)
             .setView(input)
             .setNegativeButton(android.R.string.cancel, null)
-            .setPositiveButton(if (restore) R.string.sketchbook_choose_file else R.string.sketchbook_create, null)
+            .setPositiveButton(action, null)
             .create()
         dialog.setOnDismissListener { if (naming === dialog) naming = null }
         dialog.setOnShowListener {
@@ -134,7 +190,7 @@ class SketchbookActivity : Activity() {
                         input.error = getString(R.string.sketchbook_name_required)
                     } else {
                         dialog.dismiss()
-                        if (restore) pickBackup(title) else create(title)
+                        done(title)
                     }
                 }
             }

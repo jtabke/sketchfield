@@ -62,6 +62,7 @@ internal class Sketchbook(private val app: EditorApplication) {
     private val main = Handler(Looper.getMainLooper())
     private val worker = Executors.newSingleThreadExecutor { Thread(it, "sketchbook-preview") }
     private var active: Active? = null
+    private var renaming = false
 
     private fun root() = app.noBackupFilesDir.toPath().resolve("sketchbook-preview")
 
@@ -79,6 +80,31 @@ internal class Sketchbook(private val app: EditorApplication) {
     }
 
     fun create(title: String, done: (Result<Entry>) -> Unit) = io(done) { publish(title) {} }
+
+    // A paused editor can still own a picker, and a transfer can outlive its editor.
+    // Keep their fixed Entry valid until release and transfer completion.
+    fun rename(entry: Entry, title: String, done: (Result<Unit>) -> Unit): Boolean {
+        if (active != null || app.backups.busy || renaming) return false
+        renaming = true
+        io({ result ->
+            renaming = false
+            done(result)
+        }) {
+            require(validTitle(title) == title)
+            val directory = publishedDirectory(entry)
+            if (title == entry.title) return@io
+            // A previous interrupted write may have left a stage. Only the title is published.
+            val stage = directory.resolve("$TITLE.pending")
+            try {
+                Files.write(stage, title.toByteArray(Charsets.UTF_8))
+                Files.move(stage, directory.resolve(TITLE), ATOMIC_MOVE, REPLACE_EXISTING)
+            } catch (e: Exception) {
+                runCatching { Files.deleteIfExists(stage) }
+                throw e
+            }
+        }
+        return true
+    }
 
     // Backup worker only, after the source has been validated and closed.
     fun publishRestored(title: String, snapshot: StrokeDocument.Snapshot) = publish(title) {
@@ -105,11 +131,9 @@ internal class Sketchbook(private val app: EditorApplication) {
     }
 
     fun open(entry: Entry): EditorSession? {
-        active?.let {
-            if (it.entry == entry) return it.session // Activity recreation of the same editor.
-            if (!it.session.canRelease) return null
-        }
-
+        if (renaming) return null
+        // Only a deliberate return releases ownership. Detach also happens for pickers.
+        active?.let { return if (it.entry == entry) it.session else null }
         return Active(entry).also { active = it }.session
     }
 

@@ -255,6 +255,10 @@ open class EditorActivity : Activity() {
 
     internal fun returnToSketchbook() {
         val sketch = namedSketch
+        if (sketch != null && picker != 0) {
+            Toast.makeText(this, R.string.sketchbook_wait_picker, Toast.LENGTH_SHORT).show()
+            return
+        }
         val editor = attachment
         if (sketch == null || editor == null || editor.status == Status.INACTIVE) {
             finish()

@@ -12,8 +12,8 @@ import com.onyx.android.sdk.pen.EpdPenManager
 internal interface DirectEdge {
     fun state(): Int
     fun start(host: View, width: Float)
-    fun first(x: Float, y: Float, width: Float)
-    fun point(x: Float, y: Float)
+    fun first(host: View, x: Float, y: Float, width: Float, pressure: Float)
+    fun point(host: View, x: Float, y: Float, pressure: Float)
     fun up()
     fun pause()
     fun stop()
@@ -26,7 +26,10 @@ internal data class DirectSelection(val capability: String, val edge: DirectEdge
 internal var selectDirectPen: () -> DirectSelection = {
     if (listOf(Build.MANUFACTURER, Build.BRAND).any {
             it.contains("onyx", ignoreCase = true) || it.contains("boox", ignoreCase = true)
-        }) sdkDirectSelection() else DirectSelection("not-boox")
+        }) {
+        // Run before Device.currentDevice() initializes the SDK, and only on BOOX.
+        BooxHandwritingAccess.unavailable?.let { DirectSelection(it) } ?: sdkDirectSelection()
+    } else DirectSelection("not-boox")
 }
 
 internal fun sdkDirectSelection(): DirectSelection {
@@ -35,7 +38,7 @@ internal fun sdkDirectSelection(): DirectSelection {
     // method for supportScreenHandWriting(); it does NOT attest to MOVE support or pigment.
     if (device !is SDMDevice) return DirectSelection("unsupported-" + Device.currentDeviceIndex().name)
     if (!device.supportScreenHandWriting()) return DirectSelection("SDM-no-pen-state-method")
-    return DirectSelection("SDM-pen-state-method", BooxDirectEdge())
+    return DirectSelection("SDM-pressure-handwriting", BooxDirectEdge())
 }
 
 internal class BooxDirectEdge : DirectEdge {
@@ -44,13 +47,15 @@ internal class BooxDirectEdge : DirectEdge {
     override fun start(host: View, width: Float) {
         pen.setHostView(host)
         pen.startDrawing()
-        pen.setStrokeStyle(EpdController.STROKE_STYLE_PENCIL)
+        pen.setStrokeStyle(EpdController.STROKE_STYLE_BRUSH)
         EpdPenManager.setStrokeColor(Color.BLACK)
         EpdController.setStrokeWidth(width)
         pen.resumeDrawing()
     }
-    override fun first(x: Float, y: Float, width: Float) = pen.moveTo(x, y, width)
-    override fun point(x: Float, y: Float) = pen.quadTo(x, y, UpdateMode.DU)
+    override fun first(host: View, x: Float, y: Float, width: Float, pressure: Float) =
+        EpdController.moveTo(host, x, y, width, pressure)
+    override fun point(host: View, x: Float, y: Float, pressure: Float) =
+        EpdController.quadTo(host, x, y, UpdateMode.DU, pressure)
     override fun up() = pen.penUp()
     override fun pause() = pen.pauseDrawing()
     override fun stop() = pen.quitDrawing()

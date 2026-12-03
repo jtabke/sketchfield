@@ -5,7 +5,8 @@ import android.content.Context
 import android.graphics.Canvas
 import android.util.AttributeSet
 import android.view.MotionEvent
-import android.view.View
+import android.widget.FrameLayout
+import org.sketchfield.core.ink.InkBounds
 import org.sketchfield.core.document.StrokeDocument
 
 /** The toolbar and session need one editable page, not a particular input or display backend. */
@@ -18,14 +19,20 @@ internal interface EditorPane {
     fun penDiagnostics(): String? = null
 }
 
-internal class EditorSheet(context: Context, attrs: AttributeSet) : View(context, attrs), EditorPane {
-    override val page: EditorPage = EditorPage(this) {
-        if (fastInk?.active != true) {
-            fastInk?.sceneChanged()
-            invalidate()
-        }
-    }
+internal class EditorSheet(context: Context, attrs: AttributeSet) : FrameLayout(context, attrs), EditorPane {
+    override val page: EditorPage = EditorPage(this) { redrawScene(null) }
     private var fastInk: EditorFastInk? = null
+
+    init {
+        setWillNotDraw(false)
+        page.redrawDamage = ::redrawScene
+    }
+
+    private fun redrawScene(bounds: InkBounds?) {
+        val ink = fastInk
+        if (ink == null || ink.androidOnly) invalidate()
+        else if (bounds != null || !ink.active) ink.sceneChanged(bounds)
+    }
 
     fun enableNamedInk() {
         fastInk = editorFastInk(this)
@@ -68,13 +75,13 @@ internal class EditorSheet(context: Context, attrs: AttributeSet) : View(context
 
     override fun onWindowFocusChanged(hasWindowFocus: Boolean) {
         super.onWindowFocusChanged(hasWindowFocus)
-        if (!hasWindowFocus) cancelGesture() else if (fastInk != null) invalidate()
+        if (!hasWindowFocus) cancelGesture() else if (fastInk != null) redrawScene(null)
     }
 
     override fun onVisibilityAggregated(isVisible: Boolean) {
         super.onVisibilityAggregated(isVisible)
         if (fastInk != null || page.front != null) {
-            if (!isVisible) cancelGesture() else invalidate()
+            if (!isVisible) cancelGesture() else redrawScene(null)
         }
     }
 
@@ -86,14 +93,13 @@ internal class EditorSheet(context: Context, attrs: AttributeSet) : View(context
         if (changed) fastInk?.geometryChanged()
     }
 
-    override fun draw(canvas: Canvas) {
-        // Includes the opaque View background, not just the document in onDraw.
-        if (fastInk?.active != true) super.draw(canvas)
+    internal fun drawScene(canvas: Canvas) {
+        sceneDraws++
+        page.draw(canvas, showDraft = page.front?.active != true)
     }
 
     override fun onDraw(canvas: Canvas) {
         super.onDraw(canvas)
-        sceneDraws++
-        page.draw(canvas, showDraft = page.front?.active != true)
+        if (fastInk?.androidOnly != false) drawScene(canvas)
     }
 }

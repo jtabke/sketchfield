@@ -8,6 +8,7 @@ import org.sketchfield.core.canvas.TwoFingerNavigation
 import org.sketchfield.core.canvas.Viewport
 import org.sketchfield.core.document.StrokeDocument
 import org.sketchfield.core.document.StrokeEraser
+import org.sketchfield.core.ink.InkBounds
 import org.sketchfield.core.ink.StrokeSample
 
 /** The same page, input rules and bounds-culled replay on either kind of Android sheet. */
@@ -19,6 +20,14 @@ internal class EditorPage(private val view: View, val redraw: () -> Unit) {
     private var eraser: StrokeEraser? = null // Only during an eraser contact, at its frozen scale.
     var eraseWithNib = false // Editor choice for the next contact, not part of the document.
     var commitEdit: ((StrokeDocument) -> Unit) -> Unit = {}
+    var redrawDamage: ((InkBounds) -> Unit)? = null
+
+    private fun repaint(bounds: InkBounds) = redrawDamage?.invoke(bounds) ?: redraw()
+
+    fun redrawEdit(before: Long?) {
+        val doc = document ?: return
+        if (doc.revision != before) doc.lastEditBounds?.let(::repaint) ?: redraw()
+    }
 
     fun display(document: StrokeDocument?) {
         if (this.document === document) return
@@ -63,12 +72,13 @@ internal class EditorPage(private val view: View, val redraw: () -> Unit) {
 
     fun cancelGesture() {
         front?.finish()
-        val changed = live.isNotEmpty() || eraser?.hasHits == true
+        val inkDraft = live.isNotEmpty()
+        val preview = eraser?.previewBounds
         live.clear()
         eraser = null // Dropping the pending sweep restores its preview; nothing was committed.
         penId = MotionEvent.INVALID_POINTER_ID
         navigation.cancel()
-        if (changed) redraw()
+        if (inkDraft) redraw() else preview?.let(::repaint)
     }
 
     fun touch(event: MotionEvent): Boolean {
@@ -122,19 +132,23 @@ internal class EditorPage(private val view: View, val redraw: () -> Unit) {
             val start = live.size
             val changed = appendSamples(event, i, sweep) ?: run { cancelGesture(); return true }
             if (ending) {
+                val before = doc.revision
+                val preview = sweep?.previewBounds
                 commitEdit { document ->
                     if (sweep != null) sweep.commit() else document.addStroke(live)
                 }
-                // The UP batch (including history) belongs to the same final View frame
-                // that removes the overlay. Never submit a late UP to the next front buffer.
+                // The UP batch belongs to the same final frame that removes the Android overlay.
                 front?.finish()
-                live.clear() // The document now owns any committed samples.
+                live.clear()
                 penId = MotionEvent.INVALID_POINTER_ID
                 eraser = null
-            }
-            if (!ending && front?.active == true) {
+                if (doc.revision != before) redrawEdit(before)
+                else if (sweep != null) preview?.let(::repaint)
+                else if (changed) redraw()
+            } else if (front?.active == true) {
                 front?.append(camera, live, start)
-            } else if (changed) redraw()
+            } else if (sweep != null) sweep.takeDamage()?.let(::repaint)
+            else if (changed) redraw()
         }
         return true
     }
@@ -188,14 +202,13 @@ internal class EditorPage(private val view: View, val redraw: () -> Unit) {
 
     fun draw(canvas: Canvas, showDraft: Boolean = true) {
         val document = document ?: return
-        // Stroke bounds already include round caps. Keep one extra *view pixel* for antialiasing.
-        val left = camera.worldX(-1.0)
-        val top = camera.worldY(-1.0)
-        val right = camera.worldX(view.width + 1.0)
-        val bottom = camera.worldY(view.height + 1.0)
-        for (i in 0 until document.strokeCount) {
-            val stroke = document[i]
-            if (!stroke.inkBounds.intersects(left, top, right, bottom)) continue
+        // SurfaceHolder may expand the requested damage; redraw its actual clip in painter order.
+        val clip = canvas.clipBounds
+        val left = camera.worldX(clip.left - 1.0)
+        val top = camera.worldY(clip.top - 1.0)
+        val right = camera.worldX(clip.right + 1.0)
+        val bottom = camera.worldY(clip.bottom + 1.0)
+        for (stroke in document.strokesIn(left, top, right, bottom)) {
             if (eraser?.hides(stroke) != true) pen.draw(canvas, stroke.samples)
         }
         if (showDraft) pen.draw(canvas, live)

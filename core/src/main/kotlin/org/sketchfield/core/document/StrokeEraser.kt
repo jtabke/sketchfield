@@ -2,6 +2,7 @@ package org.sketchfield.core.document
 
 import org.sketchfield.core.geometry.eraserSweepHitsSegment
 import org.sketchfield.core.ink.BasicPen
+import org.sketchfield.core.ink.InkBounds
 import org.sketchfield.core.ink.StrokeSample
 
 /** Pending whole-stroke erase. The sheet can hide the hits; the document changes only at commit. */
@@ -15,7 +16,11 @@ class StrokeEraser(private val document: StrokeDocument, private val radius: Dou
     private var hasPoint = false
     private var lastX = 0.0
     private var lastY = 0.0
-    val hasHits: Boolean get() = hits.isNotEmpty()
+    val hasHits get() = hits.isNotEmpty()
+    var previewBounds: InkBounds? = null
+        private set
+    private var damage: InkBounds? = null
+    fun takeDamage(): InkBounds? = damage.also { damage = null }
     fun hides(stroke: Stroke): Boolean = stroke in hits
 
     /** Append a world position. The first is a tap; later positions sweep from the previous one. */
@@ -37,14 +42,18 @@ class StrokeEraser(private val document: StrokeDocument, private val radius: Dou
         val right = maxOf(fromX, x) + boundsRadius
         val bottom = maxOf(fromY, y) + boundsRadius
         val before = hits.size
-        for (i in 0 until document.strokeCount) {
-            val stroke = document[i]
-            if (!stroke.inkBounds.intersects(left, top, right, bottom) || stroke in hits) continue
+        for (stroke in document.strokesIn(left, top, right, bottom)) {
+            if (stroke in hits) continue
             val hit = touches(stroke) { a, b, width ->
                 beforeExactTest(a, b)
                 eraserSweepHitsSegment(fromX, fromY, x, y, radius, a.x, a.y, b.x, b.y, width * 0.5)
             }
-            if (hit) hits.add(stroke)
+            if (hit) {
+                hits.add(stroke)
+                val b = stroke.inkBounds
+                damage = damage?.union(b) ?: b
+                previewBounds = previewBounds?.union(b) ?: b
+            }
         }
         return hits.size != before // Only new hits change the preview.
     }
@@ -67,6 +76,8 @@ class StrokeEraser(private val document: StrokeDocument, private val radius: Dou
     /** Forget the path as well as its preview. A new contact must never sweep from the old one. */
     fun cancel() {
         hits.clear()
+        damage = null
+        previewBounds = null
         hasPoint = false
     }
 }

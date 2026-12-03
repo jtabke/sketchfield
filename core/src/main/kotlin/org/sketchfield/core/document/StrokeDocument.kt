@@ -25,6 +25,9 @@ class StrokeDelta internal constructor(
 /** Committed strokes are in painter order. History keeps edit deltas, never copies of the samples. */
 class StrokeDocument() {
     private val strokes = ArrayList<Stroke>()
+    private val spatial = StrokeIndex()
+    var lastEditBounds: InkBounds? = null
+        private set
     private val history = ArrayList<Edit>()
     private var cursor = 0 // Next edit to redo.
     private var nextId = 1L
@@ -50,7 +53,7 @@ class StrokeDocument() {
         require(restored.all { it.id in 1 until nextId && ids.add(it.id) }) { "Invalid or duplicate stroke ID" }
         this.revision = revision
         this.nextId = nextId
-        strokes.addAll(restored)
+        restored.forEachIndexed { i, stroke -> insert(i, stroke, i.toLong()) }
     }
 
     companion object {
@@ -63,6 +66,7 @@ class StrokeDocument() {
                 previous = row.order
                 row.stroke to row.order
             }
+            rows.forEach { doc.spatial.restoreKey(it.stroke, it.order) }
             return doc
         }
     }
@@ -96,6 +100,11 @@ class StrokeDocument() {
 
     operator fun get(index: Int): Stroke = strokes[index]
 
+    /** Exact bounds candidates in painter order. Geometry hit tests still belong to the caller. */
+    fun strokesIn(left: Double, top: Double, right: Double, bottom: Double): List<Stroke> =
+        spatial.query(left, top, right, bottom)
+            ?: strokes.filter { it.inkBounds.intersects(left, top, right, bottom) }
+
     /** On-demand extent of committed ink, including off-screen strokes but not removed strokes. */
     fun inkBounds(): InkBounds? {
         val first = strokes.firstOrNull()?.inkBounds ?: return null
@@ -126,9 +135,13 @@ class StrokeDocument() {
     internal fun erase(hits: Set<Stroke>): Boolean {
         if (hits.isEmpty()) return false
         val removed = ArrayList<Removed>(hits.size)
-        strokes.forEachIndexed { index, stroke ->
-            if (stroke in hits) removed.add(Removed(index, stroke, order?.getValue(stroke) ?: -1))
+        for (stroke in hits) {
+            val key = spatial.keyOrNull(stroke) ?: continue
+            val index = strokes.binarySearchBy(key, selector = spatial::key)
+            check(index >= 0 && strokes[index] === stroke)
+            removed.add(Removed(index, stroke, key))
         }
+        removed.sortBy { it.index }
         if (removed.isEmpty()) return false
         commit(Erase(removed))
         return true
@@ -137,9 +150,13 @@ class StrokeDocument() {
     private inline fun change(edit: Edit, inserts: Boolean, allocated: Long = nextId, advanceHistory: () -> Unit) {
         check(revision < Long.MAX_VALUE) { "Document revisions exhausted" }
         val recorder = recording
-        val delta = recorder?.let { StrokeDelta(revision, revision + 1, allocated, inserts, edit.touched()) }
+        val touched = edit.touched()
+        val delta = recorder?.let { StrokeDelta(revision, revision + 1, allocated, inserts, touched) }
         if (delta != null && !recorder.admit(delta)) throw Refused()
         edit.apply(this, inserts)
+        var damage = touched.first().stroke.inkBounds
+        for (i in 1 until touched.size) damage = damage.union(touched[i].stroke.inkBounds)
+        lastEditBounds = damage
         advanceHistory()
         nextId = allocated
         revision++
@@ -168,11 +185,13 @@ class StrokeDocument() {
 
     private fun insert(index: Int, stroke: Stroke, key: Long) {
         strokes.add(index, stroke)
+        spatial.add(stroke, key)
         order?.set(stroke, key)
     }
 
     private fun remove(index: Int) {
         val stroke = strokes.removeAt(index)
+        spatial.remove(stroke)
         order?.remove(stroke)
     }
 

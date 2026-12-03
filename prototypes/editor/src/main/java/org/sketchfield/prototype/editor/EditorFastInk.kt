@@ -1,6 +1,7 @@
 package org.sketchfield.prototype.editor
 
 import android.view.MotionEvent
+import org.sketchfield.core.ink.InkBounds
 
 /** Optional display owner. Android input and document edits stay in EditorPage. */
 internal interface EditorFastInk {
@@ -10,7 +11,7 @@ internal interface EditorFastInk {
     fun attached(value: Boolean)
     fun menuVisible(value: Boolean)
     fun interrupt()
-    fun sceneChanged()
+    fun sceneChanged(bounds: InkBounds? = null)
     fun geometryChanged()
     fun touch(event: MotionEvent): Boolean
     fun diagnostics(): String

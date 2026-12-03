@@ -74,6 +74,10 @@ dependencies {
         (if (fastInk) direct else direct + raw).forEach {
             add(config, "com.onyx.android.sdk:onyxsdk-$it") { isTransitive = false }
         }
+        if (fastInk) {
+            // 6.2 requires compileSdk 37; 6.1 provides the same exemption API on this toolchain.
+            add(config, "org.lsposed.hiddenapibypass:hiddenapibypass:6.1") { isTransitive = false }
+        }
         if (booxEditorLab) {
             add(config, "org.greenrobot:eventbus:3.0.0")
             add(config, "io.reactivex.rxjava2:rxjava:2.2.0")

@@ -13,6 +13,9 @@ class InkBounds internal constructor(
 ) {
     fun intersects(left: Double, top: Double, right: Double, bottom: Double): Boolean =
         this.left <= right && this.right >= left && this.top <= bottom && this.bottom >= top
+
+    fun union(other: InkBounds): InkBounds = InkBounds(minOf(left, other.left), minOf(top, other.top),
+        maxOf(right, other.right), maxOf(bottom, other.bottom))
 }
 
 /** One round dot, then round-ended segments. Width in world units follows the arriving sample. */

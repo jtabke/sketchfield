@@ -7,10 +7,13 @@ import android.graphics.Bitmap
 import android.graphics.Canvas
 import android.graphics.Color
 import android.os.Bundle
+import android.os.Handler
+import android.os.HandlerThread
 import android.os.SystemClock
 import android.view.InputDevice
 import android.view.KeyEvent
 import android.view.MotionEvent
+import android.view.PixelCopy
 import android.view.View
 import android.view.ViewTreeObserver
 import java.util.concurrent.CountDownLatch
@@ -27,7 +30,7 @@ class FastInkCheck : Instrumentation() {
         try {
             checkFlow()
             finish(Activity.RESULT_OK, Bundle().apply {
-                putString("stream", "PASS: packaged SDK stub linkage; direct contact/history/lift; opaque draw blocked; pan/Undo; bounds, cancel/recontact, menu, error cleanup; Saved and SQLite reopen (no panel)\n")
+                putString("stream", "PASS: SDK linkage; pressure history; recontact on isolated ink surface; Saved during ownership; partial replay; pan/Undo; lifecycle/error cleanup; SQLite reopen (no panel)\n")
             })
         } catch (e: Throwable) {
             finish(Activity.RESULT_CANCELED, Bundle().apply { putString("stream", "FAIL: ${e.stackTraceToString()}\n") })
@@ -40,12 +43,22 @@ class FastInkCheck : Instrumentation() {
         var started = false
         override fun state() = if (started) 2 else 0
         override fun start(host: View, width: Float) {
-            check(!started && host is EditorSheet && host.hasWindowFocus() && width == 4f)
+            check(!started && host is BooxSceneSurface && host.hasWindowFocus() && width == 4f)
             started = true
             calls.add("start")
         }
-        override fun first(x: Float, y: Float, width: Float) { check(started); calls.add("first:$x") }
-        override fun point(x: Float, y: Float) { check(started); calls.add("point:$x"); check(!failPoint) }
+        val pressures = mutableListOf<Float>()
+        override fun first(host: View, x: Float, y: Float, width: Float, pressure: Float) {
+            check(started && host is BooxSceneSurface && width == 4f)
+            calls.add("first:$x")
+            pressures.add(pressure)
+        }
+        override fun point(host: View, x: Float, y: Float, pressure: Float) {
+            check(started && host is BooxSceneSurface)
+            calls.add("point:$x")
+            pressures.add(pressure)
+            check(!failPoint)
+        }
         override fun up() { check(started); calls.add("up"); check(!failPoint) }
         override fun pause() { check(started); calls.add("pause") }
         override fun stop() { check(started); started = false; calls.add("stop") }
@@ -54,7 +67,7 @@ class FastInkCheck : Instrumentation() {
     }
 
     private fun ready(sheet: EditorSheet) = waitFor { main {
-        sheet.hasWindowFocus() && sheet.penDiagnostics()?.contains("frameReady=true") == true
+        sheet.hasWindowFocus() && sheet.penDiagnostics()?.contains("active=false contact=false frameReady=true") == true
     } }
 
     private fun checkFlow() {
@@ -79,21 +92,25 @@ class FastInkCheck : Instrumentation() {
             ready(sheet)
             main {
                 check(editor.namedSketch?.storage == Sketchbook.Storage.SQLITE && sheet.page.front == null)
+                // A stock Android image must not try to install any exemptions.
+                check(factory().capability == "not-boox")
+                check(BooxHandwritingAccess.unavailable == "no-boox-view-update-helper")
                 // Resolve and execute the actual packaged family on the emulator's known no-op
                 // BaseDevice. This can detect a missing runtime dependency, not a working panel.
                 check(sdkDirectSelection().capability == "unsupported-BaseDevice")
                 BooxDirectEdge().apply {
-                    state(); start(sheet, 4f); first(90f, 110f, 4f); point(100f, 110f); up(); pause(); stop(); state()
+                    state(); start(sheet, 4f); first(sheet, 90f, 110f, 4f, 0.25f)
+                    point(sheet, 100f, 110f, 0.75f); up(); pause(); stop(); state()
                 }
             }
             val down = SystemClock.uptimeMillis()
             val traversal = CountDownLatch(1)
             val priorDraws = main {
-                tip(sheet, down, MotionEvent.ACTION_DOWN, 90f, 110f)
+                tip(sheet, down, MotionEvent.ACTION_DOWN, 90f, 110f, pressure = 0.25f)
                 dispatch(sheet, down, MotionEvent.ACTION_MOVE, MotionEvent.TOOL_TYPE_STYLUS,
-                    listOf(110f to 110f), batchX = 140f)
+                    listOf(110f to 110f), batchX = 140f, pressure = 0.5f, batchPressure = 1.25f)
                 check(edge.calls == listOf("start", "first:90.0", "point:110.0", "point:140.0"))
-                check(sheet.page.document?.strokeCount == 0 && pixel(sheet, 120, 110) == Color.TRANSPARENT)
+                check(sheet.page.document?.strokeCount == 0)
                 sheet.viewTreeObserver.addOnPreDrawListener(object : ViewTreeObserver.OnPreDrawListener {
                     override fun onPreDraw(): Boolean {
                         sheet.viewTreeObserver.removeOnPreDrawListener(this)
@@ -105,16 +122,41 @@ class FastInkCheck : Instrumentation() {
                 sheet.sceneDraws
             }
             check(traversal.await(3, TimeUnit.SECONDS))
-            main {
+            val b = main {
                 check(sheet.sceneDraws == priorDraws && edge.started)
-                tip(sheet, down, MotionEvent.ACTION_UP, 190f, 110f)
-                check(edge.calls == listOf("start", "first:90.0", "point:110.0", "point:140.0",
-                    "point:190.0", "up", "pause", "stop"))
-                check(edge.repaints == 1 && sheet.page.document!!.singleStrokeXs() == listOf(90.0, 110.0, 140.0, 190.0))
-                check(pixel(sheet, 120, 110) != Color.WHITE)
+                tip(sheet, down, MotionEvent.ACTION_UP, 190f, 110f, pressure = 0f)
+                val a = listOf("start", "first:90.0", "point:110.0", "point:140.0", "point:190.0", "up")
+                check(edge.calls == a && edge.started)
+                check(edge.pressures == listOf(0.25f, 0.5f, 1f, 0f))
+                val doc = checkNotNull(sheet.page.document)
+                check(doc.singleStrokeXs() == listOf(90.0, 110.0, 140.0, 190.0))
+                check(doc[0].samples.map { it.pressure } == listOf(0.25f, 0.5f, 1.25f, 0f))
+                // Lift commits A immediately. B must also use firmware without a repaint or restart.
+                val b = SystemClock.uptimeMillis()
+                tip(sheet, b, MotionEvent.ACTION_DOWN, 100f, 180f)
+                check(edge.calls == a + listOf("first:100.0"))
+                check(doc.strokeCount == 1 && edge.repaints == 0 && sheet.sceneDraws == priorDraws)
+                b
             }
-            waitSaved(editor)
+            waitSaved(editor) // A's durable receipt does not need B's lift or a sheet repaint.
+            check(surfacePixel(sheet, 120, 110) == Color.WHITE) // The fake firmware never paints.
             main {
+                check(edge.started && sheet.sceneDraws == priorDraws)
+                tip(sheet, b, MotionEvent.ACTION_UP, 160f, 180f)
+                val doc = checkNotNull(sheet.page.document)
+                check(edge.calls.takeLast(2) == listOf("point:160.0", "up"))
+                check(doc.strokeCount == 2 && doc[1].samples.map { it.x } == listOf(100.0, 160.0))
+            }
+            ready(sheet)
+            waitSaved(editor)
+            check(surfacePixel(sheet, 120, 110) != Color.WHITE)
+            check(surfacePixel(sheet, 120, 180) != Color.WHITE)
+            main {
+                check(scene(sheet).partialRequests == 1L && sheet.sceneDraws == priorDraws + 1)
+                check(!edge.started && edge.repaints == 1 && edge.calls.takeLast(2) == listOf("pause", "stop"))
+                check(pixel(sheet, 120, 110) != Color.WHITE && pixel(sheet, 120, 180) != Color.WHITE)
+                editor.findViewById<View>(R.id.undo).performClick()
+                check(sheet.page.document?.strokeCount == 1 && pixel(sheet, 120, 180) == Color.WHITE)
                 pan(sheet, 295f, 125f); check(pixel(sheet, 120, 110) == Color.WHITE)
                 pan(sheet, 125f, 295f); check(pixel(sheet, 120, 110) != Color.WHITE)
                 editor.findViewById<View>(R.id.undo).performClick()
@@ -162,9 +204,9 @@ class FastInkCheck : Instrumentation() {
                 }
                 check(edge.calls.isEmpty())
                 tip(sheet, at + 1, MotionEvent.ACTION_DOWN, 90f, 150f)
-                // The historical point alone crosses the sheet boundary; send neither point.
+                // Only the historical point's cap crosses the sheet boundary; send neither point.
                 dispatch(sheet, at + 1, MotionEvent.ACTION_MOVE, MotionEvent.TOOL_TYPE_STYLUS,
-                    listOf(-5f to 150f), batchX = 130f)
+                    listOf(2.5f to 150f), batchX = 130f, pressure = 1f)
                 tip(sheet, at + 1, MotionEvent.ACTION_CANCEL, 130f, 150f)
                 check(edge.calls == listOf("start", "first:90.0", "up", "pause", "stop"))
                 check(sheet.page.document?.strokeCount == 0)
@@ -239,31 +281,47 @@ class FastInkCheck : Instrumentation() {
         event(MotionEvent.ACTION_UP, to, 1)
     }
 
-    private fun tip(sheet: EditorSheet, at: Long, action: Int, x: Float, y: Float) =
-        dispatch(sheet, at, action, MotionEvent.TOOL_TYPE_STYLUS, listOf(x to y))
+    private fun tip(sheet: EditorSheet, at: Long, action: Int, x: Float, y: Float, pressure: Float = 0.5f) =
+        dispatch(sheet, at, action, MotionEvent.TOOL_TYPE_STYLUS, listOf(x to y), pressure = pressure)
 
     private fun dispatch(sheet: EditorSheet, at: Long, action: Int, tool: Int, points: List<Pair<Float, Float>>,
-            batchX: Float? = null, palmFirst: Boolean = false) {
+            batchX: Float? = null, palmFirst: Boolean = false, pressure: Float = 0.5f, batchPressure: Float = pressure) {
         val props = Array(points.size) { i -> MotionEvent.PointerProperties().apply {
             id = if (palmFirst) 1 - i else i
             toolType = if (palmFirst && i == 1) MotionEvent.TOOL_TYPE_STYLUS else tool
         } }
         val coords = Array(points.size) { i -> MotionEvent.PointerCoords().apply {
-            x = points[i].first; y = points[i].second; pressure = 0.5f; size = 1f
+            x = points[i].first; y = points[i].second; this.pressure = pressure; size = 1f
         } }
         val event = MotionEvent.obtain(at, SystemClock.uptimeMillis(), action, points.size, props, coords, 0, 0,
             1f, 1f, 0, 0, if (tool == MotionEvent.TOOL_TYPE_STYLUS) InputDevice.SOURCE_STYLUS else InputDevice.SOURCE_TOUCHSCREEN, 0)
         if (batchX != null) {
-            coords.single().x = batchX
+            coords.single().apply { x = batchX; this.pressure = batchPressure }
             event.addBatch(event.eventTime + 1, coords, 0)
         }
         try { check(sheet.dispatchTouchEvent(event)) } finally { event.recycle() }
     }
 
+    private fun scene(sheet: EditorSheet) = sheet.getChildAt(0) as BooxSceneSurface
+
+    private fun surfacePixel(sheet: EditorSheet, x: Int, y: Int): Int {
+        val bitmap = Bitmap.createBitmap(1, 1, Bitmap.Config.ARGB_8888)
+        val thread = HandlerThread("surface-copy").apply { start() }
+        val done = CountDownLatch(1)
+        var result = -1
+        try {
+            val source = main { scene(sheet) }
+            PixelCopy.request(source, android.graphics.Rect(x, y, x + 1, y + 1), bitmap,
+                { result = it; done.countDown() }, Handler(thread.looper))
+            check(done.await(3, TimeUnit.SECONDS) && result == PixelCopy.SUCCESS)
+            return bitmap.getPixel(0, 0)
+        } finally { thread.quitSafely(); bitmap.recycle() }
+    }
+
     private fun pixel(sheet: EditorSheet, x: Int, y: Int): Int {
         val bitmap = Bitmap.createBitmap(1, 1, Bitmap.Config.ARGB_8888)
         try {
-            sheet.draw(Canvas(bitmap).apply { translate(-x.toFloat(), -y.toFloat()) })
+            sheet.page.draw(Canvas(bitmap).apply { drawColor(Color.WHITE); translate(-x.toFloat(), -y.toFloat()) })
             return bitmap.getPixel(0, 0)
         } finally { bitmap.recycle() }
     }

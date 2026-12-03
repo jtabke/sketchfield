@@ -221,15 +221,15 @@ open class EditorActivity : Activity() {
 
     private fun edit(change: (StrokeDocument) -> Unit) {
         if (attachment?.edit(change) == EditResult.REFUSED) {
-            sheet.page.redraw() // Restore a refused eraser preview even if UP didn't move.
             Toast.makeText(this, R.string.dispatch_edit_refused, Toast.LENGTH_SHORT).show()
         }
     }
 
     private fun history(change: (StrokeDocument) -> Unit) {
         sheet.cancelGesture()
+        val before = sheet.page.document?.revision
         edit(change)
-        sheet.page.redraw()
+        sheet.page.redrawEdit(before)
     }
 
     private fun applyNamedView(): Boolean {

@@ -152,7 +152,7 @@ internal class EditorSession(
                 cost += 8L * delta.removed.size
                 if (cost > maxBytes - bytes) return@admit false
                 for (row in delta.touched) {
-                    cost += 2 * 8L + 9 + 28L * row.stroke.samples.size + 4L * row.stroke.breaks.size // ID, order, size and samples.
+                    cost += 2 * 8L + 13 + 28L * row.stroke.samples.size + 4L * row.stroke.breaks.size // ID, order, size and samples.
                     if (cost > maxBytes - bytes) return@admit false
                 }
                 true

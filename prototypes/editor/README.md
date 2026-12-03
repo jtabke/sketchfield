@@ -59,6 +59,14 @@ Choose **Partial eraser** to cut only the ink under the sweep. **Eraser** still 
 
 The `brush-cut` emulator check covers white editor and status bar chrome, dark status icons, a thick pressure stroke, and partial-erase preview, cancel, Undo/Redo and SQLite reopen. It does not measure physical E Ink contrast or BOOX redraw timing.
 
+#### Stroke styles and colors
+
+Open **Drawing tool → Stroke style** to choose **Pressure pen**, **Fineliner**, **Highlighter**, or **Pencil (trial)**. Use **Drawing tool → Ink color** for black, gray, blue, red, green, or yellow. Style, color, and thickness are independent settings. They apply to the next Pen or Line stroke, and changing them does not restyle existing strokes.
+
+Fineliner keeps the selected width at all pressures. Highlighter is translucent: overlapping parts of one pass have the same opacity, but a second stroke can darken the overlap. Pencil uses a fixed width and gets darker with pressure; it has no texture. PNG export uses the same brush rules as the sheet.
+
+Black Pressure pen still uses the existing BOOX fast-ink path when eligible. The other styles and colors use Android rendering, so the tablet may preview them differently. The `styles-colors` emulator check verifies rendered color, width, overlap, and reopen, not the physical panel's palette or latency.
+
 #### Back up or restore a named sketch
 
 To back up a named sketch as editable test data:
@@ -85,7 +93,7 @@ The PNG is the drawing area at the moment you choose the action: white paper and
 
 The selection keeps the sketch ID, exact Saved revision, area size and camera through picker recreation. The transfer worker uses only the saved snapshot for that selection and refuses an unusable area before opening provider streams. It checks the destination is empty before opening for write. **PNG written** means encoding and stream close succeeded, not that the app verified read-back or that the provider made the data durable. The emptiness check and write are not an atomic provider operation. A failed write may leave a partial file; retry with a new file. Export does not wait for a submitted frame or imply panel visibility.
 
-**Limits:** use test marks only. The editable backup is a prototype format, not interchange v1. The app still reads and writes Draft 0 for medium-width, uncut ink. Presets and cut contours use the extended Draft 1 record layout. Older builds cannot open styled ink or restore Draft 1 backups; don't downgrade with sketches that use these tools. There are no thumbnails, delete, organization or migration. Duplicate titles are possible; use distinct names to tell the rows apart. A process kill can still lose unacknowledged ink. This is not evidence of power-loss survival, a tablet trial, or a change to the [Phase 0b gate](../../docs/roadmap.md#increments-and-exit-evidence). The BOOX build has no Sketchbook entry.
+**Limits:** use test marks only. The editable backup is a prototype format, not interchange v1. The app still reads and writes Draft 0 for medium-width, uncut black Pressure pen ink. Thickness presets and cut contours alone use Draft 1. Other stroke styles or colors use Draft 2. Builds that predate those extensions cannot open affected ink or restore those backups; don't downgrade sketches that use the new tools. There are no thumbnails, delete, organization or migration. Duplicate titles are possible; use distinct names to tell the rows apart. A process kill can still lose unacknowledged ink. This is not evidence of power-loss survival, a tablet trial, or a change to the [Phase 0b gate](../../docs/roadmap.md#increments-and-exit-evidence). The BOOX build has no Sketchbook entry.
 
 #### Repeat the Sketchbook check
 

@@ -69,7 +69,7 @@ class PartialEraser(private val document: StrokeDocument, private val radius: Do
                 eraserSweepHitsSegment(ax, ay, bx, by, radius, a.x, a.y, b.x, b.y, r)
         }
         var intersects = false
-        BasicPen.replay(stroke.samples, stroke.size, stroke.breaks,
+        BasicPen.replay(stroke.samples, stroke.size, stroke.breaks, stroke.style,
             dot = { p, w -> intersects = intersects || hit(p, p, w) },
             segment = { a, b, w -> intersects = intersects || hit(a, b, w) })
         if (!intersects) return stroke
@@ -85,7 +85,7 @@ class PartialEraser(private val document: StrokeDocument, private val radius: Do
         }
 
         for ((i, b) in stroke.samples.withIndex()) {
-            val width = BasicPen.width(b.pressure, stroke.size)
+            val width = BasicPen.width(b.pressure, stroke.size, stroke.style)
             if (i == 0 || i in stroke.breaks) {
                 attached = false
                 if (hit(b, b, width)) changed = true else start(b)
@@ -112,7 +112,7 @@ class PartialEraser(private val document: StrokeDocument, private val radius: Do
             }
         }
         if (!changed) return stroke
-        return if (out.isEmpty()) null else Stroke(stroke.id, out, stroke.size, breaks)
+        return if (out.isEmpty()) null else Stroke(stroke.id, out, stroke.size, breaks, stroke.style, stroke.color)
     }
 
     private fun at(a: StrokeSample, b: StrokeSample, t: Double) =

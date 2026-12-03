@@ -4,6 +4,8 @@ import org.sketchfield.core.document.Stroke
 import org.sketchfield.core.document.StrokeDocument
 import org.sketchfield.core.ink.StrokeSample
 import org.sketchfield.core.ink.PenSize
+import org.sketchfield.core.ink.InkStyle
+import org.sketchfield.core.ink.InkColor
 import java.io.DataInputStream
 import java.io.DataOutputStream
 import java.io.EOFException
@@ -20,6 +22,7 @@ internal object Draft0 {
     private const val MAGIC = 0x53464350 // SFCP
     private const val DRAFT = 0
     private const val STYLED_DRAFT = 1 // Adds brush size and contour breaks; no change to pressure samples.
+    private const val COLOR_DRAFT = 2 // Adds brush behavior and opaque base color.
     private const val SAMPLE_BYTES = 8 + 8 + 8 + 4 // x, y, time, pressure (big endian).
     const val MAX_STROKES = 20_000
     const val MAX_SAMPLES = 1_000_000 // Total across all strokes, not per record.
@@ -41,8 +44,12 @@ internal object Draft0 {
         val crc = CRC32()
         val out = DataOutputStream(CheckedOutputStream(raw, crc).buffered())
         out.writeInt(MAGIC)
-        val styled = snapshot.strokes.any { it.size != PenSize.MEDIUM || it.breaks.isNotEmpty() }
-        out.writeInt(if (styled) STYLED_DRAFT else DRAFT)
+        val version = when {
+            snapshot.strokes.any { it.style != InkStyle.PEN || it.color != InkColor.BLACK } -> COLOR_DRAFT
+            snapshot.strokes.any { it.size != PenSize.MEDIUM || it.breaks.isNotEmpty() } -> STYLED_DRAFT
+            else -> DRAFT
+        }
+        out.writeInt(version)
         out.writeLong(snapshot.revision)
         out.writeLong(snapshot.nextId)
         val count = snapshot.strokes.size
@@ -55,8 +62,12 @@ internal object Draft0 {
             remaining -= n
             out.writeLong(stroke.id)
             out.writeInt(n)
-            if (styled) {
+            if (version >= STYLED_DRAFT) {
                 out.writeByte(stroke.size.wire)
+                if (version >= COLOR_DRAFT) {
+                    out.writeByte(stroke.style.wire)
+                    out.writeByte(stroke.color.wire)
+                }
                 out.writeInt(stroke.breaks.size)
                 for (index in stroke.breaks) out.writeInt(index)
             }
@@ -96,7 +107,7 @@ internal object Draft0 {
         val input = DataInputStream(CheckedInputStream(raw.buffered(), crc))
         if (input.readInt() != MAGIC) throw IOException("Not a prototype checkpoint")
         val version = input.readInt()
-        if (version != DRAFT && version != STYLED_DRAFT) throw UnsupportedVersion(version)
+        if (version !in DRAFT..COLOR_DRAFT) throw UnsupportedVersion(version)
         val revision = input.readLong()
         val nextId = input.readLong()
         val count = input.readInt()
@@ -109,8 +120,10 @@ internal object Draft0 {
             val n = input.readInt()
             if (n !in 1..remaining) throw IOException("Invalid prototype sample count: $n")
             remaining -= n
-            val size = if (version == STYLED_DRAFT) PenSize.decode(input.readUnsignedByte()) else PenSize.MEDIUM
-            val breaks = if (version == STYLED_DRAFT) {
+            val size = if (version >= STYLED_DRAFT) PenSize.decode(input.readUnsignedByte()) else PenSize.MEDIUM
+            val style = if (version >= COLOR_DRAFT) InkStyle.decode(input.readUnsignedByte()) else InkStyle.PEN
+            val color = if (version >= COLOR_DRAFT) InkColor.decode(input.readUnsignedByte()) else InkColor.BLACK
+            val breaks = if (version >= STYLED_DRAFT) {
                 val k = input.readInt()
                 require(k in 0 until n)
                 buildSet {
@@ -134,7 +147,7 @@ internal object Draft0 {
                 repeat(points) { samples.add(StrokeSample(batch.double, batch.double, batch.long, batch.float)) }
                 left -= points
             }
-            strokes.add(Stroke(id, samples, size, breaks)) // Recompute ink bounds; do not persist derived geometry.
+            strokes.add(Stroke(id, samples, size, breaks, style, color)) // Recompute ink bounds; do not persist derived geometry.
         }
         val payloadCrc = crc.value.toInt()
         if (input.readInt() != payloadCrc) throw IOException("Prototype checkpoint checksum mismatch")

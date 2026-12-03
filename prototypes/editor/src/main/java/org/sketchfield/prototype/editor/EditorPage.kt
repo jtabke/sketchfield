@@ -15,6 +15,8 @@ import org.sketchfield.core.document.StrokeEraser
 import org.sketchfield.core.document.PartialEraser
 import org.sketchfield.core.document.EraseGesture
 import org.sketchfield.core.ink.PenSize
+import org.sketchfield.core.ink.InkStyle
+import org.sketchfield.core.ink.InkColor
 import org.sketchfield.core.ink.InkBounds
 import org.sketchfield.core.ink.StrokeSample
 
@@ -28,7 +30,12 @@ internal class EditorPage(private val view: View, val redraw: () -> Unit) {
     var eraseWithNib = false
     var partialErase = false
     var penSize = PenSize.MEDIUM
+    var penStyle = InkStyle.PEN
+    var inkColor = InkColor.BLACK
+    val needsAndroidBrush get() = penStyle != InkStyle.PEN || inkColor != InkColor.BLACK
     private var draftSize = PenSize.MEDIUM
+    private var draftStyle = InkStyle.PEN
+    private var draftColor = InkColor.BLACK
     var lineTool = false
     var recognizeShapes = false
     val needsShapePreview get() = lineTool || recognizeShapes
@@ -157,9 +164,11 @@ internal class EditorPage(private val view: View, val redraw: () -> Unit) {
                         eraser = if (partialErase) PartialEraser(doc, radius) else StrokeEraser(doc, radius)
                     } else {
                         draftSize = penSize
+                        draftStyle = penStyle
+                        draftColor = inkColor
                         drawingLine = lineTool
                         drawingShape = recognizeShapes && !drawingLine
-                        if (!drawingLine && !drawingShape && front != null) {
+                        if (!drawingLine && !drawingShape && !needsAndroidBrush && front != null) {
                             view.requestUnbufferedDispatch(event)
                             front?.begin()
                         }
@@ -193,8 +202,8 @@ internal class EditorPage(private val view: View, val redraw: () -> Unit) {
                     val fitted = shape
                     when {
                         sweep != null -> sweep.commit()
-                        fitted != null -> document.addRecognizedStroke(live, fitted, draftSize)
-                        else -> document.addStroke(draft(), draftSize)
+                        fitted != null -> document.addRecognizedStroke(live, fitted, draftSize, draftStyle, draftColor)
+                        else -> document.addStroke(draft(), draftSize, draftStyle, draftColor)
                     }
                 }
                 // The UP batch belongs to the same final frame that removes the Android overlay.
@@ -326,8 +335,8 @@ internal class EditorPage(private val view: View, val redraw: () -> Unit) {
         val sweep = eraser
         for (stroke in document.strokesIn(bounds.left, bounds.top, bounds.right, bounds.bottom)) {
             val visible = if (sweep == null) stroke else sweep.preview(stroke) ?: continue
-            pen.draw(canvas, visible.samples, visible.size, visible.breaks)
+            pen.draw(canvas, visible)
         }
-        if (showDraft) pen.draw(canvas, draft(), draftSize)
+        if (showDraft) pen.draw(canvas, draft(), draftSize, style = draftStyle, color = draftColor)
     }
 }

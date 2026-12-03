@@ -57,7 +57,7 @@ internal object ViewPng {
                 val pen = CanvasPen(camera)
                 for (stroke in snapshot.strokes) {
                     if (stroke.inkBounds.intersects(bounds.left, bounds.top, bounds.right, bounds.bottom)) {
-                        pen.draw(canvas, stroke.samples, stroke.size, stroke.breaks)
+                        pen.draw(canvas, stroke)
                     }
                 }
                 if (readCreated().use { it.read() } != -1) throw PortableBackup.NotEmpty()

@@ -3,17 +3,20 @@ package org.sketchfield.core.document
 import org.sketchfield.core.ink.BasicPen
 import org.sketchfield.core.ink.InkBounds
 import org.sketchfield.core.ink.PenSize
+import org.sketchfield.core.ink.InkStyle
+import org.sketchfield.core.ink.InkColor
 import org.sketchfield.core.ink.StrokeSample
 import java.util.Collections
 
 /** Stable identity within one document. Only the list needs a snapshot: its samples are values. */
 class Stroke(val id: Long, input: List<StrokeSample>, val size: PenSize = PenSize.MEDIUM,
-    contourBreaks: Set<Int> = emptySet()) {
+    contourBreaks: Set<Int> = emptySet(), val style: InkStyle = InkStyle.PEN,
+    val color: InkColor = InkColor.BLACK) {
     val samples: List<StrokeSample> = Collections.unmodifiableList(ArrayList(input))
     val breaks: Set<Int> = if (contourBreaks.isEmpty()) emptySet()
         else Collections.unmodifiableSet(LinkedHashSet(contourBreaks.sorted()))
     init { require(breaks.all { it in 1 until samples.size }) }
-    val inkBounds = BasicPen.bounds(samples, size)
+    val inkBounds = BasicPen.bounds(samples, size, style)
 }
 
 /** A stable painter-order key, not the current list index and not the stroke ID. */
@@ -130,21 +133,23 @@ class StrokeDocument() {
     }
 
     /** Commit once at lift. The caller can immediately clear and reuse its input buffer. */
-    fun addStroke(samples: List<StrokeSample>, size: PenSize = PenSize.MEDIUM): Stroke {
+    fun addStroke(samples: List<StrokeSample>, size: PenSize = PenSize.MEDIUM,
+        style: InkStyle = InkStyle.PEN, color: InkColor = InkColor.BLACK): Stroke {
         require(samples.isNotEmpty()) { "An empty gesture is not a stroke" }
         check(nextId < Long.MAX_VALUE) { "Stroke IDs exhausted" }
-        val stroke = Stroke(nextId, samples, size)
+        val stroke = Stroke(nextId, samples, size, style = style, color = color)
         // Seed keys are below the seed revision. A newly appended mark uses its *base* revision.
         commit(Add(stroke, revision), nextId + 1)
         return stroke
     }
 
     /** One persisted add; session Undo steps back through the original ink, then removes it. */
-    fun addRecognizedStroke(original: List<StrokeSample>, fitted: List<StrokeSample>, size: PenSize = PenSize.MEDIUM) {
+    fun addRecognizedStroke(original: List<StrokeSample>, fitted: List<StrokeSample>, size: PenSize = PenSize.MEDIUM,
+        style: InkStyle = InkStyle.PEN, color: InkColor = InkColor.BLACK) {
         require(original.isNotEmpty() && fitted.isNotEmpty())
         check(nextId < Long.MAX_VALUE)
-        val raw = Stroke(nextId, original, size)
-        val shape = Stroke(nextId, fitted, size)
+        val raw = Stroke(nextId, original, size, style = style, color = color)
+        val shape = Stroke(nextId, fitted, size, style = style, color = color)
         val key = revision
         change(Add(shape, key), true, nextId + 1) {
             if (canRedo) history.subList(cursor, history.size).clear()

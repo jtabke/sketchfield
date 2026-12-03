@@ -20,6 +20,8 @@ import android.view.accessibility.AccessibilityNodeInfo as Node
 import android.widget.TextView
 import org.sketchfield.core.document.StrokeDocument
 import org.sketchfield.core.ink.StrokeSample
+import org.sketchfield.core.ink.InkStyle
+import org.sketchfield.core.ink.InkColor
 import org.sketchfield.prototype.checkpoint.Draft0
 import org.sketchfield.prototype.checkpoint.PrototypeCheckpoint
 import java.io.ByteArrayOutputStream
@@ -52,6 +54,7 @@ class SketchbookCheck : RedrawCheck() {
                 "nib-tools" -> checkNibTools()
                 "shape-tools" -> checkShapeTools()
                 "brush-cut" -> checkBrushCut()
+                "styles-colors" -> checkStylesAndColors()
                 "live-surface" -> checkLiveSurface()
                 "last-view", "last-view-reopen" -> checkLastView(cold = phase == "last-view-reopen")
                 "rename", "rename-reopen" -> checkRename(cold = phase == "rename-reopen")
@@ -1023,6 +1026,13 @@ class SketchbookCheck : RedrawCheck() {
             selectTarget(text(label))
             ui.awaitEditor(editor)
         }
+        for ((menu, label) in listOf(R.string.editor_pick_style to R.string.brush_pressure,
+            R.string.editor_pick_color to R.string.ink_black)) {
+            openTools(editor, R.string.sketchbook_pen)
+            selectTarget(text(menu))
+            selectTarget(text(label))
+            ui.awaitEditor(editor)
+        }
         choose(R.string.sketchbook_pen, R.string.pen_thick)
         val a = at(70, 130)
         val b = at(240, 130)
@@ -1032,6 +1042,9 @@ class SketchbookCheck : RedrawCheck() {
         editAndSave(editor) { contact(NIB, a, b) }
         val original = verifyRevision(editor, 1, 2, 1).strokes.single()
         check(original.size == org.sketchfield.core.ink.PenSize.THICK && original.breaks.isEmpty())
+        check(original.style == InkStyle.PEN && original.color == InkColor.BLACK) {
+            "Brush fixture requires Pressure pen / Black, got ${original.style}/${original.color}"
+        }
         check(original.samples.size == 2 && original.samples.all { it.pressure == 1f })
         expect("Thick preset is wider than medium", listOf(at(155, 134)), emptyList())
         choose(R.string.sketchbook_pen, R.string.sketchbook_partial_erase)
@@ -1062,6 +1075,83 @@ class SketchbookCheck : RedrawCheck() {
         selectTarget(text(R.string.pen_medium)) // Leave the other workflows at their default.
         ui.awaitEditor(reopened)
         return "white chrome; thick ink retains raw pressure; partial erase preview, cancel, exact Undo/Redo and Saved reopen"
+    }
+
+    private fun checkStylesAndColors(): String {
+        val list = openBook()
+        val name = "Styles"
+        var editor = create(name)
+        val box = bounds(editor, R.id.sheet)
+        fun at(x: Int, y: Int) = Point(box.left + x, box.top + y)
+        fun pick(menu: Int, value: Int) {
+            val tool = targetContext.getString(R.string.editor_drawing_tool, text(R.string.sketchbook_pen))
+            check(awaitTarget(tool, description = true).performAction(Node.ACTION_CLICK))
+            selectTarget(text(menu))
+            selectTarget(text(value))
+            ui.awaitEditor(editor)
+        }
+        fun ink(vararg p: Pointer) {
+            val events = SheetEvents(editor)
+            events.send(MotionEvent.ACTION_DOWN, p.first())
+            for (point in p.drop(1).dropLast(1)) events.send(MotionEvent.ACTION_MOVE, point)
+            events.send(MotionEvent.ACTION_UP, p.last())
+        }
+        fun nib(x: Int, y: Int, pressure: Float = 1f) = Pointer(3, NIB, at(x, y), pressure)
+        fun colors(points: List<Point>, verify: (List<Int>) -> Boolean): List<Int> {
+            val deadline = android.os.SystemClock.uptimeMillis() + 3000
+            var last: List<Int>
+            do {
+                waitForIdleSync()
+                val pixels = checkNotNull(uiAutomation.takeScreenshot())
+                last = try { points.map { pixels.getPixel(it.x, it.y) } } finally { pixels.recycle() }
+                if (verify(last)) return last
+                android.os.SystemClock.sleep(40)
+            } while (android.os.SystemClock.uptimeMillis() < deadline)
+            error("Unexpected color samples: ${last.map { Integer.toHexString(it) }}")
+        }
+
+        pick(R.string.editor_pick_style, R.string.brush_fineliner)
+        pick(R.string.editor_pick_color, R.string.ink_blue)
+        editAndSave(editor) { ink(nib(135, 75, 0f), nib(135, 210, 0f), nib(135, 270)) }
+        val first = verifyRevision(editor, 1, 2, 1).strokes.single()
+        check(first.style == InkStyle.FINELINER && first.color == InkColor.BLUE)
+        check(first.samples.map { it.pressure } == listOf(0f, 0f, 1f))
+        colors(listOf(at(135, 105), at(135, 240), at(138, 105), at(138, 240))) {
+            it[0] == it[1] && Color.blue(it[0]) > Color.red(it[0]) + 80 &&
+                it[2] == Color.WHITE && it[3] == Color.WHITE
+        }
+
+        pick(R.string.editor_pick_style, R.string.brush_highlighter)
+        pick(R.string.editor_pick_color, R.string.ink_yellow)
+        editAndSave(editor) { ink(nib(80, 150), nib(250, 150), nib(160, 150), nib(250, 150)) }
+        val highlighter = verifyRevision(editor, 2, 3, 1, 2).strokes[1]
+        check(highlighter.style == InkStyle.HIGHLIGHTER && highlighter.color == InkColor.YELLOW)
+        val points = listOf(at(110, 150), at(200, 150), at(135, 150))
+        val highlight = colors(points) { (single, overlap, crossing) ->
+            val yellow = Color.red(single) > 210 && Color.blue(single) in 150..200
+            yellow && single == overlap && Color.red(crossing) + 80 < Color.red(single)
+        }
+        editAndSave(editor) { ink(nib(170, 150), nib(245, 150)) }
+        colors(points) { it[0] == highlight[0] && Color.blue(it[1]) + 30 < Color.blue(highlight[1]) }
+
+        pick(R.string.editor_pick_style, R.string.brush_pencil)
+        pick(R.string.editor_pick_color, R.string.ink_gray)
+        editAndSave(editor) { ink(nib(80, 320, .1f), nib(150, 320, .1f), nib(220, 320, 1f)) }
+        verifyRevision(editor, 4, 5, 1, 2, 3, 4)
+        val pencilPoints = listOf(at(105, 320), at(188, 320), at(188, 324))
+        val pencil = colors(pencilPoints) {
+            Color.red(it[0]) in 200..245 && Color.red(it[1]) < Color.red(it[0]) - 60 && it[2] == Color.WHITE
+        }
+        returnToList(editor, list)
+        editor = open(NamedEditorActivity::class.java) { selectTarget(name) }
+        val restored = verifyRevision(editor, 4, 5, 1, 2, 3, 4).strokes
+        check(restored.map { it.style } == listOf(InkStyle.FINELINER, InkStyle.HIGHLIGHTER, InkStyle.HIGHLIGHTER, InkStyle.PENCIL))
+        check(restored.map { it.color } == listOf(InkColor.BLUE, InkColor.YELLOW, InkColor.YELLOW, InkColor.GRAY))
+        colors(pencilPoints) { it == pencil }
+        check(main { page(editor).penStyle == InkStyle.PENCIL && page(editor).inkColor == InkColor.GRAY })
+        pick(R.string.editor_pick_style, R.string.brush_pressure)
+        pick(R.string.editor_pick_color, R.string.ink_black)
+        return "constant-width blue Fineliner; even yellow Highlighter seams with separate-pass buildup; pressure-opacity Pencil; exact saved styles and colors"
     }
 
     private fun toolChoice(label: Int, checked: Boolean): Node {

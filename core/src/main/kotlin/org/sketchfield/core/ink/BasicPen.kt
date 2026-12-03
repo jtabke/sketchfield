@@ -27,13 +27,41 @@ enum class PenSize(val wire: Int, val scale: Float) {
     }
 }
 
+enum class InkStyle(val wire: Int) {
+    PEN(0), FINELINER(1), HIGHLIGHTER(2), PENCIL(3);
+
+    val isTranslucent get() = this == HIGHLIGHTER || this == PENCIL
+
+    companion object {
+        fun decode(wire: Int) = entries.firstOrNull { it.wire == wire }
+            ?: throw IllegalArgumentException("Unknown stroke style")
+    }
+}
+
+/** Opaque base colors. The renderer applies the style's opacity, not the panel's palette. */
+enum class InkColor(val wire: Int, val rgb: Int) {
+    BLACK(0, 0x000000), GRAY(1, 0x606060), BLUE(2, 0x1757AF), RED(3, 0xBE2431),
+    GREEN(4, 0x20794D), YELLOW(5, 0xE4AE00);
+
+    companion object {
+        fun decode(wire: Int) = entries.firstOrNull { it.wire == wire }
+            ?: throw IllegalArgumentException("Unknown ink color")
+    }
+}
+
 /** One round dot per contour, then round-ended segments. Width follows the arriving sample. */
 object BasicPen {
-    fun width(pressure: Float, size: PenSize = PenSize.MEDIUM): Float =
-        (2f + 4f * pressure.coerceIn(0f, 1f)) * size.scale
-    val maxRadius: Double get() = width(1f, PenSize.THICK) * .5
+    fun width(pressure: Float, size: PenSize = PenSize.MEDIUM, style: InkStyle = InkStyle.PEN): Float =
+        when (style) {
+            InkStyle.PEN -> 2f + 4f * pressure.coerceIn(0f, 1f)
+            InkStyle.FINELINER -> 2.6f
+            InkStyle.HIGHLIGHTER -> 14f
+            InkStyle.PENCIL -> 2.2f
+        } * size.scale
+    val maxRadius: Double get() = width(1f, PenSize.THICK, InkStyle.HIGHLIGHTER) * .5
 
-    internal fun bounds(samples: List<StrokeSample>, size: PenSize = PenSize.MEDIUM): InkBounds {
+    fun bounds(samples: List<StrokeSample>, size: PenSize = PenSize.MEDIUM,
+        style: InkStyle = InkStyle.PEN): InkBounds {
         val first = samples.first()
         var left = first.x
         var right = first.x
@@ -47,7 +75,7 @@ object BasicPen {
             bottom = maxOf(bottom, p.y)
         }
         // The maximum clamped width covers the dot and *both* caps of any arriving segment.
-        val radius = width(1f, size) * 0.5
+        val radius = width(1f, size, style) * 0.5
         return InkBounds(left - radius, top - radius, right + radius, bottom + radius)
     }
 
@@ -55,16 +83,18 @@ object BasicPen {
         samples: List<StrokeSample>,
         size: PenSize = PenSize.MEDIUM,
         breaks: Set<Int> = emptySet(),
+        style: InkStyle = InkStyle.PEN,
         dot: (StrokeSample, Float) -> Unit,
         segment: (StrokeSample, StrokeSample, Float) -> Unit,
     ) {
         if (samples.isEmpty()) return
         var from = samples[0]
-        dot(from, width(from.pressure, size))
+        dot(from, width(from.pressure, size, style))
         for (i in 1 until samples.size) {
             val to = samples[i]
-            if (i in breaks) dot(to, width(to.pressure, size))
-            else segment(from, to, width(to.pressure, size))
+            val width = width(to.pressure, size, style)
+            if (i in breaks) dot(to, width)
+            else segment(from, to, width)
             from = to
         }
     }

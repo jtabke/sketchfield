@@ -13,6 +13,8 @@ import org.sketchfield.core.document.StrokeDelta
 import org.sketchfield.core.document.StrokeDocument
 import org.sketchfield.core.ink.StrokeSample
 import org.sketchfield.core.ink.PenSize
+import org.sketchfield.core.ink.InkStyle
+import org.sketchfield.core.ink.InkColor
 import org.sketchfield.prototype.backup.PortableBackup
 import org.sketchfield.prototype.checkpoint.Draft0
 import java.io.Closeable
@@ -149,7 +151,7 @@ internal class SqliteStrokeStore private constructor(private val db: SQLiteDatab
         // At most MAX_STROKES rows. BLOB length uses the stored size, not a cursor of samples.
         val bytes = scalar("SELECT coalesce(sum(length(samples)), 0) FROM stroke")
         val maxSamples = Draft0.MAX_SAMPLES.toLong()
-        if (bytes > maxSamples * (SAMPLE_BYTES + 4L) + strokes * 5L) throw BackupLimit("samples", maxSamples + 1)
+        if (bytes > maxSamples * (SAMPLE_BYTES + 4L) + strokes * 9L) throw BackupLimit("samples", maxSamples + 1)
         val rows = readRows(onRows, maxSamples)
         StrokeDocument.restoreOrdered(revision, nextId, rows).snapshot()
     }
@@ -180,12 +182,22 @@ internal class SqliteStrokeStore private constructor(private val db: SQLiteDatab
                     check(c.getType(2) == Cursor.FIELD_TYPE_BLOB)
                     val b = ByteBuffer.wrap(c.getBlob(2))
                     var size = PenSize.MEDIUM
+                    var style = InkStyle.PEN
+                    var color = InkColor.BLACK
                     var breaks: Set<Int> = emptySet()
                     if (b.remaining() % SAMPLE_BYTES != 0) {
                         check(b.remaining() >= 5 + SAMPLE_BYTES)
                         val tag = b.get().toInt()
-                        check(tag in 0x70..0x72)
-                        size = PenSize.decode(tag - 0x70)
+                        if (tag == 0x73) {
+                            check(b.remaining() >= 8 + SAMPLE_BYTES)
+                            size = PenSize.decode(b.get().toInt())
+                            style = InkStyle.decode(b.get().toInt())
+                            color = InkColor.decode(b.get().toInt())
+                            check(b.get().toInt() == 0) // Reserved extension flags.
+                        } else {
+                            check(tag in 0x70..0x72)
+                            size = PenSize.decode(tag - 0x70)
+                        }
                         val count = b.int
                         check(count in 0..((b.remaining() - SAMPLE_BYTES) / 4))
                         val bytes = b.remaining() - count * 4
@@ -206,7 +218,7 @@ internal class SqliteStrokeStore private constructor(private val db: SQLiteDatab
                     if (totalSamples > sampleLimit) throw BackupLimit("samples", totalSamples)
                     add(PlacedStroke(c.readLong(1), Stroke(c.readLong(0), List(points) {
                         StrokeSample(Double.fromBits(b.long), Double.fromBits(b.long), b.long, Float.fromBits(b.int))
-                    }, size, breaks)))
+                    }, size, breaks, style, color)))
                 }
             }
         }
@@ -227,12 +239,21 @@ internal class SqliteStrokeStore private constructor(private val db: SQLiteDatab
 
     private fun sampleBlob(stroke: Stroke): ByteArray {
         val samples = stroke.samples
-        val extended = stroke.size != PenSize.MEDIUM || stroke.breaks.isNotEmpty()
-        val bytes = samples.size * SAMPLE_BYTES.toLong() + if (extended) 5L + stroke.breaks.size * 4L else 0L
+        val hasColorStyle = stroke.style != InkStyle.PEN || stroke.color != InkColor.BLACK
+        val header = when {
+            hasColorStyle -> 9
+            stroke.size != PenSize.MEDIUM || stroke.breaks.isNotEmpty() -> 5
+            else -> 0
+        }
+        val bytes = samples.size * SAMPLE_BYTES.toLong() + header + stroke.breaks.size * 4L
         require(bytes <= MAX_PENDING_BYTES) { "Stroke blob outside supported size" }
         val blob = ByteBuffer.allocate(bytes.toInt())
-        if (extended) {
-            blob.put((0x70 + stroke.size.wire).toByte()).putInt(stroke.breaks.size)
+        if (header != 0) {
+            if (hasColorStyle) {
+                blob.put(0x73.toByte()).put(stroke.size.wire.toByte()).put(stroke.style.wire.toByte())
+                    .put(stroke.color.wire.toByte()).put(0.toByte())
+            } else blob.put((0x70 + stroke.size.wire).toByte())
+            blob.putInt(stroke.breaks.size)
             for (index in stroke.breaks) blob.putInt(index)
         }
         for (p in samples) blob.putLong(p.x.toRawBits()).putLong(p.y.toRawBits()).putLong(p.timeMs).putInt(p.pressure.toRawBits())

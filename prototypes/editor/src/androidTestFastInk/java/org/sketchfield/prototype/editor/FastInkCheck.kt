@@ -166,6 +166,24 @@ class FastInkCheck : Instrumentation() {
             ready(sheet)
             main {
                 edge.calls.clear()
+                sheet.page.inkColor = org.sketchfield.core.ink.InkColor.RED
+                val at = SystemClock.uptimeMillis()
+                tip(sheet, at, MotionEvent.ACTION_DOWN, 90f, 140f)
+                tip(sheet, at, MotionEvent.ACTION_UP, 140f, 140f)
+                check(edge.calls.isEmpty()) { "The black-only BOOX edge must not preview colored ink" }
+            }
+            waitSaved(editor)
+            ready(sheet)
+            val red = surfacePixel(sheet, 115, 140)
+            check(Color.red(red) > Color.blue(red) + 90)
+            main {
+                editor.findViewById<View>(R.id.undo).performClick()
+                sheet.page.inkColor = org.sketchfield.core.ink.InkColor.BLACK
+            }
+            waitSaved(editor)
+            ready(sheet)
+            main {
+                edge.calls.clear()
                 val at = SystemClock.uptimeMillis()
                 tip(sheet, at, MotionEvent.ACTION_DOWN, 90f, 140f)
                 val right = sheet.right

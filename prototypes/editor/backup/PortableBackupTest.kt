@@ -75,7 +75,7 @@ class PortableBackupTest {
             buf.edit()
             buf.putInt(bytes.size - 4, CRC32().apply { update(bytes, 0, bytes.size - 4) }.value.toInt())
         }
-        val unknown = altered { putInt(4, 2) }
+        val unknown = altered { putInt(4, 3) }
         assertThrows(Draft0.UnsupportedVersion::class.java) { PortableBackup.restore(copy) { unknown.inputStream() } }
         for (bad in listOf(good.copyOf(0), good.copyOf(53), good.copyOf(good.size - 1), good + 0,
             good.copyOf().apply { this[lastIndex]++ }, altered { putInt(0, 12) },
@@ -104,6 +104,25 @@ class PortableBackupTest {
         val copy = temp.newFolder().toPath()
         assertEquals(1L, PortableBackup.restore(copy) { backup.toByteArray().inputStream() })
         val reopened = Checkpoint.recover(copy)!![0]
+        assertEquals(size, reopened.size)
+        assertEquals(setOf(2), reopened.breaks)
+        assertEquals(ramp, reopened.samples)
+    }
+
+    @Test fun colorBackupRestoresBrushAndColorWithoutChangingSamples() {
+        val style = org.sketchfield.core.ink.InkStyle.HIGHLIGHTER
+        val color = org.sketchfield.core.ink.InkColor.YELLOW
+        val size = org.sketchfield.core.ink.PenSize.THIN
+        val stroke = org.sketchfield.core.document.Stroke(1, ramp, size, setOf(2), style, color)
+        val doc = StrokeDocument(1, 2, listOf(stroke))
+        val backup = ByteArrayOutputStream()
+        PortableBackup.export(doc.snapshot(), { backup.toByteArray().inputStream() }, { backup })
+        assertEquals(2, ByteBuffer.wrap(backup.toByteArray()).getInt(4))
+        val copy = temp.newFolder().toPath()
+        assertEquals(1L, PortableBackup.restore(copy) { backup.toByteArray().inputStream() })
+        val reopened = Checkpoint.recover(copy)!![0]
+        assertEquals(style, reopened.style)
+        assertEquals(color, reopened.color)
         assertEquals(size, reopened.size)
         assertEquals(setOf(2), reopened.breaks)
         assertEquals(ramp, reopened.samples)

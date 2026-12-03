@@ -1,6 +1,7 @@
 package org.sketchfield.prototype.editor
 
 import android.app.Activity
+import android.app.AlertDialog
 import android.content.ActivityNotFoundException
 import android.content.Intent
 import android.os.Bundle
@@ -15,6 +16,8 @@ import java.io.FileDescriptor
 import java.io.PrintWriter
 import org.sketchfield.core.document.StrokeDocument
 import org.sketchfield.core.ink.PenSize
+import org.sketchfield.core.ink.InkStyle
+import org.sketchfield.core.ink.InkColor
 import org.sketchfield.prototype.checkpoint.EditorSession.Attachment
 import org.sketchfield.prototype.checkpoint.EditorSession.EditResult
 import org.sketchfield.prototype.checkpoint.EditorSession.Status
@@ -57,9 +60,12 @@ open class EditorActivity : Activity() {
             sheet.page.eraseWithNib = savedInstanceState?.getBoolean(NIB_ERASER) == true
             sheet.page.lineTool = savedInstanceState?.getBoolean(LINE_TOOL) == true
             sheet.page.partialErase = savedInstanceState?.getBoolean(PARTIAL_ERASE) == true
-            sheet.page.penSize = PenSize.entries.firstOrNull {
-                it.wire == toolPreferences.getInt(PEN_SIZE, PenSize.MEDIUM.wire)
-            } ?: PenSize.MEDIUM
+            val size = toolPreferences.getInt(PEN_SIZE, PenSize.MEDIUM.wire)
+            val style = toolPreferences.getInt(PEN_STYLE, InkStyle.PEN.wire)
+            val color = toolPreferences.getInt(INK_COLOR, InkColor.BLACK.wire)
+            sheet.page.penSize = PenSize.entries.firstOrNull { it.wire == size } ?: PenSize.MEDIUM
+            sheet.page.penStyle = InkStyle.entries.firstOrNull { it.wire == style } ?: InkStyle.PEN
+            sheet.page.inkColor = InkColor.entries.firstOrNull { it.wire == color } ?: InkColor.BLACK
             sheet.page.recognizeShapes = savedInstanceState?.getBoolean(SHAPE_HOLD) == true
             sheet.page.undoGesture = { history(StrokeDocument::undo) }
             toolbar.showNamedTitle(it.title, sheet.page.eraseWithNib)
@@ -185,6 +191,29 @@ open class EditorActivity : Activity() {
             }
         }
         menu.setGroupCheckable(PEN_SIZES, true, true)
+        menu.add(R.string.editor_pick_style).setOnMenuItemClickListener {
+            window.decorView.post {
+                val styles = listOf(InkStyle.PEN to R.string.brush_pressure, InkStyle.FINELINER to R.string.brush_fineliner,
+                    InkStyle.HIGHLIGHTER to R.string.brush_highlighter, InkStyle.PENCIL to R.string.brush_pencil)
+                chooseBrushOption(R.string.editor_pick_style, styles, page.penStyle) { chosen ->
+                    page.penStyle = chosen
+                    toolPreferences.edit().putInt(PEN_STYLE, chosen.wire).apply()
+                }
+            }
+            true
+        }
+        menu.add(R.string.editor_pick_color).setOnMenuItemClickListener {
+            window.decorView.post {
+                val colors = listOf(InkColor.BLACK to R.string.ink_black, InkColor.GRAY to R.string.ink_gray,
+                    InkColor.BLUE to R.string.ink_blue, InkColor.RED to R.string.ink_red,
+                    InkColor.GREEN to R.string.ink_green, InkColor.YELLOW to R.string.ink_yellow)
+                chooseBrushOption(R.string.editor_pick_color, colors, page.inkColor) { chosen ->
+                    page.inkColor = chosen
+                    toolPreferences.edit().putInt(INK_COLOR, chosen.wire).apply()
+                }
+            }
+            true
+        }
         menu.add(R.string.sketchbook_shape_hold).apply {
             isCheckable = true
             isChecked = page.recognizeShapes
@@ -193,6 +222,22 @@ open class EditorActivity : Activity() {
                 true
             }
         }
+    }
+
+    private fun <T> chooseBrushOption(title: Int, items: List<Pair<T, Int>>, selected: T, apply: (T) -> Unit) {
+        if (isFinishing || isDestroyed || attachment == null) return
+        val dialog = AlertDialog.Builder(this)
+            .setTitle(title)
+            .setSingleChoiceItems(items.map { getText(it.second) }.toTypedArray(),
+                items.indexOfFirst { it.first == selected }) { overlay, index ->
+                apply(items[index].first)
+                overlay.dismiss()
+            }
+            .setNegativeButton(android.R.string.cancel, null)
+            .create()
+        dialog.setOnDismissListener { sheet.menuVisible(false) }
+        sheet.menuVisible(true)
+        dialog.show()
     }
 
     @Suppress("DEPRECATION") // Framework-only Activity, no Activity Result library in this APK.
@@ -380,6 +425,8 @@ open class EditorActivity : Activity() {
         const val LINE_TOOL = "lineTool"
         const val PARTIAL_ERASE = "partialErase"
         const val PEN_SIZE = "penSize"
+        const val PEN_STYLE = "penStyle"
+        const val INK_COLOR = "inkColor"
         const val PEN_SIZES = 2
         const val SHAPE_HOLD = "recognizeShapes"
         const val EXPORT = 10

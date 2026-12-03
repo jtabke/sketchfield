@@ -224,4 +224,20 @@ In the displayed Activity, the test injected stylus `DOWN`/`UP` through Android 
 
 The successful run used the same cached API 31 build (`SE1A.220826.006.A1/10064458`), Emulator 37.3.10, KVM / SwiftShader, 720 × 1280 at 240 dpi. Staged app SHA-256 `9868c4f2cc4505daa2403fe59176df9d462679a31a649800b546c57bbe235cd5` is **not** the prior checkpoint APK's bytes: it contains the opt-in seam but no SQLite adapter. The instrumentation APK (with adapter) was `ea5e15ad8128a6d544fc256ec34d06596e2b02c1dfd6cf9b59107ae67f8470af`. Local APKs, patch, build/run logs and prior-artifact hash check are in ignored `captures/sqlite-dispatch-81905d5-UgQfHy/`.
 
-This checks dispatch and acknowledgement, not lift-to-Saved timing, rapid-input capacity, SQLite ENOSPC, process death, long-stream WAL maintenance, power-loss safety or BOOX support. Those gates remain separate.
+This checks dispatch and acknowledgement, not lift-to-Saved timing, rapid-input capacity, SQLite ENOSPC, process death, long-stream WAL maintenance, power-loss safety or BOOX support. The process-recovery gate below is a separate run.
+
+## SQLite Activity process recovery
+
+**Three SIGKILLs on one disposable API 31 AVD recovered the complete baseline, complete edit, and complete edit, respectively.** The [opt-in check](../src/androidTest/java/org/sketchfield/prototype/editor/SqliteRecoveryCheck.kt) uses the same experimental Activity and applied-delta worker. Each fence starts from its own fresh app-private `files/sqlite-recovery-<fence>/sheet.db`. The `erase-v1` fixture at r7 has painter IDs `[3, 5, 2, 1]` and next ID 7. One real Android eraser sweep removes ID 3/key 0 and ID 2/key 2, leaving `[5, 1]` at r8. The revision and stroke rows change in the same outer transaction.
+
+| Fence | Live / acknowledged at kill | Killed → fresh PID | Expected and recovered | Next Saved |
+| --- | --- | --- | --- | --- |
+| `pre-commit`: same writer reads both deletions and updated metadata, before `setTransactionSuccessful()` | r8 / r7 · Unsaved | 2133 → 2183 | r7 · `[3, 5, 2, 1]` | r8 |
+| `post-commit`: outer `endTransaction()` returned, actual owner receipt held | r8 / r7 · Unsaved | 2231 → 2284 | r8 · `[5, 1]` | r9 |
+| `after-saved`: that matching receipt ran and the attached Activity showed Saved; no later write | r8 / r8 · Saved | 2330 → 2380 | r8 · `[5, 1]` | r9 |
+
+The worker kept its SQLite handle open through the kill. After commit the test only checked the receipt and file lengths; it neither closed nor checkpointed the DB nor audited it through another connection. The runner required the crash result, disappearance of the exact PID and no active instrumentation. The fresh process required Android's SIGKILL exit record and opened the same slot without seeding or repair. Before open, DB and SHM lengths still matched the fence (24,576 / 32,768 bytes); WAL length was 0 before commit and 12,392 bytes at both committed fences. These are file lengths, not a measurement of WAL frames, automatic checkpoint work or storage flushes.
+
+The writer observed SQLite **3.32.2**, **WAL**, **`synchronous=2`** (FULL) before the edit and on recovery. The recovered Activity matched original sample bits, IDs and painter order, revision, allocator and empty session history. A nib edit then allocated ID 7 and saved from the recovered base; the worker verified exact ink and next ID 8. This is bounded **process recovery**, not SQLite ENOSPC, power-loss safety, latency or sustained WAL maintenance. No default checkpoint, backup, renderer or BOOX path changed.
+
+**Repeat:** build the generic app and instrumentation APK in a scratch archive as for [SQLite dispatch](#opt-in-sqlite-activity-dispatch). Use the [cached networkless Docker AVD recipe](#repeat-on-a-disposable-avd) with `sqlite-recovery` in place of `checkpoint-cost`, on a new AVD with its own ADB server. The check refuses existing fixture slots and stops at the first missing fence, PID, signal or reopen assertion. The run used API 31 default x86_64 r3 (`SE1A.220826.006.A1/10064458`) and Emulator 37.3.10. App SHA-256 is unchanged from the dispatch run (`9868c4f2cc4505daa2403fe59176df9d462679a31a649800b546c57bbe235cd5`); test APK SHA-256 is `5dd1915f0376864aadd38db165e817051745c744568c2200ffd6960dcecc94b0`. Logs and separately staged APKs are in the ignored `captures/sqlite-recovery-3c5c1d4-w23LQh/`.

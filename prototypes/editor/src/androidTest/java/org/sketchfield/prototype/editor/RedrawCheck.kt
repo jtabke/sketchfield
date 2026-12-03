@@ -27,6 +27,8 @@ import kotlin.math.min
 open class RedrawCheck : Instrumentation() {
     private var mode = "redraw"
     private var size = 0
+    private var recoveryFence: String? = null
+    private var killedPid: String? = null
 
     override fun newApplication(cl: ClassLoader, className: String, context: Context): Application =
         if (className == EditorApplication::class.java.name) newApplication(UiCheckApplication::class.java, context)
@@ -36,6 +38,8 @@ open class RedrawCheck : Instrumentation() {
         super.onCreate(arguments)
         mode = arguments?.getString("check") ?: "redraw"
         size = arguments?.getString("size")?.toIntOrNull() ?: 0
+        recoveryFence = arguments?.getString("fence")
+        killedPid = arguments?.getString("killedPid")
         start()
     }
 
@@ -82,6 +86,10 @@ open class RedrawCheck : Instrumentation() {
                     checkCheckpointCost(mode, size) { sendStatus(0, message(it)) }
                 "storage-write" -> checkStorageWrites(targetContext) { sendStatus(0, message(it)) }
                 "sqlite-dispatch" -> checkSqliteDispatch { sendStatus(0, message(it)) }
+                "sqlite-recovery-cut", "sqlite-recovery-open" ->
+                    checkSqliteRecovery(mode == "sqlite-recovery-cut", checkNotNull(recoveryFence), killedPid?.toInt()) {
+                        sendStatus(0, message(it))
+                    }
                 else -> error("Unknown editor check")
             }
             finish(Activity.RESULT_OK, message("PASS: $pass"))

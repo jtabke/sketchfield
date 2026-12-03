@@ -1,8 +1,6 @@
 package org.sketchfield.prototype.editor
 
 import android.graphics.Canvas
-import android.graphics.Color
-import android.graphics.Paint
 import android.os.Build
 import android.view.MotionEvent
 import android.view.View
@@ -10,7 +8,6 @@ import org.sketchfield.core.canvas.TwoFingerNavigation
 import org.sketchfield.core.canvas.Viewport
 import org.sketchfield.core.document.StrokeDocument
 import org.sketchfield.core.document.StrokeEraser
-import org.sketchfield.core.ink.BasicPen
 import org.sketchfield.core.ink.StrokeSample
 
 /** The same page, input rules and bounds-culled replay on either kind of Android sheet. */
@@ -29,13 +26,15 @@ internal class EditorPage(private val view: View, val redraw: () -> Unit) {
         redraw()
     }
 
-    private val pen = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-        color = Color.BLACK
-        strokeCap = Paint.Cap.ROUND
-    }
+    private val pen = CanvasPen(camera)
     private val live = ArrayList<StrokeSample>()
     private var penId = MotionEvent.INVALID_POINTER_ID
     private var penTool = MotionEvent.TOOL_TYPE_UNKNOWN
+
+    fun captureView(): ViewPng.Region? {
+        if (!view.isLaidOut || view.width <= 0 || view.height <= 0) return null
+        return ViewPng.Region(view.width, view.height, camera.worldX(0.0), camera.worldY(0.0), camera.scale)
+    }
 
     fun overview() {
         // A toolbar accessibility action can arrive even while the sheet owns the pointer stream.
@@ -171,19 +170,8 @@ internal class EditorPage(private val view: View, val redraw: () -> Unit) {
         for (i in 0 until document.strokeCount) {
             val stroke = document[i]
             if (!stroke.inkBounds.intersects(left, top, right, bottom)) continue
-            if (eraser?.hides(stroke) != true) drawInk(canvas, stroke.samples)
+            if (eraser?.hides(stroke) != true) pen.draw(canvas, stroke.samples)
         }
-        drawInk(canvas, live)
-    }
-
-    private fun drawInk(canvas: Canvas, samples: List<StrokeSample>) {
-        fun x(p: StrokeSample) = camera.viewX(p.x)
-        fun y(p: StrokeSample) = camera.viewY(p.y)
-        BasicPen.replay(samples, dot = { p, width ->
-            canvas.drawCircle(x(p), y(p), camera.viewLength(width * 0.5), pen)
-        }, segment = { a, b, width ->
-            pen.strokeWidth = camera.viewLength(width.toDouble())
-            canvas.drawLine(x(a), y(a), x(b), y(b), pen)
-        })
+        pen.draw(canvas, live)
     }
 }

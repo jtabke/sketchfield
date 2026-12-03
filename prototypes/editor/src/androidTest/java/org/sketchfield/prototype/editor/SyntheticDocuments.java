@@ -16,8 +16,11 @@ import java.io.IOException;
 public final class SyntheticDocuments extends DocumentsProvider {
     static final String TITLE = "Sketchfield test files";
     private static final String ROOT = "synthetic";
-    private static final String NAME = "synthetic-r[0-9]+-[0-9]+\\.sf-backup";
-    private static final String TYPE = "application/octet-stream";
+    private static final String NAME = "synthetic-r[0-9]+-[0-9]+\\.(sf-backup|png)";
+    private static final String BACKUP = "application/octet-stream";
+    private static final String PNG = "image/png";
+
+    private static String mimeType(String name) { return name.endsWith(".png") ? PNG : BACKUP; }
     private static final String[] COLUMNS = {Document.COLUMN_DOCUMENT_ID, Document.COLUMN_DISPLAY_NAME,
         Document.COLUMN_MIME_TYPE, Document.COLUMN_FLAGS, Document.COLUMN_SIZE, Document.COLUMN_LAST_MODIFIED};
 
@@ -29,7 +32,7 @@ public final class SyntheticDocuments extends DocumentsProvider {
         MatrixCursor c = new MatrixCursor(projection == null ? defaults : projection);
         c.newRow().add(Root.COLUMN_ROOT_ID, ROOT).add(Root.COLUMN_DOCUMENT_ID, ROOT).add(Root.COLUMN_TITLE, TITLE)
             .add(Root.COLUMN_FLAGS, Root.FLAG_LOCAL_ONLY | Root.FLAG_SUPPORTS_CREATE | Root.FLAG_SUPPORTS_IS_CHILD)
-            .add(Root.COLUMN_ICON, android.R.drawable.ic_menu_save).add(Root.COLUMN_MIME_TYPES, TYPE);
+            .add(Root.COLUMN_ICON, android.R.drawable.ic_menu_save).add(Root.COLUMN_MIME_TYPES, BACKUP + "\n" + PNG);
         return c;
     }
 
@@ -43,7 +46,7 @@ public final class SyntheticDocuments extends DocumentsProvider {
         File f = root ? getContext().getFilesDir() : file(id);
         if (!f.exists()) throw new FileNotFoundException();
         c.newRow().add(Document.COLUMN_DOCUMENT_ID, id).add(Document.COLUMN_DISPLAY_NAME, root ? TITLE : id)
-            .add(Document.COLUMN_MIME_TYPE, root ? Document.MIME_TYPE_DIR : TYPE)
+            .add(Document.COLUMN_MIME_TYPE, root ? Document.MIME_TYPE_DIR : mimeType(id))
             .add(Document.COLUMN_FLAGS, root ? Document.FLAG_DIR_SUPPORTS_CREATE : Document.FLAG_SUPPORTS_WRITE)
             .add(Document.COLUMN_SIZE, root ? null : f.length()).add(Document.COLUMN_LAST_MODIFIED, f.lastModified());
     }
@@ -67,7 +70,7 @@ public final class SyntheticDocuments extends DocumentsProvider {
 
     @Override public String createDocument(String parent, String mime, String displayName) throws FileNotFoundException {
         try {
-            if (ROOT.equals(parent) && TYPE.equals(mime) && file(displayName).createNewFile()) {
+            if (ROOT.equals(parent) && mimeType(displayName).equals(mime) && file(displayName).createNewFile()) {
                 getContext().getSharedPreferences(ROOT, 0).edit().putString("last", displayName).apply();
                 return displayName;
             }

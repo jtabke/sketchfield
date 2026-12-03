@@ -28,7 +28,16 @@ Restore validates and closes the backup before allocating a slot and publishing 
 
 One named session stays bound to its slot until it can be released. A blank sketch or settled open failure can return immediately. If an edit is pending, Back stays on the sheet until **Saved**; then press Back again. If saving fails, follow the **Retry** receipt before returning. Rotation or going to the background does not redirect a pending save. Closing a named editor to the list releases its session; opening it again starts at 1× at the origin with no Undo/Redo history.
 
-**Limits:** use test marks only. The editable backup is Draft 0, not interchange v1 or image export. There are no thumbnails, rename, delete, organization or migration. Duplicate titles are possible; use distinct names to tell the rows apart. A process kill can still lose unacknowledged ink. This is not evidence of power-loss survival, a tablet trial, or a change to the [Phase 0b gate](../../docs/roadmap.md#increments-and-exit-evidence). The BOOX build has no Sketchbook entry.
+#### Export the view as a PNG
+
+1. Open a named sketch and wait for **Saved**. Pan and pinch to frame the part you want to share.
+2. Choose **More actions → Export view as PNG…** and save to a new `.png` file in Android's Create Document picker. Open or share that file from your file manager. Use **Export Saved r…** instead if you need an editable backup.
+
+The PNG is the drawing area at the moment you choose the action: white paper and committed ink, clipped to that view. It excludes the toolbar, a stroke still in progress and any pending erase preview. It uses the drawing area's pixel size without enlargement; above 2048 pixels on the longest edge it scales down, rounding the aspect ratio to the nearest output pixel. It does not export the entire canvas.
+
+The selection keeps the sketch ID, exact Saved revision, area size and camera through picker recreation. The transfer worker reads only that sketch's published checkpoint and refuses an unusable area or a different revision before opening provider streams. It checks the destination is empty before opening for write. **PNG written** means encoding and stream close succeeded, not that the app verified read-back or that the provider made the data durable. The emptiness check and write are not an atomic provider operation. A failed write may leave a partial file; retry with a new file. Export does not wait for a submitted frame or imply panel visibility.
+
+**Limits:** use test marks only. The editable backup is Draft 0, not interchange v1. There are no thumbnails, rename, delete, organization or migration. Duplicate titles are possible; use distinct names to tell the rows apart. A process kill can still lose unacknowledged ink. This is not evidence of power-loss survival, a tablet trial, or a change to the [Phase 0b gate](../../docs/roadmap.md#increments-and-exit-evidence). The BOOX build has no Sketchbook entry.
 
 #### Repeat the Sketchbook check
 
@@ -51,7 +60,7 @@ d=(adb -H 127.0.0.1 -P 5037 -s emulator-5554)
 "${d[@]}" install prototypes/editor/build/outputs/apk/debug/editor-debug.apk
 "${d[@]}" install prototypes/editor/build/outputs/apk/androidTest/debug/editor-debug-androidTest.apk
 app=org.sketchfield.prototype.editor
-for check in draw reopen named-backup named-backup-reopen backup-roundtrip backup-reopen; do
+for check in draw reopen view-png named-backup named-backup-reopen backup-roundtrip backup-reopen; do
   "${d[@]}" shell am force-stop "$app"
   if "${d[@]}" shell pidof "$app"; then echo 'Target process still alive' >&2; exit 1; fi
   result=$(timeout 110 "${d[@]}" shell am instrument -w -e check "$check" "$app.test/$app.SketchbookCheck")
@@ -65,6 +74,8 @@ done
 The existing original-and-recovered [backup check](backup/README.md#repeat) passed through the real system pickers, including an editable restore and a cold reopen of both slots. Offline host tests and both debug lint tasks passed (zero errors); the cached BOOX APK built but was not installed. Local logs and APK hashes are in ignored `captures/sketchbook-preview-4101789-5GPTDc/` (`tested-avd-*.log`, `tested-cold-pids.log`, `tested-offline-build.log`, `tested-boox-build.log`, `tested-apks.sha256`).
 
 **Named backup check, 2026-12-03:** on the same pinned API 31 profile in a new isolated AVD, **Panel / east** and **Tray west** both reached Saved r3 with different ink. The system pickers returned across Activity recreation. The backup and **Panel spare** checkpoint matched precisely the selected r3 of **Panel / east** (visible ID 1, next ID 3), not the other r3 or the source's later r4. Cancel added no entry. A new mark on **Panel spare** used ID 3 without changing the source, the other sketch or the backup. Source and copy reopened in a new process with different ink at r4, next ID 4, including at 320 dp / 2× text. The original/recovered picker and cold reopen checks passed separately. This is one synthetic provider, not a device or format compatibility trial. Local logs and APK hashes are in ignored `captures/sketchbook-backup-8cdab71-Xf4xbp/`.
+
+**PNG check, 2026-12-03:** `view-png` used the real system picker on the same pinned API 31 profile with the test provider. At Saved r5, the check panned and pinched to 2× at world (80, 60), canceled once, then saved through Activity recreation. It decoded a 720 × 1019 opaque PNG via the picker grant. The clipped edge crossing, thin and thick parts of the pressure stroke, round cap and isolated dot were present. The rest of the drawing area was white, with no toolbar, offscreen dot, undone mark or ink from the other r5 sketch. Both checkpoints were byte-identical after export, and the selected sketch's revision and Undo/Redo were unchanged. `named-backup`, `named-backup-reopen`, `backup-roundtrip` and `backup-reopen` passed on the same isolated AVD. To repeat only these export checks, use these five phases in the loop above. Logs and the synthetic PNG are in ignored `captures/sketchbook-png-0c6e8c3-4xQtyC/evidence/`, separate from the staged APKs.
 
 ### Autosave: one private checkpoint per sheet
 

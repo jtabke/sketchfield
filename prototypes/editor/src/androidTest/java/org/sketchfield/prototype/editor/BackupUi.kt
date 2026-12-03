@@ -81,8 +81,10 @@ internal class EditorUi(val runner: RedrawCheck) {
         awaitEditor(activity)
     }
 
-    fun filename(revision: Long): String = await("synthetic filename") { it.className == "android.widget.EditText" }
-        .text.toString().also { check(it.startsWith("synthetic-r$revision-") && it.endsWith(".sf-backup")) }
+    fun filename(revision: Long, suffix: String = ".sf-backup"): String =
+        await("synthetic filename") { it.className == "android.widget.EditText" }.text.toString().also {
+            check(it.startsWith("synthetic-r$revision-") && it.endsWith(suffix)) { "Unexpected picker filename: $it" }
+        }
     fun documents() = await("system picker") { it.packageName?.toString()?.endsWith(".documentsui") == true }
     fun chooseTestRoot() {
         documents()
@@ -121,10 +123,11 @@ internal class EditorUi(val runner: RedrawCheck) {
         error("Expected backup notice '$expected', got '$actual'")
     }
 
+    // Test provider IDs equal the generated names. Use only the URI grant from the picker.
+    fun pickedUri(name: String) = DocumentsContract.buildDocumentUri("${runner.context.packageName}.backups", name)
+
     fun verifyPickedBytes(name: String, expected: ByteArray) {
-        // Test provider IDs equal the generated names. Use only the URI grant from the picker.
-        val uri = DocumentsContract.buildDocumentUri("${runner.context.packageName}.backups", name)
-        DataInputStream(checkNotNull(runner.targetContext.contentResolver.openInputStream(uri))).use { input ->
+        DataInputStream(checkNotNull(runner.targetContext.contentResolver.openInputStream(pickedUri(name)))).use { input ->
             val buffer = ByteArray(expected.size)
             input.readFully(buffer)
             check(expected.contentEquals(buffer) && input.read() == -1) { "Provider bytes differ from checkpoint" }

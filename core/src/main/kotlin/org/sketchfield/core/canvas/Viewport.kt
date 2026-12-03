@@ -3,11 +3,11 @@ package org.sketchfield.core.canvas
 import org.sketchfield.core.ink.InkBounds
 
 /** The view's top left in world units and its scale in view pixels per world unit. Not document state. */
-class Viewport(left: Double = 0.0, top: Double = 0.0) {
-    init { require(left.isFinite() && top.isFinite()) }
+class Viewport(left: Double = 0.0, top: Double = 0.0, initialScale: Double = 1.0) {
+    init { require(left.isFinite() && top.isFinite() && initialScale in MIN_SCALE..MAX_SCALE) }
     private var left = left
     private var top = top
-    var scale = 1.0
+    var scale = initialScale
         private set
 
     fun worldLength(pixels: Double) = pixels / scale

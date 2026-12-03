@@ -10,10 +10,14 @@
     <string name="backup_heading">Test backups only</string>
     <string name="export_saved">Export Saved r%1$d…</string>
     <string name="export_disabled">Export needs Saved</string>
+    <string name="export_view_png">Export view as PNG…</string>
+    <string name="png_export_ok">PNG written for Saved r%1$d.</string>
+    <string name="png_export_failed">Could not write PNG. A partial file may remain. Retry with a new file.</string>
+    <string name="png_region_unavailable">No usable drawing area. Return to the sketch and try again.</string>
     <string name="restore_copy">Restore as copy…</string>
     <string name="open_copy">Open test copy</string>
     <string name="back_to_original">Return to original</string>
-    <string name="backup_busy">Backup operation in progress</string>
+    <string name="backup_busy">Transfer in progress</string>
     <string name="export_ok">Verified backup of Saved r%1$d.</string>
     <string name="restore_ok">Restored r%1$d. Choose Open test copy. Original unchanged.</string>
     <string name="export_changed">Saved revision changed. Choose Export again.</string>

@@ -1,6 +1,8 @@
 package org.sketchfield.prototype.editor
 
 import android.app.Activity
+import android.graphics.BitmapFactory
+import android.graphics.Color
 import android.graphics.Point
 import android.graphics.Rect
 import android.os.Bundle
@@ -8,6 +10,7 @@ import android.os.Process
 import android.text.Editable
 import android.text.TextWatcher
 import android.view.KeyEvent
+import android.view.MotionEvent
 import android.view.MotionEvent.TOOL_TYPE_STYLUS as NIB
 import android.view.View
 import android.view.accessibility.AccessibilityNodeInfo as Node
@@ -34,6 +37,7 @@ class SketchbookCheck : RedrawCheck() {
             val result = when (phase) {
                 "draw", "reopen" -> checkSketchbook(cold = phase == "reopen")
                 "named-backup", "named-backup-reopen" -> checkNamedBackup(cold = phase == "named-backup-reopen")
+                "view-png" -> checkViewPng()
                 "backup-roundtrip", "backup-reopen" -> checkBackup(coldReopen = phase == "backup-reopen")
                 else -> error("Unknown Sketchbook check")
             }
@@ -186,6 +190,121 @@ class SketchbookCheck : RedrawCheck() {
             "named Saved r3 backup and restore across picker recreation, exact bytes and next ID, no entry on cancel"
     }
 
+    private fun checkViewPng(): String {
+        val app = targetContext.applicationContext as UiCheckApplication
+        val original = freshSheet()
+        StatusChanges(this, original).use { it.await(R.string.new_sheet) }
+        val list = openBook(original)
+        awaitTarget(text(R.string.sketchbook_new))
+        fun directory(editor: NamedEditorActivity) = app.sketchbook.publishedDirectory(main { checkNotNull(editor.namedSketch) })
+        fun bytes(dir: Path) = Files.readAllBytes(dir.resolve(PrototypeCheckpoint.NAME))
+        fun page(editor: NamedEditorActivity) = editor.findViewById<EditorSheet>(R.id.sheet).page
+
+        // Both named files reach r5. The wrong sheet's row of dots would be in the selected crop.
+        val other = create("Other image")
+        val otherBox = bounds(other, R.id.sheet)
+        repeat(PNG_REVISION.toInt()) { i ->
+            editAndSave(other) { contact(NIB, Point(otherBox.left + 160 + 16 * i, otherBox.top + 170)) }
+        }
+        val otherDir = directory(other)
+        val otherBytes = bytes(otherDir)
+        verifyRevision(otherDir, PNG_REVISION, 6, 1, 2, 3, 4, 5)
+        returnToList(other, list)
+
+        val source = create("Crop / detail")
+        checkEditor(source, "Crop / detail", R.string.new_sheet)
+        val pngLabel = text(R.string.export_view_png)
+        ui.checkMenuItem(source, pngLabel, enabled = false)
+        val box = bounds(source, R.id.sheet)
+        check(box.width() > 450 && box.height() > 450)
+        fun at(x: Int, y: Int) = Point(box.left + x, box.top + y)
+        val start = Pointer(7, NIB, at(45, 130), 0f)
+        val events = SheetEvents(source)
+        editAndSave(source) {
+            events.send(MotionEvent.ACTION_DOWN, start)
+            events.send(MotionEvent.ACTION_MOVE, start.copy(p = at(185, 130)))
+            events.send(MotionEvent.ACTION_UP, start.copy(p = at(270, 130), pressure = 1f))
+        }
+        editAndSave(source) { contact(NIB, at(210, 215)) } // Isolated cap/dot in view.
+        editAndSave(source) { contact(NIB, at(32, 35)) } // Offscreen after navigation.
+        editAndSave(source) { contact(NIB, at(300, 270)) }
+        editAndSave(source) { ui.undo(source) } // Keep a nonempty Undo and Redo history at selection.
+        val sourceDir = directory(source)
+        val selected = bytes(sourceDir)
+        verifyRevision(sourceDir, PNG_REVISION, 5, 1, 2, 3)
+        val doc = main { checkNotNull(page(source).document) }
+        movePair(at(150, 180), at(210, 180), at(140, 240), at(260, 240))
+        val region = main { checkNotNull(page(source).captureView()) }
+        check(region == ViewPng.Region(box.width(), box.height(), 80.0, 60.0, 2.0)) { "Unexpected selection: $region" }
+        check(region.copy(width = 4096, height = 2305).outputSize() == (2048 to 1153))
+
+        fun unchanged(editor: NamedEditorActivity) {
+            check(directory(editor) == sourceDir)
+            check(selected.contentEquals(bytes(sourceDir)) && otherBytes.contentEquals(bytes(otherDir)))
+            main {
+                check(page(editor).document === doc && doc.revision == PNG_REVISION && doc.canUndo && doc.canRedo)
+            }
+        }
+        fun pick() {
+            ui.more(source)
+            selectTarget(pngLabel)
+            ui.chooseTestRoot()
+        }
+
+        pick()
+        ui.cancelPicker(source)
+        ui.awaitBackupNotice(text(R.string.picker_canceled))
+        unchanged(source)
+
+        pick()
+        val name = ui.filename(PNG_REVISION, ".png")
+        val recreated = open(NamedEditorActivity::class.java) {
+            runOnMainSync { source.recreate() }
+            ui.select("Save")
+        }
+        check(recreated !== source)
+        main { check(page(recreated).camera.scale == 1.0) } // The Activity's new camera is not the exported one.
+        ui.awaitBackupNotice(targetContext.getString(R.string.png_export_ok, PNG_REVISION))
+        verifyViewPng(name, box.width(), box.height())
+        unchanged(recreated)
+        check(Sheet.entries.none { Files.exists(app.sketchDirectory(it).resolve(PrototypeCheckpoint.NAME)) })
+        sendStatus(0, message("Decoded $name: ${box.width()} × ${box.height()}, 2× at world (80, 60)"))
+        return "view PNG of Saved r5 across picker recreation; cancellation, clipped pressure ink and unchanged sketch history"
+    }
+
+    private fun verifyViewPng(name: String, width: Int, height: Int) {
+        val resolver = targetContext.contentResolver
+        val uri = ui.pickedUri(name)
+        check(resolver.getType(uri) == "image/png")
+        val options = BitmapFactory.Options()
+        val bitmap = checkNotNull(resolver.openInputStream(uri)).use {
+            checkNotNull(BitmapFactory.decodeStream(it, null, options))
+        }
+        try {
+            check(options.outMimeType == "image/png" && bitmap.width == width && bitmap.height == height) {
+                "Expected image/png at ${width}×${height}; got ${options.outMimeType} at ${bitmap.width}×${bitmap.height}"
+            }
+            val pixels = IntArray(width * height)
+            bitmap.getPixels(pixels, 0, width, 0, 0, width, height)
+            fun pixel(x: Int, y: Int) = pixels[y * width + x]
+            for ((x, y) in listOf(0 to 140, 140 to 140, 285 to 140, 285 to 144, 384 to 140, 260 to 310)) {
+                check(pixel(x, y) == Color.BLACK) { "Missing expected ink at ($x, $y)" }
+            }
+            for ((x, y) in listOf(140 to 144, 285 to 148, 388 to 140, 267 to 310, 440 to 420)) {
+                check(pixel(x, y) == Color.WHITE) { "Expected white at ($x, $y)" }
+            }
+            // Everything outside the ramp and isolated dot is white: no chrome, other sketch,
+            // undone dot, or offscreen mark. At x=0 above, only the crossing's visible part remains.
+            for (y in 0 until height) for (x in 0 until width) {
+                val color = pixel(x, y)
+                val inInk = (x <= 386 && y in 133..146) || (x in 253..266 && y in 303..316)
+                check(Color.alpha(color) == 255 && (inInk || color == Color.WHITE)) { "Unexpected pixel at ($x, $y)" }
+            }
+        } finally {
+            bitmap.recycle()
+        }
+    }
+
     private fun verifyRevision(dir: Path, revision: Long, nextId: Long, vararg ids: Long) {
         val doc = checkNotNull(PrototypeCheckpoint.recover(dir)).snapshot()
         check(doc.revision == revision && doc.nextId == nextId && doc.strokes.map { it.id } == ids.toList()) {
@@ -322,5 +441,6 @@ class SketchbookCheck : RedrawCheck() {
         const val OTHER = "Tray west"
         const val COPY = "Panel spare"
         const val SELECTED = 3L
+        const val PNG_REVISION = 5L
     }
 }

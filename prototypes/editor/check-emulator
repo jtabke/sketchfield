@@ -2,13 +2,15 @@
 # Install only on an explicitly selected disposable AVD. Never pick the first adb device.
 set -euo pipefail
 check=${3:-redraw}
-modes='redraw|zoom|overview|replay|replay-overview|backup|checkpoint|checkpoint-cost|checkpoint-dispatch|storage-write|sqlite-dispatch|sqlite-recovery|sqlite-activity-cost'
+modes='redraw|zoom|overview|replay|replay-overview|backup|checkpoint|checkpoint-cost|checkpoint-dispatch|storage-write|sqlite-dispatch|sqlite-recovery|sqlite-activity-cost|sqlite-quota'
 if [[ ($# != 2 && $# != 3) || ! $1 =~ ^emulator-[0-9]+$ || -z $2 || ! $check =~ ^($modes)$ ]]; then
     echo "Usage: $0 emulator-PORT your-disposable-avd-name [$modes]" >&2
     exit 2
 fi
 client=(adb)
-if [[ $check == sqlite-recovery || $check == sqlite-activity-cost ]]; then
+private_adb=false
+if [[ $check =~ ^sqlite-(recovery|activity-cost|quota)$ ]]; then
+    private_adb=true
     if [[ ! -e /.dockerenv || -e /dev/bus/usb || $(ls /sys/class/net) != lo ]]; then
         echo "$check requires the private, networkless AVD container." >&2
         exit 1
@@ -25,7 +27,7 @@ if [[ "$name" != "$2" ]]; then
     echo "Refusing to install: $1 is not the expected AVD $2." >&2
     exit 1
 fi
-if [[ ($check == sqlite-recovery || $check == sqlite-activity-cost) && $("${device[@]}" shell getprop ro.build.version.sdk) != 31 ]]; then
+if $private_adb && [[ $("${device[@]}" shell getprop ro.build.version.sdk) != 31 ]]; then
     echo "$check requires API 31." >&2
     exit 1
 fi
@@ -93,7 +95,7 @@ if [[ $check == sqlite-recovery ]]; then
 fi
 launch=("${device[@]}")
 case $check in
-    replay-overview|checkpoint-cost|checkpoint-dispatch|storage-write|sqlite-dispatch|sqlite-activity-cost)
+    replay-overview|checkpoint-cost|checkpoint-dispatch|storage-write|sqlite-dispatch|sqlite-activity-cost|sqlite-quota)
         launch=(timeout 120 "${device[@]}");;
 esac
 run() {
@@ -105,6 +107,12 @@ run() {
     # am instrument can exit zero even if the check failed. Stop on the first failure/timeout.
     grep -q '^PASS: ' <<< "$result"
 }
+if [[ $check == sqlite-quota ]]; then
+    run "$check"
+    # The text stream from am instrument -w omits the raw result code.
+    grep -Fxq 'PASS: SQLite page quota and same-handle Retry' <<< "$result" && ! grep -q '^FAIL:' <<< "$result"
+    exit $?
+fi
 if [[ $check == sqlite-activity-cost ]]; then
     # One installed APK pair, fresh private slots and the reverse order for W2.
     arms=(checkpoint sqlite)

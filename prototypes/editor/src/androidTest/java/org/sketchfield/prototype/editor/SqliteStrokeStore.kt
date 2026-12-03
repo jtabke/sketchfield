@@ -22,21 +22,30 @@ internal class SqliteStrokeStore private constructor(private val db: SQLiteDatab
     )
     data class Receipt(val revision: Long, val inserted: Int, val deleted: Int, val blobBytes: Long)
     data class Settings(val version: String, val journal: String, val synchronous: Int)
+    data class PageQuota(val pages: Long, val maxPages: Long, val pageSize: Long)
     class StaleBase(expected: Long, found: Long) : IOException("Stale SQLite base: expected $expected, found $found")
 
     fun publish(change: Change, beforeCommit: (() -> Unit)? = null): Receipt =
         publishBatch(listOf(change), beforeCommit)
 
     /** Apply the actual ordered effects, including edits that later undo each other. */
-    fun publish(deltas: List<StrokeDelta>, beforeCommit: (() -> Unit)? = null): Receipt =
-        publishBatch(deltas.map { delta ->
-            if (delta.inserts) Change(delta.base, delta.revision, delta.nextId, insert = delta.touched)
-            else Change(delta.base, delta.revision, delta.nextId, delete = delta.touched.map { it.stroke.id })
-        }, beforeCommit)
+    fun publish(
+        deltas: List<StrokeDelta>,
+        observeQuota: ((PageQuota) -> Unit)? = null,
+        beforeCommit: (() -> Unit)? = null,
+    ): Receipt = publishBatch(deltas.map { delta ->
+        if (delta.inserts) Change(delta.base, delta.revision, delta.nextId, insert = delta.touched)
+        else Change(delta.base, delta.revision, delta.nextId, delete = delta.touched.map { it.stroke.id })
+    }, beforeCommit, observeQuota)
 
     /** One outer transaction and one receipt for the whole prefix. No unrelated stroke reads. */
-    private fun publishBatch(changes: List<Change>, beforeCommit: (() -> Unit)?): Receipt = transaction {
+    private fun publishBatch(
+        changes: List<Change>,
+        beforeCommit: (() -> Unit)?,
+        observeQuota: ((PageQuota) -> Unit)? = null,
+    ): Receipt = transaction {
         require(changes.isNotEmpty())
+        observeQuota?.invoke(writerPageQuota())
         var (revision, nextId) = metadata()
         var bytes = 0L
         var inserted = 0
@@ -74,8 +83,25 @@ internal class SqliteStrokeStore private constructor(private val db: SQLiteDatab
         Settings(scalar("SELECT sqlite_version()"), scalar("PRAGMA journal_mode"), scalar("PRAGMA synchronous").toInt())
     }
 
+    fun pageQuota(limit: Long? = null): PageQuota = transaction { writerPageQuota(limit) }
+
+    // max_page_count is connection-local. The setter and readback must use the PRIMARY
+    // connection pinned by beginTransactionNonExclusive(), just as the batch observer does.
+    private fun writerPageQuota(limit: Long? = null): PageQuota {
+        check(db.inTransaction())
+        fun pragma(name: String) = db.rawQuery("PRAGMA main.$name", null).use { c ->
+            check(c.moveToFirst())
+            c.readLong(0)
+        }
+        if (limit != null) {
+            require(limit > 0)
+            check(pragma("max_page_count = $limit") == limit) { "SQLite did not set the requested cap $limit" }
+        }
+        return PageQuota(pragma("page_count"), pragma("max_page_count"), pragma("page_size"))
+    }
+
     /** Full read only for recovery/audits; never called by publish. */
-    fun read(): StrokeDocument {
+    fun read(expectedKeys: List<Long>? = null): StrokeDocument {
         val (revision, nextId) = metadata()
         val rows = db.rawQuery("SELECT id, paint_order, samples FROM stroke ORDER BY paint_order", null).use { c ->
             buildList {
@@ -89,6 +115,7 @@ internal class SqliteStrokeStore private constructor(private val db: SQLiteDatab
                 }
             }
         }
+        if (expectedKeys != null) check(rows.map { it.order } == expectedKeys) { "Wrong stored painter keys" }
         return StrokeDocument.restoreOrdered(revision, nextId, rows)
     }
 
@@ -120,10 +147,20 @@ internal class SqliteStrokeStore private constructor(private val db: SQLiteDatab
     private inline fun <T> transaction(action: () -> T): T {
         check(!db.inTransaction()) { "A receipt must describe an outer transaction" }
         db.beginTransactionNonExclusive()
+        var original: Throwable? = null
         try {
             return action().also { db.setTransactionSuccessful() }
+        } catch (failure: Throwable) {
+            original = failure
+            throw failure
         } finally {
-            db.endTransaction() // May throw; never return a receipt before this finishes.
+            try {
+                db.endTransaction() // May throw; never return a receipt before this finishes.
+            } catch (cleanup: Throwable) {
+                // SQLite can roll back on FULL before Android tries its own ROLLBACK.
+                val failure = original ?: throw cleanup
+                if (cleanup !== failure) failure.addSuppressed(cleanup)
+            }
         }
     }
 

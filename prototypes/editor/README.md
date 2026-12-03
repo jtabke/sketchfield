@@ -65,7 +65,7 @@ Open **Drawing tool → Stroke style** to choose **Pressure pen**, **Fineliner**
 
 Fineliner keeps the selected width at all pressures. Highlighter is translucent: overlapping parts of one pass have the same opacity, but a second stroke can darken the overlap. Pencil uses a fixed width and gets darker with pressure; it has no texture. PNG export uses the same brush rules as the sheet.
 
-Black Pressure pen still uses the existing BOOX fast-ink path when eligible. The other styles and colors use Android rendering, so the tablet may preview them differently. The `styles-colors` emulator check verifies rendered color, width, overlap, and reopen, not the physical panel's palette or latency.
+Pressure pen and Fineliner use the BOOX fast-ink path in every selected color when eligible. On supported generic Android devices they can instead use the AndroidX front buffer. Highlighter and Pencil use an incremental Android preview: only new marks are added to a bounded transparent draft, so opacity still matches the saved stroke. The `styles-colors` emulator check verifies rendered color, width, overlap, and reopen. The BOOX check verifies the color sent to the SDK and the final Android pixels; it cannot verify the panel's live color, width, or latency.
 
 #### Back up or restore a named sketch
 

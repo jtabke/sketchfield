@@ -33,7 +33,6 @@ internal class EditorPage(private val view: View, val redraw: () -> Unit) {
     var penSize = PenSize.MEDIUM
     var penStyle = InkStyle.PEN
     var inkColor = InkColor.BLACK
-    val needsAndroidBrush get() = penStyle != InkStyle.PEN || inkColor != InkColor.BLACK
     private var draftSize = PenSize.MEDIUM
     private var draftStyle = InkStyle.PEN
     private var draftColor = InkColor.BLACK
@@ -50,12 +49,15 @@ internal class EditorPage(private val view: View, val redraw: () -> Unit) {
     private val fingers = HashMap<Int, Pair<Float, Float>>(2)
     private val hold = Runnable {
         if (drawingShape && hasPenContact && live.size in 5..4096) {
+            val previous = if (canRepairDraft()) draftBounds() else null
             shape = ShapeInk.recognize(live.map {
                 it.copy(x = camera.viewX(it.x, it.y).toDouble(), y = camera.viewY(it.y, it.x).toDouble())
             }, 24.0 * view.resources.displayMetrics.density)?.map {
                 it.copy(x = camera.worldX(it.x, it.y), y = camera.worldY(it.y, it.x))
             }
-            if (shape != null) redraw()
+            if (shape != null) {
+                if (previous != null) repaint(previous.union(checkNotNull(draftBounds()))) else redraw()
+            }
         }
     }
     var undoGesture: (() -> Unit)? = null
@@ -83,6 +85,8 @@ internal class EditorPage(private val view: View, val redraw: () -> Unit) {
 
     var front: LiveStrokeSurface? = null
     private val pen = CanvasPen(camera)
+    private val translucentDraft by lazy { TranslucentDraft(pen) }
+    internal val translucentPreviewSamples get() = translucentDraft.renderedSamples
     private val live = ArrayList<StrokeSample>()
     private var penId = MotionEvent.INVALID_POINTER_ID
     private var penTool = MotionEvent.TOOL_TYPE_UNKNOWN
@@ -128,6 +132,7 @@ internal class EditorPage(private val view: View, val redraw: () -> Unit) {
         fingers.clear()
         front?.finish()
         val inkDraft = live.isNotEmpty()
+        if (inkDraft && draftStyle.isTranslucent) translucentDraft.reset()
         val preview = eraser?.previewBounds
         live.clear()
         eraser = null // Dropping the pending sweep restores its preview; nothing was committed.
@@ -170,7 +175,7 @@ internal class EditorPage(private val view: View, val redraw: () -> Unit) {
                         draftColor = inkColor
                         drawingLine = lineTool
                         drawingShape = recognizeShapes && !drawingLine
-                        if (!drawingLine && !drawingShape && !needsAndroidBrush && front != null) {
+                        if (!drawingLine && !drawingShape && !draftStyle.isTranslucent && front != null) {
                             view.requestUnbufferedDispatch(event)
                             front?.begin()
                         }
@@ -195,6 +200,8 @@ internal class EditorPage(private val view: View, val redraw: () -> Unit) {
         if (down || action == MotionEvent.ACTION_MOVE || up) {
             val sweep = eraser
             val start = live.size
+            val replacing = sweep == null && (drawingLine || drawingShape) && canRepairDraft()
+            val previous = if (replacing) draftBounds() else null
             val changed = appendSamples(event, i, sweep) ?: run { cancelGesture(); return true }
             if (drawingShape) updateHold(ending)
             if (ending) {
@@ -210,6 +217,7 @@ internal class EditorPage(private val view: View, val redraw: () -> Unit) {
                 }
                 // The UP batch belongs to the same final frame that removes the Android overlay.
                 front?.finish()
+                if (draftStyle.isTranslucent) translucentDraft.reset()
                 live.clear()
                 shape = null
                 holdPoint = null
@@ -217,14 +225,19 @@ internal class EditorPage(private val view: View, val redraw: () -> Unit) {
                 drawingShape = false
                 penId = MotionEvent.INVALID_POINTER_ID
                 eraser = null
-                if (doc.revision != before) redrawEdit(before)
-                else if (sweep != null) preview?.let(::repaint)
+                if (doc.revision != before) {
+                    previous?.let(::repaint) // The final endpoint may move away from the last preview.
+                    redrawEdit(before)
+                } else if (sweep != null) preview?.let(::repaint)
                 else if (changed) redraw()
             } else if (front?.active == true) {
-                front?.append(camera, live, start, draftSize)
+                front?.append(camera, live, start, draftSize, draftStyle, draftColor)
             } else if (sweep != null) sweep.takeDamage()?.let(::repaint)
             else if (changed) {
-                if (!drawingLine && !drawingShape && canRepairDraft()) {
+                if (replacing) {
+                    val bounds = checkNotNull(draftBounds())
+                    repaint(previous?.union(bounds) ?: bounds)
+                } else if (!drawingLine && !drawingShape && canRepairDraft()) {
                     // The prefix didn't change. Include its last point for the joining segment.
                     repaint(BasicPen.bounds(live.subList(maxOf(0, start - 1), live.size), draftSize, draftStyle))
                 } else redraw()
@@ -267,6 +280,10 @@ internal class EditorPage(private val view: View, val redraw: () -> Unit) {
         shape != null -> checkNotNull(shape)
         drawingLine && live.size > 1 -> ShapeInk.line(live.first(), live.last())
         else -> live
+    }
+
+    private fun draftBounds(): InkBounds? = draft().takeIf { it.isNotEmpty() }?.let {
+        BasicPen.bounds(it, draftSize, draftStyle)
     }
 
     private fun updateHold(ending: Boolean) {
@@ -344,6 +361,11 @@ internal class EditorPage(private val view: View, val redraw: () -> Unit) {
             val visible = if (sweep == null) stroke else sweep.preview(stroke) ?: continue
             pen.draw(canvas, visible)
         }
-        if (showDraft) pen.draw(canvas, draft(), draftSize, style = draftStyle, color = draftColor)
+        if (showDraft && live.isNotEmpty()) {
+            val appendOnly = !drawingLine && !drawingShape
+            val cached = appendOnly && draftStyle.isTranslucent &&
+                translucentDraft.draw(canvas, view.width, view.height, live, draftSize, draftStyle, draftColor)
+            if (!cached) pen.draw(canvas, draft(), draftSize, style = draftStyle, color = draftColor)
+        }
     }
 }

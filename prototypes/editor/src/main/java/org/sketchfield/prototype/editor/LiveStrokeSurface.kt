@@ -16,6 +16,8 @@ import androidx.graphics.surface.SurfaceControlCompat
 import org.sketchfield.core.canvas.Viewport
 import org.sketchfield.core.ink.BasicPen
 import org.sketchfield.core.ink.PenSize
+import org.sketchfield.core.ink.InkColor
+import org.sketchfield.core.ink.InkStyle
 import org.sketchfield.core.ink.StrokeSample
 
 /** Transparent, sheet-sized preview only. EditorPage remains the sole input and edit owner. */
@@ -61,7 +63,7 @@ internal class LiveStrokeSurface(private val sheet: EditorSheet) : SurfaceHolder
     }
 
     // Each object is written once on the UI thread. No document, camera, live list or event escapes.
-    private data class Mark(val x0: Float, val y0: Float, val x: Float, val y: Float, val width: Float, val dot: Boolean)
+    private data class Mark(val x0: Float, val y0: Float, val x: Float, val y: Float, val width: Float, val dot: Boolean, val argb: Int)
     private data class Batch(val sequence: Long, val marks: List<Mark>)
 
     fun begin() {
@@ -71,15 +73,16 @@ internal class LiveStrokeSurface(private val sheet: EditorSheet) : SurfaceHolder
         }
     }
 
-    fun append(camera: Viewport, samples: List<StrokeSample>, start: Int, size: PenSize) {
+    fun append(camera: Viewport, samples: List<StrokeSample>, start: Int, size: PenSize, style: InkStyle, color: InkColor) {
         if (!active) return
         val marks = ArrayList<Mark>(samples.size - start)
+        val argb = 0xff000000.toInt() or color.rgb
         for (i in start until samples.size) {
             val to = samples[i]
             val from = samples[if (i == 0) 0 else i - 1]
             marks.add(Mark(camera.viewX(from.x, from.y), camera.viewY(from.y, from.x),
                 camera.viewX(to.x, to.y), camera.viewY(to.y, to.x),
-                camera.viewLength(BasicPen.width(to.pressure, size).toDouble()), i == 0))
+                camera.viewLength(BasicPen.width(to.pressure, size, style).toDouble()), i == 0, argb))
         }
         renderer?.renderFrontBufferedLayer(Batch(++issued, marks))
         if (expected == 0L) watchBatch()
@@ -159,6 +162,7 @@ internal class LiveStrokeSurface(private val sheet: EditorSheet) : SurfaceHolder
         @Volatile var submitted = 0L
             private set
         override fun onDrawFrontBufferedLayer(canvas: Canvas, bufferWidth: Int, bufferHeight: Int, param: Batch) {
+            param.marks.firstOrNull()?.let { if (paint.color != it.argb) paint.color = it.argb }
             for (m in param.marks) {
                 if (m.dot) {
                     // A different contact must never inherit old paint, even if its previous

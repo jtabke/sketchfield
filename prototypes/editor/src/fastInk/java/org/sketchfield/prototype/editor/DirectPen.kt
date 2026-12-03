@@ -8,6 +8,7 @@ import android.view.View
 import android.widget.FrameLayout
 import org.sketchfield.core.ink.BasicPen
 import org.sketchfield.core.ink.InkBounds
+import org.sketchfield.core.ink.InkStyle
 
 internal fun editorFastInk(sheet: EditorSheet): EditorFastInk {
     val selection = try { selectDirectPen() }
@@ -37,7 +38,8 @@ private class DirectPen(private val sheet: EditorSheet, private val selection: D
     private var lastSentX = 0f
     private var lastSentY = 0f
     private var needsUp = false
-    private var width = 0f
+    private data class Brush(val width: Float, val argb: Int, val fixedPressure: Boolean)
+    private var sessionBrush: Brush? = null
     private var capInset = 0f
     private val visible = Rect()
     private val origin = IntArray(2)
@@ -115,7 +117,7 @@ private class DirectPen(private val sheet: EditorSheet, private val selection: D
             host.windowVisibility != View.VISIBLE || !host.isLaidOut || sheet.isLayoutRequested ||
             host.width != sheet.width || host.height != sheet.height ||
             sheet.page.document == null || sheet.page.eraseWithNib || sheet.page.partialErase || sheet.page.needsShapePreview ||
-            sheet.page.needsAndroidBrush) return false
+            sheet.page.penStyle.isTranslucent) return false
         if (!host.getLocalVisibleRect(visible) || visible.left != 0 || visible.top != 0 ||
             visible.right != host.width || visible.bottom != host.height) return false
         host.getLocationOnScreen(current)
@@ -154,10 +156,15 @@ private class DirectPen(private val sheet: EditorSheet, private val selection: D
             }
             val scale = sheet.page.camera.scale
             val size = sheet.page.penSize
-            width = (BasicPen.width(0.5f, size) * scale).toFloat()
-            capInset = (BasicPen.width(1f, size) * scale / 2).toFloat()
+            val style = sheet.page.penStyle
+            val width = (BasicPen.width(0.5f, size, style) * scale).toFloat()
+            val color = 0xff000000.toInt() or sheet.page.inkColor.rgb
+            val fixed = style == InkStyle.FINELINER
+            capInset = (BasicPen.width(1f, size, style) * scale / 2).toFloat()
+            val compatible = sessionBrush?.let { it.width == width && it.argb == color && it.fixedPressure == fixed } == true
+            if (active && !compatible) release("brush-changed")
             if (!androidOnly && (active || scene?.ready == true) && eligibleHost() && validBatch(event)) {
-                start(event)
+                start(event, width, color, fixed)
             } else {
                 release("handoff-for-input") // Pan, eraser, or an ineligible stylus.
                 if (event.getToolType(0) == MotionEvent.TOOL_TYPE_STYLUS) {
@@ -196,7 +203,7 @@ private class DirectPen(private val sheet: EditorSheet, private val selection: D
         return consumed
     }
 
-    private fun start(e: MotionEvent) {
+    private fun start(e: MotionEvent, width: Float, color: Int, fixedPressure: Boolean) {
         val pen = edge ?: return
         val host = checkNotNull(scene)
         sheet.requestUnbufferedDispatch(e)
@@ -205,8 +212,9 @@ private class DirectPen(private val sheet: EditorSheet, private val selection: D
             current.copyInto(origin)
             before = readState()
             active = true // Own cleanup even if START partially succeeds.
+            sessionBrush = Brush(width, color, fixedPressure)
             starts++
-            if (!request("start") { pen.start(host, width) }) { release("start-error"); return }
+            if (!request("start") { pen.start(host, width, color) }) { release("start-error"); return }
             during = readState()
         }
         val x = if (e.historySize == 0) e.x else e.getHistoricalX(0, 0)
@@ -214,7 +222,7 @@ private class DirectPen(private val sheet: EditorSheet, private val selection: D
         val pressure = if (e.historySize == 0) e.pressure else e.getHistoricalPressure(0, 0)
         needsUp = true
         firsts++
-        if (!request("moveTo") { pen.first(host, x, y, width, pressure.coerceIn(0f, 1f)) }) {
+        if (!request("moveTo") { pen.first(host, x, y, width, previewPressure(pressure)) }) {
             release("first-error")
             return
         }
@@ -224,6 +232,9 @@ private class DirectPen(private val sheet: EditorSheet, private val selection: D
         if (e.historySize > 0) sendBatch(e, 1)
     }
 
+    private fun previewPressure(input: Float) =
+        if (sessionBrush?.fixedPressure == true) .5f else input.coerceIn(0f, 1f)
+
     private fun sendBatch(e: MotionEvent, fromHistory: Int = 0) {
         val pen = edge ?: return
         val host = checkNotNull(scene)
@@ -232,7 +243,7 @@ private class DirectPen(private val sheet: EditorSheet, private val selection: D
                 lastSentX = e.getHistoricalX(0, h)
                 lastSentY = e.getHistoricalY(0, h)
                 points++
-                pen.point(host, lastSentX, lastSentY, e.getHistoricalPressure(0, h).coerceIn(0f, 1f))
+                pen.point(host, lastSentX, lastSentY, previewPressure(e.getHistoricalPressure(0, h)))
             }
             val x = e.x
             val y = e.y
@@ -240,7 +251,7 @@ private class DirectPen(private val sheet: EditorSheet, private val selection: D
             // the raw UP sample for the editable stroke and send genuine terminal movement.
             if (e.actionMasked != MotionEvent.ACTION_UP || x != lastSentX || y != lastSentY) {
                 points++
-                pen.point(host, x, y, e.pressure.coerceIn(0f, 1f))
+                pen.point(host, x, y, previewPressure(e.pressure))
                 lastSentX = x
                 lastSentY = y
             }
@@ -271,6 +282,7 @@ private class DirectPen(private val sheet: EditorSheet, private val selection: D
         request("stop") { pen.stop() }
         after = readState()
         active = false
+        sessionBrush = null
         id = MotionEvent.INVALID_POINTER_ID
         reason = why
         if (failed != null) enableFallback() else {

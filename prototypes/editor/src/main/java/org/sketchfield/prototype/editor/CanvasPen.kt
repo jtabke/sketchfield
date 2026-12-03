@@ -45,6 +45,20 @@ internal class CanvasPen(private val camera: Viewport) {
             if (!(l < r && t < bottom)) return
             canvas.saveLayerAlpha(l, t, r, bottom, if (style == InkStyle.HIGHLIGHTER) 80 else 255)
         } else null
+        try {
+            drawMarks(canvas, samples, 0, size, breaks, style, color)
+        } finally {
+            if (layer != null) canvas.restoreToCount(layer)
+        }
+    }
+
+    /** Marks already go into a transparent contact buffer, so no additional layer is needed. */
+    fun drawDraftDelta(canvas: Canvas, samples: List<StrokeSample>, start: Int, size: PenSize,
+        style: InkStyle, color: InkColor) =
+        drawMarks(canvas, samples, start, size, emptySet(), style, color)
+
+    private fun drawMarks(canvas: Canvas, samples: List<StrokeSample>, start: Int, size: PenSize,
+        breaks: Set<Int>, style: InkStyle, color: InkColor) {
         val pencil = style == InkStyle.PENCIL
         if (activeColor != color) {
             paint.color = 0xff000000.toInt() or color.rgb
@@ -57,7 +71,7 @@ internal class CanvasPen(private val camera: Viewport) {
             if (pencil) paint.alpha = 36 + (169 * p.pressure.coerceIn(0f, 1f)).roundToInt()
         }
         try {
-            BasicPen.replay(samples, size, breaks, style, dot = { p, width ->
+            BasicPen.replay(samples, size, breaks, style, start, dot = { p, width ->
                 pressure(p)
                 canvas.drawCircle(x(p), y(p), camera.viewLength(width * 0.5), paint)
             }, segment = { a, b, width ->
@@ -70,7 +84,6 @@ internal class CanvasPen(private val camera: Viewport) {
                 paint.xfermode = null
                 paint.alpha = 255
             }
-            if (layer != null) canvas.restoreToCount(layer)
         }
     }
 }

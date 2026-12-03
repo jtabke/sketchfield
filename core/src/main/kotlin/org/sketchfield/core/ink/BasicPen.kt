@@ -84,13 +84,14 @@ object BasicPen {
         size: PenSize = PenSize.MEDIUM,
         breaks: Set<Int> = emptySet(),
         style: InkStyle = InkStyle.PEN,
+        start: Int = 0,
         dot: (StrokeSample, Float) -> Unit,
         segment: (StrokeSample, StrokeSample, Float) -> Unit,
     ) {
-        if (samples.isEmpty()) return
-        var from = samples[0]
-        dot(from, width(from.pressure, size, style))
-        for (i in 1 until samples.size) {
+        if (start >= samples.size) return
+        var from = samples[maxOf(0, start - 1)]
+        if (start == 0) dot(from, width(from.pressure, size, style))
+        for (i in maxOf(1, start) until samples.size) {
             val to = samples[i]
             val width = width(to.pressure, size, style)
             if (i in breaks) dot(to, width)

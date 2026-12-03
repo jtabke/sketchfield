@@ -30,7 +30,7 @@ class FastInkCheck : Instrumentation() {
         try {
             checkFlow()
             finish(Activity.RESULT_OK, Bundle().apply {
-                putString("stream", "PASS: SDK linkage; pressure history; recontact on isolated ink surface; Saved during ownership; partial replay; pan/Undo; lifecycle/error cleanup; SQLite reopen (no panel)\n")
+                putString("stream", "PASS: SDK linkage; pressure history; recontact on isolated ink surface; colored native requests; incremental translucent preview; Saved during ownership; partial replay; lifecycle/error cleanup; SQLite reopen (no panel)\n")
             })
         } catch (e: Throwable) {
             finish(Activity.RESULT_CANCELED, Bundle().apply { putString("stream", "FAIL: ${e.stackTraceToString()}\n") })
@@ -42,14 +42,18 @@ class FastInkCheck : Instrumentation() {
         var failPoint = false
         var started = false
         override fun state() = if (started) 2 else 0
-        override fun start(host: View, width: Float) {
-            check(!started && host is BooxSceneSurface && host.hasWindowFocus() && width == 4f)
+        val colors = mutableListOf<Int>()
+        var width = 0f
+        override fun start(host: View, width: Float, argb: Int) {
+            check(!started && host is BooxSceneSurface && host.hasWindowFocus() && width > 0f)
+            this.width = width
+            colors.add(argb)
             started = true
             calls.add("start")
         }
         val pressures = mutableListOf<Float>()
         override fun first(host: View, x: Float, y: Float, width: Float, pressure: Float) {
-            check(started && host is BooxSceneSurface && width == 4f)
+            check(started && host is BooxSceneSurface && width == this.width)
             calls.add("first:$x")
             pressures.add(pressure)
         }
@@ -99,7 +103,7 @@ class FastInkCheck : Instrumentation() {
                 // BaseDevice. This can detect a missing runtime dependency, not a working panel.
                 check(sdkDirectSelection().capability == "unsupported-BaseDevice")
                 BooxDirectEdge().apply {
-                    state(); start(sheet, 4f); first(sheet, 90f, 110f, 4f, 0.25f)
+                    state(); start(sheet, 4f, Color.BLACK); first(sheet, 90f, 110f, 4f, 0.25f)
                     point(sheet, 100f, 110f, 0.75f); up(); pause(); stop(); state()
                 }
             }
@@ -109,6 +113,7 @@ class FastInkCheck : Instrumentation() {
                 tip(sheet, down, MotionEvent.ACTION_DOWN, 90f, 110f, pressure = 0.25f)
                 dispatch(sheet, down, MotionEvent.ACTION_MOVE, MotionEvent.TOOL_TYPE_STYLUS,
                     listOf(110f to 110f), batchX = 140f, pressure = 0.5f, batchPressure = 1.25f)
+                check(edge.colors.single() == Color.BLACK && edge.width == 4f)
                 check(edge.calls == listOf("start", "first:90.0", "point:110.0", "point:140.0"))
                 check(sheet.page.document?.strokeCount == 0)
                 sheet.viewTreeObserver.addOnPreDrawListener(object : ViewTreeObserver.OnPreDrawListener {
@@ -173,9 +178,28 @@ class FastInkCheck : Instrumentation() {
             }
             waitSaved(editor)
             ready(sheet)
-            val draft = main {
+            main {
                 edge.calls.clear()
                 sheet.page.inkColor = org.sketchfield.core.ink.InkColor.RED
+                sheet.page.penStyle = org.sketchfield.core.ink.InkStyle.FINELINER
+                val at = SystemClock.uptimeMillis()
+                tip(sheet, at, MotionEvent.ACTION_DOWN, 90f, 140f, pressure = .1f)
+                tip(sheet, at, MotionEvent.ACTION_UP, 140f, 140f, pressure = .9f)
+                check(edge.calls == listOf("start", "first:90.0", "point:140.0", "up"))
+                check(edge.colors.last() == (0xff000000.toInt() or org.sketchfield.core.ink.InkColor.RED.rgb))
+                check(edge.width == 2.6f && edge.pressures.takeLast(2) == listOf(.5f, .5f))
+                check(sheet.page.document!![0].samples.map { it.pressure } == listOf(.1f, .9f))
+            }
+            waitSaved(editor)
+            ready(sheet)
+            val red = surfacePixel(sheet, 115, 140)
+            check(Color.red(red) > Color.blue(red) + 90)
+            main { editor.findViewById<View>(R.id.undo).performClick() }
+            waitSaved(editor)
+            ready(sheet)
+            val draft = main {
+                edge.calls.clear()
+                sheet.page.penStyle = org.sketchfield.core.ink.InkStyle.HIGHLIGHTER
                 val repairs = scene(sheet).partialRequests
                 val at = SystemClock.uptimeMillis()
                 tip(sheet, at, MotionEvent.ACTION_DOWN, 90f, 140f)
@@ -185,17 +209,24 @@ class FastInkCheck : Instrumentation() {
             waitFor { main { scene(sheet).partialRequests > draft.second } }
             check(main { sheet.page.document?.strokeCount == 0 })
             val liveRed = surfacePixel(sheet, 115, 140)
-            check(Color.red(liveRed) > Color.blue(liveRed) + 90)
+            check(Color.red(liveRed) > Color.blue(liveRed) + 40)
+            val repairs = main {
+                check(sheet.page.translucentPreviewSamples == 2L)
+                tip(sheet, draft.first, MotionEvent.ACTION_MOVE, 165f, 140f)
+                scene(sheet).partialRequests
+            }
+            waitFor { main { scene(sheet).partialRequests > repairs } }
+            check(main { sheet.page.translucentPreviewSamples == 3L }) // Only the new sample was rasterized.
             main {
-                tip(sheet, draft.first, MotionEvent.ACTION_UP, 140f, 140f)
-                check(edge.calls.isEmpty()) { "The black-only BOOX edge must not preview colored ink" }
+                tip(sheet, draft.first, MotionEvent.ACTION_UP, 165f, 140f)
+                check(edge.calls.isEmpty()) { "Native brush must not approximate translucent ink" }
             }
             waitSaved(editor)
             ready(sheet)
-            val red = surfacePixel(sheet, 115, 140)
-            check(Color.red(red) > Color.blue(red) + 90)
+            check(surfacePixel(sheet, 115, 140) == liveRed)
             main {
                 editor.findViewById<View>(R.id.undo).performClick()
+                sheet.page.penStyle = org.sketchfield.core.ink.InkStyle.PEN
                 sheet.page.inkColor = org.sketchfield.core.ink.InkColor.BLACK
             }
             waitSaved(editor)

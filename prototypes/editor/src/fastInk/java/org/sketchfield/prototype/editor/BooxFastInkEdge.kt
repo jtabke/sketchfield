@@ -1,6 +1,5 @@
 package org.sketchfield.prototype.editor
 
-import android.graphics.Color
 import android.os.Build
 import android.view.View
 import com.onyx.android.sdk.api.device.epd.EpdController
@@ -11,7 +10,7 @@ import com.onyx.android.sdk.pen.EpdPenManager
 
 internal interface DirectEdge {
     fun state(): Int
-    fun start(host: View, width: Float)
+    fun start(host: View, width: Float, argb: Int)
     fun first(host: View, x: Float, y: Float, width: Float, pressure: Float)
     fun point(host: View, x: Float, y: Float, pressure: Float)
     fun up()
@@ -44,11 +43,11 @@ internal fun sdkDirectSelection(): DirectSelection {
 internal class BooxDirectEdge : DirectEdge {
     private val pen = EpdPenManager()
     override fun state() = EpdController.getPenState()
-    override fun start(host: View, width: Float) {
+    override fun start(host: View, width: Float, argb: Int) {
         pen.setHostView(host)
         pen.startDrawing()
         pen.setStrokeStyle(EpdController.STROKE_STYLE_BRUSH)
-        EpdPenManager.setStrokeColor(Color.BLACK)
+        EpdPenManager.setStrokeColor(argb)
         EpdController.setStrokeWidth(width)
         pen.resumeDrawing()
     }

@@ -1112,7 +1112,17 @@ class SketchbookCheck : RedrawCheck() {
 
         pick(R.string.editor_pick_style, R.string.brush_fineliner)
         pick(R.string.editor_pick_color, R.string.ink_blue)
-        editAndSave(editor) { ink(nib(135, 75, 0f), nib(135, 210, 0f), nib(135, 270)) }
+        val deadline = android.os.SystemClock.uptimeMillis() + 3000
+        while (!main { page(editor).front?.ready == true } && android.os.SystemClock.uptimeMillis() < deadline) {
+            android.os.SystemClock.sleep(15)
+        }
+        check(main { page(editor).front?.ready == true })
+        val frontInk = SheetEvents(editor)
+        frontInk.send(MotionEvent.ACTION_DOWN, nib(135, 75, 0f))
+        frontInk.send(MotionEvent.ACTION_MOVE, nib(135, 210, 0f))
+        colors(listOf(at(135, 105))) { Color.blue(it.single()) > Color.red(it.single()) + 80 }
+        check(main { page(editor).front?.active == true && page(editor).document?.strokeCount == 0 })
+        editAndSave(editor) { frontInk.send(MotionEvent.ACTION_UP, nib(135, 270)) }
         val first = verifyRevision(editor, 1, 2, 1).strokes.single()
         check(first.style == InkStyle.FINELINER && first.color == InkColor.BLUE)
         check(first.samples.map { it.pressure } == listOf(0f, 0f, 1f))

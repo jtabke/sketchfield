@@ -16,11 +16,18 @@ import android.view.MotionEvent.TOOL_TYPE_STYLUS as NIB
 import android.view.View
 import android.view.accessibility.AccessibilityNodeInfo as Node
 import android.widget.TextView
+import org.sketchfield.core.document.StrokeDocument
+import org.sketchfield.core.ink.StrokeSample
+import org.sketchfield.prototype.checkpoint.Draft0
 import org.sketchfield.prototype.checkpoint.PrototypeCheckpoint
+import java.io.ByteArrayOutputStream
 import java.nio.ByteBuffer
 import java.nio.file.Files
 import java.nio.file.Path
+import java.util.UUID
+import java.util.concurrent.CompletableFuture
 import java.util.concurrent.FutureTask
+import java.util.concurrent.TimeUnit.SECONDS
 import kotlin.math.roundToInt
 
 /** Test APK only. Launch the same list and named sheets a user does, with test-private storage. */
@@ -94,13 +101,13 @@ class SketchbookCheck : RedrawCheck() {
         val list = openBook(freshSheet())
         val records = Files.createDirectories(app.noBackupFilesDir.toPath().resolve("rename-check"))
         val fixtures = listOf(RENAME_FROM to records.resolve("source"), RENAME_OTHER to records.resolve("other"))
-        val files = listOf(PrototypeCheckpoint.NAME, "last-view")
+        val files = listOf(Sketchbook.Storage.SQLITE.dataFile, "last-view")
         fun directory(editor: NamedEditorActivity) = app.sketchbook.publishedDirectory(main { checkNotNull(editor.namedSketch) })
         fun page(editor: NamedEditorActivity) = editor.findViewById<EditorSheet>(R.id.sheet).page
         fun checkpoint(dir: Path) = Files.readAllBytes(dir.resolve(PrototypeCheckpoint.NAME))
         fun checkFiles(dir: Path, before: Path, title: String) {
             check(Files.readAllLines(before.resolve("id")).single() == dir.fileName.toString()) { "Changed sketch ID for $title" }
-            check(Files.readAllLines(dir.resolve("title")).single() == title)
+            check(Files.readAllLines(dir.resolve(Sketchbook.Storage.SQLITE.titleFile)).single() == title)
             for (file in files) {
                 check(Files.readAllBytes(before.resolve(file)).contentEquals(Files.readAllBytes(dir.resolve(file)))) {
                     "Rename changed $file for $title"
@@ -124,16 +131,17 @@ class SketchbookCheck : RedrawCheck() {
                     check(main { page(editor).camera.scale == 2.0 })
                 }
                 val dir = directory(editor)
-                verifyRevision(dir, 1, 2, 1)
+                val selected = verifyRevision(editor, 1, 2, 1)
                 returnToList(editor, list)
-                awaitTarget(title) // This list read is queued after the deliberate return's view write.
+                awaitTarget(title) // Queued after the deliberate return's view write and close.
                 Files.createDirectory(before)
                 Files.write(before.resolve("id"), dir.fileName.toString().toByteArray())
+                Files.write(before.resolve(PrototypeCheckpoint.NAME), portableBytes(selected))
                 for (file in files) Files.copy(dir.resolve(file), before.resolve(file))
                 dir
             }
             val (source, other) = dirs
-            check(source != other && !checkpoint(source).contentEquals(checkpoint(other)))
+            check(source != other && !checkpoint(fixtures[0].second).contentEquals(checkpoint(fixtures[1].second)))
             fun slots() = Files.newDirectoryStream(source.parent).use { it.toSet() }
             val beforeRename = slots()
             fun editTitle(name: String) {
@@ -193,8 +201,8 @@ class SketchbookCheck : RedrawCheck() {
             returnToList(editor, list)
         }
         check(Sheet.entries.none { Files.exists(app.sketchDirectory(it).resolve(PrototypeCheckpoint.NAME)) })
-        return if (cold) "renamed sketch reopened cold with same ID, view and checkpoint; exact Saved backup and other sketch intact" else
-            "separate Open and Rename targets; prefill, Cancel unchanged, renamed title with same ID, view and checkpoint"
+        return if (cold) "renamed sketch reopened cold with same ID, view and database; exact Saved backup and other sketch intact" else
+            "separate Open and Rename targets; prefill, Cancel unchanged, renamed title with same ID, view and database"
     }
 
     private fun checkLastView(cold: Boolean): String {
@@ -204,8 +212,6 @@ class SketchbookCheck : RedrawCheck() {
         val titles = listOf("Far detail" to 1, "Near detail" to -1)
         fun page(editor: NamedEditorActivity) = editor.findViewById<EditorSheet>(R.id.sheet).page
         fun region(editor: NamedEditorActivity) = main { checkNotNull(page(editor).captureView()) }
-        fun directory(editor: NamedEditorActivity) = app.sketchbook.publishedDirectory(main { checkNotNull(editor.namedSketch) })
-        fun bytes(dir: Path) = Files.readAllBytes(dir.resolve(PrototypeCheckpoint.NAME))
         fun openNamed(title: String) = open(NamedEditorActivity::class.java) { selectTarget(title) }
         fun assertOrigin(editor: NamedEditorActivity) = with(region(editor)) {
             check(left == 0.0 && top == 0.0 && scale == 1.0) { "Unexpected starting view: $this" }
@@ -244,9 +250,7 @@ class SketchbookCheck : RedrawCheck() {
                 }
             }
             editAndSave(editor) { contact(NIB, mark) }
-            val dir = directory(editor)
-            val selected = bytes(dir)
-            verifyRevision(dir, 1, 2, 1)
+            val selected = portableBytes(verifyRevision(editor, 1, 2, 1))
             val shifted = Point(mark.x + 32, mark.y)
             StatusChanges(this, editor).use {
                 it.await(R.string.saved)
@@ -258,7 +262,7 @@ class SketchbookCheck : RedrawCheck() {
                 val doc = checkNotNull(page(editor).document)
                 check(doc.revision == 1L && doc.canUndo && !doc.canRedo)
             }
-            check(selected.contentEquals(bytes(dir)))
+            check(selected.contentEquals(portableBytes(saved(editor))))
             val view = region(editor)
             // Test-only baseline, captured without reading the local view file.
             Files.write(records.resolve("$title-region"), with(view) {
@@ -282,10 +286,10 @@ class SketchbookCheck : RedrawCheck() {
             val expected = ViewPng.Region(box.width(), box.height(),
                 left + (width - box.width()) / (2 * scale), top + (height - box.height()) / (2 * scale), scale)
             check(region(editor) == expected) { "Expected $expected for $title, got ${region(editor)}" }
-            val dir = directory(editor)
-            check(selected.contentEquals(bytes(dir)))
+            val saved = saved(editor)
+            check(selected.contentEquals(portableBytes(saved)))
             assertNoHistory(editor)
-            val mark = checkNotNull(PrototypeCheckpoint.recover(dir))[0].samples.first()
+            val mark = saved.strokes.single().samples.first()
             val point = Point(box.left + ((mark.x - expected.left) * scale).roundToInt(),
                 box.top + ((mark.y - expected.top) * scale).roundToInt())
             expect("$title ${width.toInt()}×${height.toInt()} → ${box.width()}×${box.height()} at ${scale}×",
@@ -299,7 +303,7 @@ class SketchbookCheck : RedrawCheck() {
                 ui.select("Save")
                 ui.awaitBackupNotice(targetContext.getString(R.string.export_ok, 1L))
                 ui.verifyPickedBytes(name, selected)
-                check(selected.contentEquals(bytes(dir)))
+                check(selected.contentEquals(portableBytes(saved(editor))))
                 assertNoHistory(editor)
                 backup = name
             }
@@ -322,7 +326,7 @@ class SketchbookCheck : RedrawCheck() {
                 expect("Overview finds the copy's off-origin ink", listOf(center), emptyList())
                 it.expectQuiet()
             }
-            check(Files.readAllBytes(records.resolve("Far detail-checkpoint")).contentEquals(bytes(directory(copy))))
+            check(Files.readAllBytes(records.resolve("Far detail-checkpoint")).contentEquals(portableBytes(saved(copy))))
             assertNoHistory(copy)
             returnToList(copy, list)
         }
@@ -331,54 +335,115 @@ class SketchbookCheck : RedrawCheck() {
     }
 
     private fun checkNamedBackup(cold: Boolean): String {
-        val app = targetContext.applicationContext as UiCheckApplication
+        val app = targetContext.applicationContext as EditorApplication
+        val records = app.noBackupFilesDir.toPath().resolve("named-backup-check")
+        val legacy = Sketchbook.Entry(UUID.fromString("15818280-5cd3-4d15-9ce8-bc4f37a338f2"), "Legacy bracket", Sketchbook.Storage.CHECKPOINT)
+        val legacyDir = app.noBackupFilesDir.toPath().resolve("sketchbook-preview").resolve(legacy.id.toString())
+        val legacyData = StrokeDocument().apply { addStroke(listOf(StrokeSample(85.0, 135.0, 42, 1f))) }.snapshot()
+        if (!cold) {
+            Files.createDirectories(records)
+            Files.createDirectories(legacyDir)
+            PrototypeCheckpoint.save(legacyDir, null, legacyData)
+            Files.write(legacyDir.resolve(legacy.storage.titleFile), legacy.title.toByteArray())
+        }
         val original = freshSheet()
         StatusChanges(this, original).use { it.await(R.string.new_sheet) }
         var list = openBook(original)
-        awaitTarget(text(R.string.sketchbook_new))
-        fun directory(editor: NamedEditorActivity) = app.sketchbook.publishedDirectory(main { checkNotNull(editor.namedSketch) })
-        fun bytes(dir: Path) = Files.readAllBytes(dir.resolve(PrototypeCheckpoint.NAME))
         fun openNamed(title: String) = open(NamedEditorActivity::class.java) { selectTarget(title) }
+        fun sqliteEntry(editor: NamedEditorActivity) = entry(editor).also { entry ->
+            check(entry.storage == Sketchbook.Storage.SQLITE)
+            val dir = app.sketchbook.publishedDirectory(entry)
+            check(Files.isRegularFile(dir.resolve(entry.storage.dataFile)) && Files.notExists(dir.resolve(PrototypeCheckpoint.NAME)))
+        }
+        fun recordsFor(label: String, editor: NamedEditorActivity, snapshot: StrokeDocument.Snapshot) {
+            Files.write(records.resolve("$label-id"), sqliteEntry(editor).id.toString().toByteArray())
+            Files.write(records.resolve("$label-ink"), portableBytes(snapshot))
+        }
+        fun checkRecorded(label: String, editor: NamedEditorActivity, snapshot: StrokeDocument.Snapshot) {
+            check(Files.readAllLines(records.resolve("$label-id")).single() == sqliteEntry(editor).id.toString())
+            check(Files.readAllBytes(records.resolve("$label-ink")).contentEquals(portableBytes(snapshot)))
+        }
         fun assertLaterInk(editor: NamedEditorActivity, copy: Boolean) {
-            expect(if (copy) "restored copy edit" else "source later edit",
-                listOf(mark(editor, true), laterDot(editor, copy)),
-                listOf(mark(editor, false), laterDot(editor, !copy)))
+            expect(if (copy) "restored SQLite copy edit" else "SQLite source later edit",
+                listOf(mark(editor, true), mark(editor, false), laterDot(editor, copy)),
+                listOf(laterDot(editor, !copy)))
         }
 
+        val old = openNamed(legacy.title)
+        check(entry(old) == legacy)
+        checkEditor(old, legacy.title, R.string.saved)
+        check(portableBytes(verifyRevision(old, 1, 2, 1)).contentEquals(portableBytes(legacyData)))
+        returnToList(old, list)
+        check(Files.readAllBytes(legacyDir.resolve(PrototypeCheckpoint.NAME)).contentEquals(portableBytes(legacyData)))
+        check(Files.readAllLines(legacyDir.resolve(legacy.storage.titleFile)).single() == legacy.title)
+        check(Files.notExists(legacyDir.resolve(Sketchbook.Storage.SQLITE.dataFile)))
+        sendStatus(0, message("Published legacy checkpoint opened without changing its title or bytes"))
+
         if (cold) {
-            for ((title, copy) in listOf(SOURCE to false, COPY to true)) {
+            for ((title, label) in listOf(SOURCE to "source", COPY to "copy", OTHER to "other")) {
                 val editor = openNamed(title)
                 checkEditor(editor, title, R.string.saved)
-                verifyRevision(directory(editor), SELECTED + 1, 4, 1, 3)
-                assertLaterInk(editor, copy)
+                val snap = if (title == OTHER) verifyRevision(editor, SELECTED, SELECTED + 1, *(1..SELECTED).toList().toLongArray())
+                    else verifyRevision(editor, SELECTED + 1, 4, 1, 2, 3)
+                checkRecorded(label, editor, snap)
+                if (title != OTHER) assertLaterInk(editor, copy = title == COPY)
                 returnToList(editor, list)
             }
         } else {
-            val first = create(SOURCE)
-            checkEditor(first, SOURCE, R.string.new_sheet)
+            val draft = "Panel draft"
+            val first = create(draft)
+            checkEditor(first, draft, R.string.new_sheet)
             ui.checkMenuItem(first, text(R.string.export_disabled), enabled = false)
+            val initialEntry = sqliteEntry(first)
             val line = mark(first, true)
+            val dot = mark(first, false)
             editAndSave(first) { contact(NIB, Point(line.x - 26, line.y), Point(line.x + 26, line.y), via = line) }
-            editAndSave(first) { contact(NIB, mark(first, false)) }
+            verifyRevision(first, 1, 2, 1)
+            editAndSave(first) { contact(NIB, dot) }
+            val drawn = verifyRevision(first, 2, 3, 1, 2).strokes.map { it.id to it.samples }
+            ui.more(first)
+            selectTarget(text(R.string.sketchbook_eraser))
+            ui.awaitEditor(first)
+            editAndSave(first) { contact(NIB, line, dot) } // One ordinary-nib sweep removes both.
+            verifyRevision(first, 3, 3)
             editAndSave(first) { ui.undo(first) }
-            val sourceDir = directory(first)
-            val selected = bytes(sourceDir)
-            verifyRevision(sourceDir, SELECTED, 3, 1) // Undo did not unallocate ID 2.
+            check(verifyRevision(first, 4, 3, 1, 2).strokes.map { it.id to it.samples } == drawn)
+            editAndSave(first) { ui.redo(first) }
+            verifyRevision(first, 5, 3)
+            editAndSave(first) { ui.undo(first) }
+            val selected = verifyRevision(first, SELECTED, 3, 1, 2).also {
+                check(it.strokes.map { row -> row.id to row.samples } == drawn)
+            }.let(::portableBytes)
             returnToList(first, list)
+            val renameAction = targetContext.getString(R.string.sketchbook_rename_action, draft)
+            check(awaitTarget(renameAction, description = true).performAction(Node.ACTION_CLICK))
+            val input = nameField()
+            check(input.text?.toString() == draft)
+            setName(input, SOURCE)
+            selectTarget(text(R.string.sketchbook_rename))
+            awaitTarget(SOURCE)
 
             val other = create(OTHER)
             checkEditor(other, OTHER, R.string.new_sheet)
-            val dot = mark(other, false)
-            repeat(3) { i -> editAndSave(other) { contact(NIB, Point(dot.x + 18 * i, dot.y)) } }
-            val otherDir = directory(other)
-            check(sourceDir != otherDir)
-            val otherAtSameRevision = bytes(otherDir)
-            verifyRevision(otherDir, SELECTED, 4, 1, 2, 3)
-            check(!otherAtSameRevision.contentEquals(selected))
+            val otherEntry = sqliteEntry(other)
+            check(otherEntry.id != initialEntry.id)
+            val otherBox = bounds(other, R.id.sheet)
+            repeat(SELECTED.toInt()) { i -> editAndSave(other) { contact(NIB, Point(otherBox.centerX() + 18 * i, otherBox.top + 135)) } }
+            val distinct = verifyRevision(other, SELECTED, SELECTED + 1, *(1..SELECTED).toList().toLongArray())
+            val otherBytes = portableBytes(distinct)
+            check(!otherBytes.contentEquals(selected))
+            recordsFor("other", other, distinct)
             returnToList(other, list)
 
             val source = openNamed(SOURCE)
             checkEditor(source, SOURCE, R.string.saved)
+            val sourceEntry = sqliteEntry(source)
+            check(sourceEntry == initialEntry.copy(title = SOURCE))
+            val sourceDir = app.sketchbook.publishedDirectory(sourceEntry)
+            check(selected.contentEquals(portableBytes(saved(source))))
+            checkNamedPng(source, SELECTED)
+            ui.awaitEditor(source)
+            // The test provider lists its last creation. Leave the backup, not the PNG, there for Restore.
             ui.more(source)
             selectTarget(targetContext.getString(R.string.export_saved, SELECTED))
             ui.chooseTestRoot()
@@ -387,13 +452,16 @@ class SketchbookCheck : RedrawCheck() {
                 runOnMainSync { source.recreate() }
                 ui.select("Save")
             }
-            check(recreated !== source && directory(recreated) == sourceDir)
+            check(recreated !== source && sqliteEntry(recreated) == sourceEntry)
             ui.awaitBackupNotice(targetContext.getString(R.string.export_ok, SELECTED))
             ui.verifyPickedBytes(name, selected)
+            check(selected.contentEquals(portableBytes(saved(recreated))))
+
             editAndSave(recreated) { contact(NIB, laterDot(recreated, copy = false)) }
-            val later = bytes(sourceDir)
-            verifyRevision(sourceDir, SELECTED + 1, 4, 1, 3)
+            val newer = verifyRevision(recreated, SELECTED + 1, 4, 1, 2, 3)
+            val later = portableBytes(newer)
             check(!later.contentEquals(selected))
+            recordsFor("source", recreated, newer)
             assertLaterInk(recreated, copy = false)
             returnToList(recreated, list)
 
@@ -412,28 +480,53 @@ class SketchbookCheck : RedrawCheck() {
                 runOnMainSync { beforeRecreation.recreate() }
                 ui.select(name)
             }
-            check(list !== beforeRecreation) // The explicit name survived the open picker.
+            check(list !== beforeRecreation)
             ui.awaitBackupNotice(targetContext.getString(R.string.sketchbook_restore_ok, SELECTED, COPY))
-            val copy = openNamed(COPY) // Successful restore leaves the list open, with a new row.
+            val copy = openNamed(COPY)
             checkEditor(copy, COPY, R.string.saved)
-            val copyDir = directory(copy)
+            val copyEntry = sqliteEntry(copy)
+            val copyDir = app.sketchbook.publishedDirectory(copyEntry)
             check(copyDir !in beforeRestore && slots() == beforeRestore + setOf(copyDir))
-            check(selected.contentEquals(bytes(copyDir))) { "Restore did not preserve the selected checkpoint bytes" }
-            verifyRevision(copyDir, SELECTED, 3, 1)
-            expect("restored selected ink", listOf(mark(copy, true)),
-                listOf(mark(copy, false), laterDot(copy, false), laterDot(copy, true)))
+            check(selected.contentEquals(portableBytes(verifyRevision(copy, SELECTED, 3, 1, 2))))
+            expect("restored Saved SQLite ink", listOf(mark(copy, true), mark(copy, false)),
+                listOf(laterDot(copy, false), laterDot(copy, true)))
             main { check(!copy.findViewById<View>(R.id.undo).isEnabled) }
             editAndSave(copy) { contact(NIB, laterDot(copy, copy = true)) }
-            verifyRevision(copyDir, SELECTED + 1, 4, 1, 3)
+            recordsFor("copy", copy, verifyRevision(copy, SELECTED + 1, 4, 1, 2, 3))
             assertLaterInk(copy, copy = true)
-            check(later.contentEquals(bytes(sourceDir)) && otherAtSameRevision.contentEquals(bytes(otherDir)))
+            check(later.contentEquals(portableBytes(saved(sourceEntry, SELECTED + 1))))
+            check(otherBytes.contentEquals(portableBytes(saved(otherEntry, SELECTED))))
             ui.verifyPickedBytes(name, selected)
             returnToList(copy, list)
         }
 
         check(Sheet.entries.none { Files.exists(app.sketchDirectory(it).resolve(PrototypeCheckpoint.NAME)) })
-        return if (cold) "cold named source and restored copy at r4, next ID 4, independent ink" else
-            "named Saved r3 backup and restore across picker recreation, exact bytes and next ID, no entry on cancel"
+        return if (cold) "cold original legacy entry and three named SQLite IDs with exact Saved ink and allocators" else
+            "SQLite New, erase/Undo/Redo, Rename and switch; exact Saved r6 backup and PNG; Restore as new independent SQLite"
+    }
+
+    private fun checkNamedPng(editor: NamedEditorActivity, revision: Long) {
+        val box = bounds(editor, R.id.sheet)
+        ui.more(editor)
+        selectTarget(text(R.string.export_view_png))
+        ui.chooseTestRoot()
+        val name = ui.filename(revision, ".png")
+        ui.select("Save")
+        ui.awaitBackupNotice(targetContext.getString(R.string.png_export_ok, revision))
+        val uri = ui.pickedUri(name)
+        val resolver = targetContext.contentResolver
+        check(resolver.getType(uri) == "image/png")
+        val bitmap = checkNotNull(resolver.openInputStream(uri)).use { checkNotNull(BitmapFactory.decodeStream(it)) }
+        try {
+            check(bitmap.width == box.width() && bitmap.height == box.height())
+            for (first in listOf(true, false)) {
+                val p = mark(editor, first)
+                check(bitmap.getPixel(p.x - box.left, p.y - box.top) == Color.BLACK)
+            }
+            check(bitmap.getPixel(box.width() / 2, 135) == Color.WHITE) // The other r6 sheet has ink here.
+        } finally {
+            bitmap.recycle()
+        }
     }
 
     private fun checkViewPng(): String {
@@ -443,7 +536,7 @@ class SketchbookCheck : RedrawCheck() {
         val list = openBook(original)
         awaitTarget(text(R.string.sketchbook_new))
         fun directory(editor: NamedEditorActivity) = app.sketchbook.publishedDirectory(main { checkNotNull(editor.namedSketch) })
-        fun bytes(dir: Path) = Files.readAllBytes(dir.resolve(PrototypeCheckpoint.NAME))
+        fun bytes(dir: Path) = Files.readAllBytes(dir.resolve(Sketchbook.Storage.SQLITE.dataFile))
         fun page(editor: NamedEditorActivity) = editor.findViewById<EditorSheet>(R.id.sheet).page
 
         // Both named files reach r5. The wrong sheet's row of dots would be in the selected crop.
@@ -454,7 +547,7 @@ class SketchbookCheck : RedrawCheck() {
         }
         val otherDir = directory(other)
         val otherBytes = bytes(otherDir)
-        verifyRevision(otherDir, PNG_REVISION, 6, 1, 2, 3, 4, 5)
+        verifyRevision(other, PNG_REVISION, 6, 1, 2, 3, 4, 5)
         returnToList(other, list)
 
         val source = create("Crop / detail")
@@ -477,7 +570,7 @@ class SketchbookCheck : RedrawCheck() {
         editAndSave(source) { ui.undo(source) } // Keep a nonempty Undo and Redo history at selection.
         val sourceDir = directory(source)
         val selected = bytes(sourceDir)
-        verifyRevision(sourceDir, PNG_REVISION, 5, 1, 2, 3)
+        verifyRevision(source, PNG_REVISION, 5, 1, 2, 3)
         val doc = main { checkNotNull(page(source).document) }
         movePair(at(150, 180), at(210, 180), at(140, 240), at(260, 240))
         val region = main { checkNotNull(page(source).captureView()) }
@@ -559,8 +652,8 @@ class SketchbookCheck : RedrawCheck() {
         var editor = create(name)
         checkEditor(editor, name, R.string.new_sheet)
         val dir = app.sketchbook.publishedDirectory(main { checkNotNull(editor.namedSketch) })
-        val file = dir.resolve(PrototypeCheckpoint.NAME)
-        fun ink() = checkNotNull(PrototypeCheckpoint.recover(dir)).snapshot().strokes.map { it.id to it.samples }
+        val file = dir.resolve(Sketchbook.Storage.SQLITE.dataFile)
+        fun ink() = saved(editor).strokes.map { it.id to it.samples }
         data class EditState(val revision: Long, val undo: Boolean, val redo: Boolean, val viewport: ViewPng.Region?)
         fun state() = main {
             val page = editor.findViewById<EditorSheet>(R.id.sheet).page
@@ -599,7 +692,7 @@ class SketchbookCheck : RedrawCheck() {
         val b = mark(editor, first = false)
         fun line(p: Point) = listOf(Point(p.x - 26, p.y), p, Point(p.x + 26, p.y))
         for (p in listOf(a, b)) editAndSave(editor) { contact(NIB, line(p).first(), line(p).last(), via = p) }
-        verifyRevision(dir, 2, 3, 1, 2)
+        verifyRevision(editor, 2, 3, 1, 2)
         val twoStrokes = ink()
         expect("two strokes with Pen", line(a) + line(b), emptyList())
         noEdit { chooseTool(wasEraser = false, erase = true) }
@@ -628,12 +721,12 @@ class SketchbookCheck : RedrawCheck() {
         }
         editAndSave(editor) { contact(NIB, from, to) } // Sparse sweep; both endpoints miss. No button bits.
         expect("Eraser removes only the crossed stroke", line(b), line(a) + listOf(from, to))
-        verifyRevision(dir, 3, 3, 2)
+        verifyRevision(editor, 3, 3, 2)
         check(ink() == twoStrokes.drop(1))
         stableGeometry()
         editAndSave(editor) { ui.undo(editor) }
         expect("one Undo restores both strokes", line(a) + line(b), emptyList())
-        verifyRevision(dir, 4, 3, 1, 2)
+        verifyRevision(editor, 4, 3, 1, 2)
         check(ink() == twoStrokes && state().redo) // Exact IDs, painter order and samples, with Redo still available.
         stableGeometry()
 
@@ -646,7 +739,7 @@ class SketchbookCheck : RedrawCheck() {
         checkEditor(editor, name, R.string.saved)
         editAndSave(editor) { contact(NIB, third) }
         expect("Pen draws again", listOf(third), emptyList())
-        verifyRevision(dir, 5, 4, 1, 2, 3)
+        verifyRevision(editor, 5, 4, 1, 2, 3)
         check(ink().take(2) == twoStrokes)
         stableGeometry()
 
@@ -668,11 +761,37 @@ class SketchbookCheck : RedrawCheck() {
         return row
     }
 
-    private fun verifyRevision(dir: Path, revision: Long, nextId: Long, vararg ids: Long) {
-        val doc = checkNotNull(PrototypeCheckpoint.recover(dir)).snapshot()
+    private fun entry(editor: NamedEditorActivity) = main { checkNotNull(editor.namedSketch) }
+
+    private fun page(editor: NamedEditorActivity) = editor.findViewById<EditorSheet>(R.id.sheet).page
+
+    private fun portableBytes(snapshot: StrokeDocument.Snapshot): ByteArray =
+        ByteArrayOutputStream().apply { Draft0.write(snapshot, this) }.toByteArray()
+
+    private fun saved(entry: Sketchbook.Entry, revision: Long): StrokeDocument.Snapshot {
+        val app = targetContext.applicationContext as EditorApplication
+        val finished = CompletableFuture<StrokeDocument.Snapshot>()
+        runOnMainSync {
+            app.sketchbook.captureSaved(entry, revision) {
+                it.onSuccess(finished::complete).onFailure(finished::completeExceptionally)
+            }
+        }
+        return finished.get(10, SECONDS)
+    }
+
+    private fun saved(editor: NamedEditorActivity): StrokeDocument.Snapshot {
+        val live = main { checkNotNull(page(editor).document).snapshot() }
+        val stored = saved(entry(editor), live.revision)
+        check(portableBytes(live).contentEquals(portableBytes(stored))) { "Saved ink differs from the editor at r${live.revision}" }
+        return stored
+    }
+
+    private fun verifyRevision(editor: NamedEditorActivity, revision: Long, nextId: Long, vararg ids: Long): StrokeDocument.Snapshot {
+        val doc = saved(editor)
         check(doc.revision == revision && doc.nextId == nextId && doc.strokes.map { it.id } == ids.toList()) {
             "Expected r$revision next ID $nextId and IDs ${ids.toList()}, got r${doc.revision} next ID ${doc.nextId} and IDs ${doc.strokes.map { it.id }}"
         }
+        return doc
     }
 
     private fun laterDot(activity: Activity, copy: Boolean) = bounds(activity, R.id.sheet).let {
@@ -819,7 +938,7 @@ class SketchbookCheck : RedrawCheck() {
         const val SOURCE = "Panel / east"
         const val OTHER = "Tray west"
         const val COPY = "Panel spare"
-        const val SELECTED = 3L
+        const val SELECTED = 6L
         const val PNG_REVISION = 5L
     }
 }

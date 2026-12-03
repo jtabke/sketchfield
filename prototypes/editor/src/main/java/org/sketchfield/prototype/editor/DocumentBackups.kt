@@ -6,11 +6,10 @@ import android.net.Uri
 import android.os.Handler
 import android.os.Looper
 import android.widget.Toast
+import org.sketchfield.core.document.StrokeDocument
 import org.sketchfield.prototype.backup.PortableBackup
 import org.sketchfield.prototype.checkpoint.Draft0
-import org.sketchfield.prototype.checkpoint.PrototypeCheckpoint
 import java.io.IOException
-import java.nio.file.Path
 import java.util.concurrent.Executors
 
 /** Main-thread requests. The worker holds only app context, fixed selection values and
@@ -30,28 +29,36 @@ internal class DocumentBackups(private val app: EditorApplication) {
     private fun read(uri: Uri) = app.contentResolver.openInputStream(uri) ?: throw IOException("No provider input")
     private fun write(uri: Uri) = app.contentResolver.openOutputStream(uri, "wt") ?: throw IOException("No provider output")
 
-    fun export(sheet: Sheet, revision: Long, uri: Uri) = export(revision, uri) { app.sketchDirectory(sheet) }
-
-    fun export(entry: Sketchbook.Entry, revision: Long, uri: Uri) {
-        val book = app.sketchbook
-        export(revision, uri) { book.publishedDirectory(entry) }
-    }
-
-    private fun export(revision: Long, uri: Uri, source: () -> Path) {
+    fun export(sheet: Sheet, revision: Long, uri: Uri) {
         transfer(uri, R.string.export_failed) {
-            PortableBackup.export(source(), revision, { read(uri) }, { write(uri) })
-            app.getString(R.string.export_ok, revision)
+            encodeBackup(PortableBackup.captureSaved(app.sketchDirectory(sheet), revision), uri)
         }
     }
 
+    fun export(entry: Sketchbook.Entry, revision: Long, uri: Uri) {
+        captureAndTransfer(entry, revision, uri, R.string.export_failed) { encodeBackup(it, uri) }
+    }
+
+    private fun encodeBackup(snapshot: StrokeDocument.Snapshot, uri: Uri): String {
+        PortableBackup.export(snapshot, { read(uri) }, { write(uri) })
+        return app.getString(R.string.export_ok, snapshot.revision)
+    }
+
     fun exportView(entry: Sketchbook.Entry, revision: Long, region: ViewPng.Region, uri: Uri) {
-        val book = app.sketchbook
-        transfer(uri, R.string.png_export_failed) {
-            // Read only the published file for the selected ID, not a session or a pending stage.
-            val doc = PrototypeCheckpoint.recover(book.publishedDirectory(entry))
-            if (doc == null || doc.revision != revision) throw PortableBackup.RevisionChanged()
-            ViewPng.write(region, doc.snapshot(), { read(uri) }, { write(uri) })
-            app.getString(R.string.png_export_ok, revision)
+        captureAndTransfer(entry, revision, uri, R.string.png_export_failed) { snapshot ->
+            ViewPng.write(region, snapshot, { read(uri) }, { write(uri) })
+            app.getString(R.string.png_export_ok, snapshot.revision)
+        }
+    }
+
+    private fun captureAndTransfer(
+        entry: Sketchbook.Entry, revision: Long, uri: Uri, failure: Int,
+        encode: (StrokeDocument.Snapshot) -> String,
+    ) {
+        if (!begin(uri)) return
+        app.sketchbook.captureSaved(entry, revision) { saved ->
+            // The storage worker is finished before we encode or access the provider.
+            onWorker({ encode(saved.getOrThrow()) }) { finish(it, failure) }
         }
     }
 
@@ -63,48 +70,58 @@ internal class DocumentBackups(private val app: EditorApplication) {
     }
 
     fun restoreNamed(title: String, uri: Uri) {
-        val book = app.sketchbook
-        val started = transfer(uri, R.string.sketchbook_restore_failed, finished = {
+        if (!begin(uri)) return
+        restoringNamed = true
+        fun complete(result: Result<String>) {
+            finish(result, R.string.sketchbook_restore_failed)
             restoringNamed = false
             namedRestoreFinished.toList().forEach { it() }
-        }) {
-            val snapshot = PortableBackup.readForRestore { read(uri) }
-            book.publishRestored(title, snapshot)
-            app.getString(R.string.sketchbook_restore_ok, snapshot.revision, title)
         }
-        if (started) restoringNamed = true
+        onWorker({ PortableBackup.readForRestore { read(uri) } }) { loaded ->
+            loaded.onSuccess { snapshot ->
+                app.sketchbook.publishRestored(title, snapshot) { published ->
+                    complete(published.map { app.getString(R.string.sketchbook_restore_ok, snapshot.revision, it.title) })
+                }
+            }.onFailure { complete(Result.failure(it)) }
+        }
     }
 
-    private fun transfer(uri: Uri, failure: Int, finished: () -> Unit = {}, work: () -> String): Boolean {
+    private fun transfer(uri: Uri, failure: Int, work: () -> String) {
+        if (begin(uri)) onWorker(work) { finish(it, failure) }
+    }
+
+    private fun begin(uri: Uri): Boolean {
         if (uri.scheme != ContentResolver.SCHEME_CONTENT) { report(app.getString(R.string.picker_failed)); return false }
         if (busy) { report(app.getString(R.string.backup_busy)); return false }
         busy = true
         notice = app.getString(R.string.backup_busy)
-        worker.execute {
-            val result = try {
-                work()
-            } catch (e: Exception) {
-                app.getString(when (e) {
-                    is PortableBackup.RevisionChanged -> R.string.export_changed
-                    is PortableBackup.NotEmpty -> R.string.export_not_empty
-                    is PortableBackup.Occupied -> R.string.copy_occupied
-                    is ViewPng.UnusableRegion -> R.string.png_region_unavailable
-                    is Draft0.UnsupportedVersion -> when (failure) {
-                        R.string.export_failed, R.string.png_export_failed -> failure
-                        else -> R.string.backup_unsupported
-                    }
-                    else -> failure
-                })
-            }
-            // Never attach/switch an editor from an I/O callback. The current Activity can read
-            // the same notice from its menu if it missed the toast (including across rotation).
-            main.post {
-                busy = false
-                report(result)
-                finished()
-            }
-        }
         return true
+    }
+
+    private fun <T> onWorker(work: () -> T, done: (Result<T>) -> Unit) {
+        worker.execute {
+            val result = try { Result.success(work()) } catch (e: Exception) { Result.failure(e) }
+            main.post { done(result) }
+        }
+    }
+
+    private fun finish(result: Result<String>, failure: Int) {
+        // Never attach or switch an editor from an I/O callback. Retain the notice across rotation.
+        busy = false
+        report(result.getOrElse { e ->
+            app.getString(when (e) {
+                is PortableBackup.RevisionChanged -> R.string.export_changed
+                is PortableBackup.NotEmpty -> R.string.export_not_empty
+                is PortableBackup.Occupied -> R.string.copy_occupied
+                is PortableBackup.TooLarge -> R.string.export_too_large
+                is ViewPng.UnusableRegion -> R.string.png_region_unavailable
+                is Draft0.UnsupportedVersion -> when (failure) {
+                    R.string.export_failed, R.string.png_export_failed -> failure
+                    else -> R.string.backup_unsupported
+                }
+                else -> failure
+            })
+        })
     }
 
     fun report(message: String) {

@@ -251,7 +251,10 @@ class NamedEditorActivity : EditorActivity() {
     internal override val namedSketch by lazy(LazyThreadSafetyMode.NONE) {
         val id = intent.getStringExtra(ID)?.let(Sketchbook::parseId)
         val title = intent.getStringExtra(TITLE)?.let(Sketchbook::validTitle)
-        if (id != null && title != null) Sketchbook.Entry(id, title) else null
+        // Older tasks did not have a storage extra. The worker still verifies publication.
+        val storageName = intent.getStringExtra(STORAGE) ?: Sketchbook.Storage.CHECKPOINT.titleFile
+        val storage = Sketchbook.Storage.entries.firstOrNull { it.titleFile == storageName }
+        if (id != null && title != null && storage != null) Sketchbook.Entry(id, title, storage) else null
     }
 
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -265,9 +268,11 @@ class NamedEditorActivity : EditorActivity() {
     internal companion object {
         private const val ID = "sketchId"
         private const val TITLE = "sketchTitle"
+        private const val STORAGE = "sketchStorage"
 
         fun intent(context: Context, entry: Sketchbook.Entry) = Intent(context, NamedEditorActivity::class.java)
             .putExtra(ID, entry.id.toString())
             .putExtra(TITLE, entry.title)
+            .putExtra(STORAGE, entry.storage.titleFile)
     }
 }

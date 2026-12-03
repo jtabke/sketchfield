@@ -47,11 +47,15 @@ To back up a named sketch as editable test data:
 1. Open the sketch, wait for **Saved**, then choose **More actions → Export Saved r…**. In the system picker, choose a new file. Wait for **Verified backup**.
 2. Return to Sketchbook and choose **Restore as new…**. Enter a distinct sketch name, choose **Choose backup…**, then select the file. After **Restored r…** the new title appears in the list. Tap it to edit the copy. The source sketch and backup stay unchanged.
 
-New and Restore publish a trimmed, nonempty title (up to 32 UTF-16 code units) in a fresh private `no_backup/sketchbook-preview/<UUID>/` slot. The UUID, not the title, selects a fixed checkpoint directory. Export retains that ID and the selected Saved revision across picker recreation. It uses the [same revision check, temporary picker grant and read-back](backup/README.md#which-revision-is-safe-to-use) as the original sheet.
+New and Restore use incremental SQLite in a fresh private `no_backup/sketchbook-preview/<UUID>/` slot. The UUID, not the title, selects the slot. The worker first commits and closes `sheet.db`, then atomically publishes the validated display name in `title.sqlite-v1`. That file also identifies the backend. A missing or unreadable database for that entry fails to open; it is not a new blank checkpoint. Older named entries with `title` stay on their checkpoints, as do the original and recovered slots. There is no automatic migration. Rename preserves the publication's backend.
 
-Restore validates and closes the backup before allocating a slot and publishing its checkpoint. The atomic title rename comes last, so an interrupted restore without a published title does not appear. An empty **New** sketch needs no checkpoint. The list refreshes on completion or the next visit; the restore never opens an editor by itself. Provider streams run on the backup worker, not on the UI or autosave worker.
+New opens at revision zero with **Use nib**. One ordered sketchbook worker retains the SQLite handle through the named visit. On the actual primary connection it requires rollback journal **DELETE** and `synchronous=EXTRA`; it does not use WAL. A save applies the contiguous pending edits, including Undo and Redo, and updates the revision and allocator in one outer transaction. Only successful commit produces a receipt. The queue includes work awaiting receipts and stops admitting edits at 128 effects or an estimated 32 MiB of changed records, enough for one sweep or Undo across a full Draft 0 sketch when the queue is empty. A refused edit leaves the ink and history unchanged.
 
-One named session stays bound to its slot until it can be released. A blank sketch or settled open failure can return immediately. If an edit is pending, Back stays on the sheet until **Saved**; then press Back again. If saving fails, follow the **Retry** receipt before returning. Rotation or going to the background does not redirect a pending save.
+One named session stays bound to its slot until it can be released. A blank sketch or settled open failure can return immediately. If an edit is pending, Back stays on the sheet until **Saved**; then press Back again. If saving fails, follow the **Retry** receipt before returning. Release queues the view update and handle close before another open. Rotation or going to the background does not redirect a pending save.
+
+Export retains the ID and selected Saved revision across picker recreation. The sketchbook worker captures an owned snapshot from the published checkpoint or at the exact revision in a SQLite transaction. It ends the transaction before PNG encoding or any provider stream on the transfer worker. Both named exports refuse a stale revision or a sketch above the Draft 0 limits (20,000 strokes, 1,000,000 samples) before accessing the destination. The editable backup uses the [same temporary picker grant, codec and read-back](backup/README.md#which-revision-is-safe-to-use) as the original sheet.
+
+Restore validates and closes the backup on the transfer worker before asking the sketchbook worker to seed and publish an independent SQLite slot. Without its published title it does not appear in the list. The list refreshes on completion or the next visit; the restore never opens an editor by itself.
 
 #### Export the view as a PNG
 
@@ -60,7 +64,7 @@ One named session stays bound to its slot until it can be released. A blank sket
 
 The PNG is the drawing area at the moment you choose the action: white paper and committed ink, clipped to that view. It excludes the toolbar, a stroke still in progress and any pending erase preview. It uses the drawing area's pixel size without enlargement; above 2048 pixels on the longest edge it scales down, rounding the aspect ratio to the nearest output pixel. It does not export the entire canvas.
 
-The selection keeps the sketch ID, exact Saved revision, area size and camera through picker recreation. The transfer worker reads only that sketch's published checkpoint and refuses an unusable area or a different revision before opening provider streams. It checks the destination is empty before opening for write. **PNG written** means encoding and stream close succeeded, not that the app verified read-back or that the provider made the data durable. The emptiness check and write are not an atomic provider operation. A failed write may leave a partial file; retry with a new file. Export does not wait for a submitted frame or imply panel visibility.
+The selection keeps the sketch ID, exact Saved revision, area size and camera through picker recreation. The transfer worker uses only the saved snapshot for that selection and refuses an unusable area before opening provider streams. It checks the destination is empty before opening for write. **PNG written** means encoding and stream close succeeded, not that the app verified read-back or that the provider made the data durable. The emptiness check and write are not an atomic provider operation. A failed write may leave a partial file; retry with a new file. Export does not wait for a submitted frame or imply panel visibility.
 
 **Limits:** use test marks only. The editable backup is Draft 0, not interchange v1. There are no thumbnails, delete, organization or migration. Duplicate titles are possible; use distinct names to tell the rows apart. A process kill can still lose unacknowledged ink. This is not evidence of power-loss survival, a tablet trial, or a change to the [Phase 0b gate](../../docs/roadmap.md#increments-and-exit-evidence). The BOOX build has no Sketchbook entry.
 
@@ -76,7 +80,7 @@ cd "$scratch"
   :prototypes:editor:assembleDebug :prototypes:editor:assembleDebugAndroidTest
 ```
 
-Use the [offline API 31/KVM setup](checkpoint/README.md#repeat-on-a-disposable-avd) with a **fresh** disposable AVD. In its final `docker exec`, run this instead of the cost check. Use the private adb server inside that container, not host adb. The test uses scratch checkpoints under the prototype package; do not clear app data to repeat it on another device.
+Use the [offline API 31/KVM setup](checkpoint/README.md#repeat-on-a-disposable-avd) with a **fresh** disposable AVD. In its final `docker exec`, run this instead of the cost check. Use the private adb server inside that container, not host adb. The test uses scratch sketches under the prototype package; do not clear app data to repeat it on another device.
 
 ```bash
 set -euo pipefail
@@ -85,7 +89,7 @@ d=(adb -H 127.0.0.1 -P 5037 -s emulator-5554)
 "${d[@]}" install prototypes/editor/build/outputs/apk/debug/editor-debug.apk
 "${d[@]}" install prototypes/editor/build/outputs/apk/androidTest/debug/editor-debug-androidTest.apk
 app=org.sketchfield.prototype.editor
-for check in draw reopen nib-tools view-png named-backup named-backup-reopen backup-roundtrip backup-reopen last-view last-view-reopen; do
+for check in named-backup named-backup-reopen; do
   "${d[@]}" shell am force-stop "$app"
   if "${d[@]}" shell pidof "$app"; then echo 'Target process still alive' >&2; exit 1; fi
   if [[ $check == last-view-reopen ]]; then "${d[@]}" shell wm size 660x1120; fi
@@ -94,6 +98,8 @@ for check in draw reopen nib-tools view-png named-backup named-backup-reopen bac
   grep -q '^PASS:' <<< "$result"
 done
 ```
+
+The two phases above are one smoke workflow: New, erase/Undo/Redo, Rename, switch, both exports, independent Restore as new, and a cold reopen. The legacy fixture uses the old named layout. Use 720 × 1280 at 240 dpi; keep data between the phases and check that the PASS PIDs differ.
 
 For just Rename, run `rename` then `rename-reopen` in the loop on one fresh disposable AVD. To include the list and named backup regressions, use `draw reopen rename rename-reopen named-backup named-backup-reopen`. Start at 720 × 1280 and 240 dpi. Keep the app data between phases; the two Rename PASS lines should report different PIDs.
 
@@ -115,7 +121,11 @@ The existing original-and-recovered [backup check](backup/README.md#repeat) pass
 
 **Rename check, 2026-12-03:** one offline API 31 x86_64/KVM AVD (`SE1A.220826.006.A1/10064458`, cached image `e4bd9fca37a3`, 720 × 1280, 240 dpi). The two labeled 48 dp targets did not overlap. Cancel kept **Rail / west**. A second visit to the prefilled dialog renamed it to **A / rail** without adding a directory or changing its UUID, Saved r1 checkpoint, or remembered 2× view. After force-stop (PID 3013 → 3104), both sketches showed their distinct marks at their saved views. **Bracket jig** and its files were unchanged; the system picker backup exactly matched **A / rail**'s pre-rename r1. The existing list and named backup/restore checks passed. Pinned offline build, host tests and lint passed with zero lint errors. Logs and APK hashes are in ignored `captures/sketchbook-rename-2186b38-608sGE/evidence/` (`*-final.log`, `tested-apks-final.sha256`). This covers process reopen and the synthetic provider, not power loss or a tablet.
 
+**Integrated SQLite smoke, 2026-12-03:** the normal generic APK ran the two phases above on one isolated API 31 x86_64/KVM AVD (`SE1A.220826.006.A1/10064458`, 720 × 1280 at 240 dpi). The actual primary reported SQLite 3.32.2, `journal=delete`, `synchronous=3` (EXTRA). An ordinary-nib sweep erased two strokes. Undo and Redo saved the expected IDs, painter order, allocator and samples. After Rename, **Panel / east** kept its UUID and exported its exact Saved r6 and a PNG of that view, not the ink in **Tray west** at r6. Restore as new reproduced those r6 bytes in **Panel spare**, with a new UUID and an independent next edit. After force-stop (PID 3952 → 4118), all three SQLite sketches reopened with their recorded ink and allocator; the legacy named checkpoint opened in both phases without changing its title or checkpoint. Offline host tests, lint and packaging passed. The candidate APK, hashes, build, smoke and primary settings logs are in ignored `captures/sketchbook-sqlite-c7ea0f9-qXIvJx/`. This uses the synthetic DocumentsProvider and does not test power loss, hardware writing feel or BOOX firmware.
+
 ### Autosave: one private checkpoint per sheet
+
+For the original, recovered and older named checkpoint entries:
 
 - **Open:** editing starts only after the worker checks the app’s private checkpoint (`no_backup/synthetic-sheet/sheet.sf-checkpoint` for the original). No file means a new sheet with the **Use nib** prompt. A valid file restores the marks, painter order and next ID. Activity recreation keeps the same session; a process restart restores the edits’ effects but starts with empty Undo/Redo history. The original and recovered cameras start at the origin at 1×.
 - **Edit:** each completed add, nonempty erase, Undo or Redo shows **Not saved**. Only the return from a successful whole-file replacement for the current revision changes it to **Saved**. Saved never includes a pen still down. A preview, cancel, miss, pan, pinch, Overview or idle screen does not request a save.

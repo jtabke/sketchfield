@@ -12,6 +12,7 @@ internal class EditorSession(
     private val writer: Executor,
     private val recover: () -> StrokeDocument?,
     private val trial: DeltaTrial? = null,
+    private val revisionZeroIsNew: Boolean = false,
     private val save: (Long?, StrokeDocument.Snapshot) -> Long = { _, _ -> error("No checkpoint writer") },
 ) {
     enum class Status { INACTIVE, OPENING, OPEN_FAILED, NEW, UNSAVED, SAVE_FAILED, STROKE_LIMIT, SAVED }
@@ -28,8 +29,8 @@ internal class EditorSession(
         failure?.let { return it }
         val doc = document ?: return Status.OPENING
         return when {
+            doc.revision == 0L && (acknowledged == null || revisionZeroIsNew) -> Status.NEW
             acknowledged == doc.revision -> Status.SAVED
-            acknowledged == null && doc.revision == 0L -> Status.NEW
             else -> Status.UNSAVED
         }
     }
@@ -132,21 +133,25 @@ internal class EditorSession(
         }
     }
 
-    /** Isolated dispatch trial, not a product capacity. Count the in-flight prefix until receipt,
-     * including deletions' sample references. Only wakeups coalesce, never edit effects. */
-    class DeltaTrial(val publish: (List<StrokeDelta>) -> Long) {
+    /** Ordered-store dispatch. Count the in-flight prefix until receipt, including deletions'
+     * sample references. Only wakeups coalesce, never edit effects. Defaults are for the trials. */
+    class DeltaTrial(
+        private val maxEdits: Int = 4,
+        private val maxBytes: Long = 8_192,
+        val publish: (List<StrokeDelta>) -> Long,
+    ) {
         private data class Pending(val delta: StrokeDelta, val bytes: Long)
-        private val pending = ArrayDeque<Pending>(MAX_EDITS)
+        private val pending = ArrayDeque<Pending>(maxEdits)
         private var bytes = 0L
 
         fun edit(doc: StrokeDocument, change: (StrokeDocument) -> Unit): Boolean {
             var cost = 0L
             return doc.recordEdits(admit = admit@{ delta ->
-                if (pending.size >= MAX_EDITS) return@admit false
+                if (pending.size >= maxEdits) return@admit false
                 cost = 1 + 3 * 8L + 4 // Effect, base/end/allocator and row count.
                 for (row in delta.touched) {
                     cost += 2 * 8L + 4 + 28L * row.stroke.samples.size // ID, order, size and samples.
-                    if (cost > MAX_BYTES - bytes) return@admit false
+                    if (cost > maxBytes - bytes) return@admit false
                 }
                 true
             }, applied = { delta ->
@@ -160,11 +165,6 @@ internal class EditorSession(
         fun acknowledge(prefix: List<StrokeDelta>) {
             check(prefix.indices.all { pending[it].delta === prefix[it] })
             repeat(prefix.size) { bytes -= pending.removeFirst().bytes }
-        }
-
-        private companion object {
-            const val MAX_EDITS = 4
-            const val MAX_BYTES = 8_192L
         }
     }
 

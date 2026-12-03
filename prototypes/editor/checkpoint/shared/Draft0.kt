@@ -19,8 +19,8 @@ internal object Draft0 {
     private const val MAGIC = 0x53464350 // SFCP
     private const val DRAFT = 0 // This record layout AND the current BasicPen dot/arriving-width rule.
     private const val SAMPLE_BYTES = 8 + 8 + 8 + 4 // x, y, time, pressure (big endian).
-    private const val MAX_STROKES = 20_000
-    private const val MAX_SAMPLES = 1_000_000 // Total across all strokes, not per record.
+    const val MAX_STROKES = 20_000
+    const val MAX_SAMPLES = 1_000_000 // Total across all strokes, not per record.
 
     class UnsupportedVersion(version: Int) : IOException("Unsupported prototype checkpoint version: $version")
     class StrokeLimitExceeded : IOException("Prototype stroke limit exceeded")

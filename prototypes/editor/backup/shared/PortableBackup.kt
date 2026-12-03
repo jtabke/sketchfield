@@ -15,6 +15,7 @@ internal object PortableBackup {
     class RevisionChanged : IOException("The selected Saved revision is no longer on disk")
     class Occupied : IOException("The recovered copy already exists")
     class NotEmpty : IOException("Choose a fresh empty destination")
+    open class TooLarge(message: String = "Draft 0 sketch limits exceeded") : IOException(message)
 
     // An external file must not be able to exhaust the editor's revision / ID counters on lift.
     // nextId - 1 <= revision is already checked by the shared reader.
@@ -22,16 +23,23 @@ internal object PortableBackup {
         if (revision > Long.MAX_VALUE / 2) throw IOException("Revision outside experimental backup limit")
     }
 
-    fun export(
-        source: Path, savedRevision: Long, readCreated: () -> InputStream, writeCreated: () -> OutputStream,
-    ) {
-        // Recover reads one published inode across any concurrent atomic rename. Never read the
-        // UI-owned document, a stage, or a newer revision than the one named at picker launch.
+    fun captureSaved(source: Path, savedRevision: Long): StrokeDocument.Snapshot {
+        // Recover reads one published inode, never a stage or the UI-owned document.
         val doc = PrototypeCheckpoint.recover(source) ?: throw RevisionChanged()
         if (doc.revision != savedRevision) throw RevisionChanged()
-        requireEditable(doc.revision)
+        return doc.snapshot()
+    }
+
+    fun export(
+        source: Path, savedRevision: Long, readCreated: () -> InputStream, writeCreated: () -> OutputStream,
+    ) = export(captureSaved(source, savedRevision), readCreated, writeCreated)
+
+    fun export(snapshot: StrokeDocument.Snapshot, readCreated: () -> InputStream, writeCreated: () -> OutputStream) {
+        requireEditable(snapshot.revision)
+        if (snapshot.strokes.size > Draft0.MAX_STROKES ||
+            snapshot.strokes.sumOf { it.samples.size.toLong() } > Draft0.MAX_SAMPLES) throw TooLarge()
         if (readCreated().use { it.read() } != -1) throw NotEmpty()
-        val seal = writeCreated().use { Draft0.write(doc.snapshot(), it) }
+        val seal = writeCreated().use { Draft0.write(snapshot, it) }
         readCreated().use { Draft0.verify(it, seal) } // Includes provider close, exact length and EOF.
     }
 

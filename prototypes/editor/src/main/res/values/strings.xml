@@ -21,6 +21,7 @@
     <string name="export_ok">Verified backup of Saved r%1$d.</string>
     <string name="restore_ok">Restored r%1$d. Choose Open test copy. Original unchanged.</string>
     <string name="export_changed">Saved revision changed. Choose Export again.</string>
+    <string name="export_too_large">Sketch exceeds the test export limits. Reduce the ink before exporting.</string>
     <string name="export_not_empty">Destination is not empty. Choose a new file.</string>
     <string name="export_failed">Backup not verified. A partial file may remain. Retry with a new file.</string>
     <string name="copy_occupied">A recovered copy already exists. Open it from the menu. Nothing replaced.</string>

@@ -2,20 +2,24 @@ package org.sketchfield.prototype.editor
 
 import android.content.ContentValues
 import android.database.Cursor
+import android.database.CursorWindow
+import android.database.sqlite.SQLiteCursor
 import android.database.sqlite.SQLiteDatabase
 import android.database.sqlite.SQLiteDatabaseCorruptException
+import android.util.Log
 import org.sketchfield.core.document.PlacedStroke
 import org.sketchfield.core.document.Stroke
 import org.sketchfield.core.document.StrokeDelta
 import org.sketchfield.core.document.StrokeDocument
 import org.sketchfield.core.ink.StrokeSample
 import org.sketchfield.prototype.backup.PortableBackup
+import org.sketchfield.prototype.checkpoint.Draft0
 import java.io.Closeable
 import java.io.File
 import java.io.IOException
 import java.nio.ByteBuffer
 
-/** Test-only store for completed whole-stroke edits. All calls belong to one ordered worker. */
+/** Incremental store for completed whole-stroke edits. All calls belong to one ordered worker. */
 internal class SqliteStrokeStore private constructor(private val db: SQLiteDatabase) : Closeable {
     data class Change(
         val base: Long, val revision: Long, val nextId: Long,
@@ -30,7 +34,7 @@ internal class SqliteStrokeStore private constructor(private val db: SQLiteDatab
     }
     data class PageQuota(val pages: Long, val maxPages: Long, val pageSize: Long)
     class StaleBase(expected: Long, found: Long) : IOException("Stale SQLite base: expected $expected, found $found")
-    class BackupLimit(val axis: String, val count: Long) : IOException("Draft 0 $axis limit exceeded: $count")
+    class BackupLimit(val axis: String, val count: Long) : PortableBackup.TooLarge("Draft 0 $axis limit exceeded: $count")
 
     fun publish(change: Change, beforeCommit: (() -> Unit)? = null): Receipt =
         publishBatch(listOf(change), beforeCommit)
@@ -134,19 +138,20 @@ internal class SqliteStrokeStore private constructor(private val db: SQLiteDatab
     }
 
     /** One consistent read on the retained primary between publishes. No stream or cursor escapes. */
-    fun captureBackup(savedRevision: Long, onRows: () -> Unit): StrokeDocument.Snapshot = transaction {
+    fun captureBackup(savedRevision: Long, onRows: () -> Unit = {}): StrokeDocument.Snapshot = transaction {
         val (revision, nextId) = metadata()
         if (revision != savedRevision) throw PortableBackup.RevisionChanged()
-        fun scalar(sql: String) = db.rawQuery(sql, null).use { c ->
-            check(c.moveToFirst())
-            c.readLong(0)
-        }
-        val strokes = scalar("SELECT count(*) FROM (SELECT 1 FROM stroke LIMIT ${DRAFT0_STROKES + 1})")
-        if (strokes > DRAFT0_STROKES) throw BackupLimit("strokes", strokes)
-        // At most DRAFT0_STROKES rows. SQLite's BLOB length uses the stored size, not a cursor of samples.
+        val strokes = scalar("SELECT count(*) FROM (SELECT 1 FROM stroke LIMIT ${Draft0.MAX_STROKES + 1})")
+        if (strokes > Draft0.MAX_STROKES) throw BackupLimit("strokes", strokes)
+        // At most MAX_STROKES rows. BLOB length uses the stored size, not a cursor of samples.
         val bytes = scalar("SELECT coalesce(sum(length(samples)), 0) FROM stroke")
-        if (bytes > DRAFT0_SAMPLES.toLong() * SAMPLE_BYTES) throw BackupLimit("samples", bytes / SAMPLE_BYTES)
+        if (bytes > Draft0.MAX_SAMPLES.toLong() * SAMPLE_BYTES) throw BackupLimit("samples", bytes / SAMPLE_BYTES)
         StrokeDocument.restoreOrdered(revision, nextId, readRows(onRows)).snapshot()
+    }
+
+    private fun scalar(sql: String) = db.rawQuery(sql, null).use { c ->
+        check(c.moveToFirst())
+        c.readLong(0)
     }
 
     private inline fun recover(captureRows: (List<PlacedStroke>) -> Unit): StrokeDocument {
@@ -157,8 +162,13 @@ internal class SqliteStrokeStore private constructor(private val db: SQLiteDatab
     }
 
     private fun readRows(onRows: () -> Unit = {}): List<PlacedStroke> {
+        // A single valid Draft 0 stroke can exceed Android's default cursor window.
+        // Size the window for this read, not for every sketch or write transaction.
+        val largest = scalar("SELECT coalesce(max(length(samples)), 0) FROM stroke")
+        if (largest !in 0..MAX_PENDING_BYTES) throw IOException("Stroke blob outside supported size")
         onRows()
         return db.rawQuery("SELECT id, paint_order, samples FROM stroke ORDER BY paint_order", null).use { c ->
+            (c as SQLiteCursor).window = CursorWindow("sketchfield-strokes", maxOf(2L * 1_024 * 1_024, largest + 4_096))
             buildList {
                 while (c.moveToNext()) {
                     check(c.getType(2) == Cursor.FIELD_TYPE_BLOB)
@@ -187,7 +197,9 @@ internal class SqliteStrokeStore private constructor(private val db: SQLiteDatab
 
     private fun sampleBlob(stroke: Stroke): ByteArray {
         val samples = stroke.samples
-        val blob = ByteBuffer.allocate(Math.multiplyExact(samples.size, SAMPLE_BYTES))
+        val size = Math.multiplyExact(samples.size, SAMPLE_BYTES)
+        require(size <= MAX_PENDING_BYTES) { "Stroke blob outside supported size" }
+        val blob = ByteBuffer.allocate(size)
         for (p in samples) blob.putLong(p.x.toRawBits()).putLong(p.y.toRawBits()).putLong(p.timeMs).putInt(p.pressure.toRawBits())
         return blob.array()
     }
@@ -226,23 +238,43 @@ internal class SqliteStrokeStore private constructor(private val db: SQLiteDatab
 
     companion object {
         private const val SAMPLE_BYTES = 8 + 8 + 8 + 4
-        // Mirror Draft0's private limits in this test adapter. The opt-in check exercises both boundaries.
-        private const val DRAFT0_STROKES = 20_000
-        private const val DRAFT0_SAMPLES = 1_000_000
+        // Enough for one erase or Undo touching a whole Draft 0 sketch, including row references.
+        const val MAX_PENDING_BYTES = 32L * 1_024 * 1_024
 
         fun open(file: File, mode: Mode = Mode.WAL_FULL): SqliteStrokeStore = SqliteStrokeStore(SQLiteDatabase.openDatabase(
             file, SQLiteDatabase.OpenParams.Builder().apply {
                 if (mode == Mode.WAL_FULL) addOpenFlags(SQLiteDatabase.ENABLE_WRITE_AHEAD_LOGGING)
                 setJournalMode(mode.journal)
                 setSynchronousMode(mode.sync) // Explicit, including in WAL; no Android sync relaxation.
-                // Android's default handler deletes corrupt databases. Preserve this slot and fail.
-                setErrorHandler { throw SQLiteDatabaseCorruptException("Unreadable trial database; not replaced") }
+                // No create flag. Android's default corruption handler deletes; ours refuses.
+                setErrorHandler { throw SQLiteDatabaseCorruptException("Unreadable sketch database; not replaced") }
             }.build(),
         ))
 
-        fun seed(file: File, capture: StrokeDocument.Snapshot, mode: Mode = Mode.WAL_FULL) {
+        fun openSketch(file: File): SqliteStrokeStore {
+            val mode = Mode.DELETE_EXTRA
+            val store = open(file, mode)
+            try {
+                val actual = store.settings() // In a transaction on the actual primary.
+                if (!actual.journal.equals(mode.journal, ignoreCase = true) || actual.synchronous != mode.synchronous) {
+                    throw IOException("Required SQLite journal or sync mode unavailable")
+                }
+                Log.i("SketchbookStorage", "primary sqlite=${actual.version} journal=${actual.journal} synchronous=${actual.synchronous}")
+                return store
+            } catch (failure: Throwable) {
+                runCatching { store.close() }.exceptionOrNull()?.let(failure::addSuppressed)
+                throw failure
+            }
+        }
+
+        fun seedSketch(file: File, capture: StrokeDocument.Snapshot) = seed(file, capture, ::openSketch)
+
+        fun seed(file: File, capture: StrokeDocument.Snapshot, mode: Mode = Mode.WAL_FULL) =
+            seed(file, capture) { open(it, mode) }
+
+        private fun seed(file: File, capture: StrokeDocument.Snapshot, open: (File) -> SqliteStrokeStore) {
             check(file.createNewFile())
-            open(file, mode).use { store ->
+            open(file).use { store ->
                 store.transaction {
                     store.db.execSQL("CREATE TABLE document (slot INTEGER PRIMARY KEY CHECK (slot = 1), revision INTEGER NOT NULL, next_id INTEGER NOT NULL)")
                     store.db.execSQL("CREATE TABLE stroke (id INTEGER PRIMARY KEY, paint_order INTEGER NOT NULL UNIQUE, samples BLOB NOT NULL)")

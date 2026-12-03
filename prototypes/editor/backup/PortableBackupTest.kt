@@ -94,6 +94,13 @@ class PortableBackupTest {
         assertEquals(7L, PortableBackup.restore(copy) { good.inputStream() })
     }
 
+    @Test fun oversizedSavedSnapshotDoesNotOpenTheDestination() {
+        val doc = StrokeDocument().apply { addStroke(java.util.Collections.nCopies(Draft0.MAX_SAMPLES + 1, farDot.single())) }
+        assertThrows(PortableBackup.TooLarge::class.java) {
+            PortableBackup.export(doc.snapshot(), { error("Must not read the destination") }, { error("Must not write") })
+        }
+    }
+
     @Test fun publicationWhileTheProviderIsOpenCannotMixRevisions() {
         val source = temp.newFolder().toPath()
         Files.write(source.resolve(Checkpoint.NAME), golden)

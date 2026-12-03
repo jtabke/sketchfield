@@ -17,12 +17,20 @@ import java.util.concurrent.Executor
 import java.util.concurrent.Executors
 import org.sketchfield.core.canvas.Viewport
 import org.sketchfield.core.document.StrokeDocument
+import org.sketchfield.prototype.backup.PortableBackup
 import org.sketchfield.prototype.checkpoint.EditorSession
 import org.sketchfield.prototype.checkpoint.PrototypeCheckpoint
 
 /** The main thread owns the active session. One worker handles the list and private sketch files. */
 internal class Sketchbook(private val app: EditorApplication) {
-    data class Entry(val id: UUID, val title: String)
+    // The fixed title filename is the publication and the backend discriminator. If the
+    // SQLite file is missing, its published entry is still SQLite; never try a blank checkpoint.
+    enum class Storage(val titleFile: String, val dataFile: String) {
+        CHECKPOINT("title", PrototypeCheckpoint.NAME),
+        SQLITE("title.sqlite-v1", "sheet.db"),
+    }
+
+    data class Entry(val id: UUID, val title: String, val storage: Storage)
 
     private inner class Active(val entry: Entry) {
         // Only the immutable ID selects the directory. Even resolving noBackupFilesDir can
@@ -31,17 +39,48 @@ internal class Sketchbook(private val app: EditorApplication) {
         var lastView: Viewport.Center? = null
             private set
 
+        private var sqlite: SqliteStrokeStore? = null // Worker-owned, from recovery through release.
+
         val session = EditorSession(Executor { main.post(it) }, worker,
             recover = {
-                checkTitle(directory, entry)
-                val document = PrototypeCheckpoint.recover(directory)
+                checkPublication(directory, entry)
+                val document = when (entry.storage) {
+                    Storage.CHECKPOINT -> PrototypeCheckpoint.recover(directory)
+                    Storage.SQLITE -> openSqlite()
+                }
                 val view = readLastView(directory)
                 // Publish UI metadata to main before the session publishes the editable document.
                 main.post { lastView = view }
                 document
             },
+            trial = if (entry.storage == Storage.SQLITE) {
+                EditorSession.DeltaTrial(maxEdits = 128, maxBytes = SqliteStrokeStore.MAX_PENDING_BYTES) { prefix ->
+                    checkNotNull(sqlite).publish(prefix).revision
+                }
+            } else null,
+            revisionZeroIsNew = entry.storage == Storage.SQLITE,
             save = { base, snapshot -> PrototypeCheckpoint.save(directory, base, snapshot) },
         )
+
+        private fun openSqlite(): StrokeDocument {
+            check(sqlite == null)
+            val store = SqliteStrokeStore.openSketch(sqliteFile(directory))
+            try {
+                return store.readOnWriter().first.also { sqlite = store }
+            } catch (failure: Throwable) {
+                runCatching { store.close() }.exceptionOrNull()?.let(failure::addSuppressed)
+                throw failure
+            }
+        }
+
+        fun captureSqlite(revision: Long) = sqlite?.captureBackup(revision)
+
+        fun close() {
+            if (entry.storage == Storage.SQLITE) worker.execute {
+                sqlite?.close()
+                sqlite = null
+            }
+        }
 
         fun rememberView(view: Viewport.Center) {
             if (view == lastView) return
@@ -71,7 +110,7 @@ internal class Sketchbook(private val app: EditorApplication) {
             slots.mapNotNull { directory ->
                 val id = parseId(directory.fileName.toString()) ?: return@mapNotNull null
                 try {
-                    Entry(id, readTitle(directory))
+                    readEntry(directory, id)
                 } catch (_: NoSuchFileException) {
                     null // An interrupted New or Restore never published a title.
                 }
@@ -79,7 +118,9 @@ internal class Sketchbook(private val app: EditorApplication) {
         }
     }
 
-    fun create(title: String, done: (Result<Entry>) -> Unit) = io(done) { publish(title) {} }
+    fun create(title: String, done: (Result<Entry>) -> Unit) = io(done) {
+        publish(title, StrokeDocument().snapshot())
+    }
 
     // A paused editor can still own a picker, and a transfer can outlive its editor.
     // Keep their fixed Entry valid until release and transfer completion.
@@ -94,10 +135,11 @@ internal class Sketchbook(private val app: EditorApplication) {
             val directory = publishedDirectory(entry)
             if (title == entry.title) return@io
             // A previous interrupted write may have left a stage. Only the title is published.
-            val stage = directory.resolve("$TITLE.pending")
+            val target = directory.resolve(entry.storage.titleFile)
+            val stage = directory.resolve("${entry.storage.titleFile}.pending")
             try {
                 Files.write(stage, title.toByteArray(Charsets.UTF_8))
-                Files.move(stage, directory.resolve(TITLE), ATOMIC_MOVE, REPLACE_EXISTING)
+                Files.move(stage, target, ATOMIC_MOVE, REPLACE_EXISTING)
             } catch (e: Exception) {
                 runCatching { Files.deleteIfExists(stage) }
                 throw e
@@ -106,28 +148,50 @@ internal class Sketchbook(private val app: EditorApplication) {
         return true
     }
 
-    // Backup worker only, after the source has been validated and closed.
-    fun publishRestored(title: String, snapshot: StrokeDocument.Snapshot) = publish(title) {
-        PrototypeCheckpoint.save(it, null, snapshot)
-    }
+    // Called only with the owned snapshot from a validated, closed provider stream.
+    fun publishRestored(title: String, snapshot: StrokeDocument.Snapshot, done: (Result<Entry>) -> Unit) =
+        io(done) { publish(title, snapshot) }
 
-    private fun publish(title: String, populate: (Path) -> Unit): Entry {
+    private fun publish(title: String, snapshot: StrokeDocument.Snapshot): Entry {
         require(validTitle(title) == title)
-        val entry = Entry(UUID.randomUUID(), title)
+        val entry = Entry(UUID.randomUUID(), title, Storage.SQLITE)
         val directory = Files.createDirectory(Files.createDirectories(root()).resolve(entry.id.toString()))
-        populate(directory) // A failed write leaves no title, so the list never shows an empty restore.
-        val stage = Files.write(directory.resolve("title.pending"), title.toByteArray(Charsets.UTF_8), CREATE_NEW, WRITE)
-        Files.move(stage, directory.resolve(TITLE), ATOMIC_MOVE)
+        SqliteStrokeStore.seedSketch(sqliteFile(directory), snapshot)
+        // Seed commits and closes first. Publish the already-typed title in one move.
+        val name = entry.storage.titleFile
+        val stage = Files.write(directory.resolve("$name.pending"), title.toByteArray(Charsets.UTF_8), CREATE_NEW, WRITE)
+        Files.move(stage, directory.resolve(name), ATOMIC_MOVE)
         return entry
     }
 
-    // Worker only. A fixed entry identifies the export regardless of which editor is open.
-    fun publishedDirectory(entry: Entry): Path = entryDirectory(entry).also { checkTitle(it, entry) }
+    fun captureSaved(entry: Entry, revision: Long, done: (Result<StrokeDocument.Snapshot>) -> Unit) {
+        val owner = active?.takeIf { it.entry == entry }
+        // Capture is queued before any later release. The snapshot has no handle, cursor or
+        // main-thread document. A picker result after process death may precede editor resume.
+        io(done) {
+            val directory = publishedDirectory(entry)
+            when (entry.storage) {
+                Storage.CHECKPOINT -> PortableBackup.captureSaved(directory, revision)
+                Storage.SQLITE -> owner?.captureSqlite(revision)
+                    ?: SqliteStrokeStore.openSketch(sqliteFile(directory)).use { it.captureBackup(revision) }
+            }
+        }
+    }
+
+    // Worker only. Validate the fixed entry, not whichever sheet is on screen now.
+    fun publishedDirectory(entry: Entry): Path = entryDirectory(entry).also { checkPublication(it, entry) }
 
     private fun entryDirectory(entry: Entry) = root().resolve(entry.id.toString())
+    private fun sqliteFile(directory: Path) = directory.resolve(Storage.SQLITE.dataFile).toFile()
 
-    private fun checkTitle(directory: Path, entry: Entry) {
-        if (readTitle(directory) != entry.title) throw IOException("Sketch title changed")
+    private fun readEntry(directory: Path, id: UUID): Entry = try {
+        Entry(id, readTitle(directory.resolve(Storage.SQLITE.titleFile)), Storage.SQLITE)
+    } catch (_: NoSuchFileException) {
+        Entry(id, readTitle(directory.resolve(Storage.CHECKPOINT.titleFile)), Storage.CHECKPOINT)
+    }
+
+    private fun checkPublication(directory: Path, entry: Entry) {
+        if (readEntry(directory, entry.id) != entry) throw IOException("Sketch publication changed")
     }
 
     fun open(entry: Entry): EditorSession? {
@@ -142,7 +206,8 @@ internal class Sketchbook(private val app: EditorApplication) {
     fun release(entry: Entry, lastView: Viewport.Center?) {
         val current = active ?: return
         if (current.entry == entry && current.session.canRelease) {
-            lastView?.let(current::rememberView) // Queued before the list can submit another open.
+            lastView?.let(current::rememberView)
+            current.close() // Queue before the list can submit another open.
             active = null
         }
     }
@@ -157,8 +222,7 @@ internal class Sketchbook(private val app: EditorApplication) {
         null // Missing, unreadable or truncated. Use the default camera.
     }
 
-    private fun readTitle(directory: Path): String {
-        val file = directory.resolve(TITLE)
+    private fun readTitle(file: Path): String {
         if (Files.size(file) !in 1L..(3L * TITLE_LIMIT)) throw IOException("Invalid sketch title length")
         val title = Charsets.UTF_8.newDecoder().decode(ByteBuffer.wrap(Files.readAllBytes(file))).toString()
         if (validTitle(title) != title) throw IOException("Invalid sketch title")
@@ -174,7 +238,6 @@ internal class Sketchbook(private val app: EditorApplication) {
 
     companion object {
         const val TITLE_LIMIT = 32
-        private const val TITLE = "title"
         private const val LAST_VIEW = "last-view"
 
         fun validTitle(input: String): String? = input.trim().takeIf {

@@ -17,7 +17,7 @@ data class PlacedStroke(val order: Long, val stroke: Stroke)
 /** One completed revision. Undo and Redo describe the effect actually applied, not its history entry. */
 class StrokeDelta internal constructor(
     val base: Long, val revision: Long, val nextId: Long,
-    val inserts: Boolean, touched: List<PlacedStroke>,
+    val inserts: Boolean, touched: List<PlacedStroke>, val replaces: Boolean = false,
 ) {
     val touched: List<PlacedStroke> = Collections.unmodifiableList(ArrayList(touched))
 }
@@ -132,6 +132,21 @@ class StrokeDocument() {
         return stroke
     }
 
+    /** One persisted add; session Undo steps back through the original ink, then removes it. */
+    fun addRecognizedStroke(original: List<StrokeSample>, fitted: List<StrokeSample>) {
+        require(original.isNotEmpty() && fitted.isNotEmpty())
+        check(nextId < Long.MAX_VALUE)
+        val raw = Stroke(nextId, original)
+        val shape = Stroke(nextId, fitted)
+        val key = revision
+        change(Add(shape, key), true, nextId + 1) {
+            if (canRedo) history.subList(cursor, history.size).clear()
+            history.add(Add(raw, key))
+            history.add(Substitute(raw, shape, key))
+            cursor += 2
+        }
+    }
+
     internal fun erase(hits: Set<Stroke>): Boolean {
         if (hits.isEmpty()) return false
         val removed = ArrayList<Removed>(hits.size)
@@ -150,13 +165,14 @@ class StrokeDocument() {
     private inline fun change(edit: Edit, inserts: Boolean, allocated: Long = nextId, advanceHistory: () -> Unit) {
         check(revision < Long.MAX_VALUE) { "Document revisions exhausted" }
         val recorder = recording
-        val touched = edit.touched()
-        val delta = recorder?.let { StrokeDelta(revision, revision + 1, allocated, inserts, touched) }
+        val touched = edit.touched(inserts)
+        val replaces = edit is Substitute
+        val delta = recorder?.let { StrokeDelta(revision, revision + 1, allocated, inserts || replaces, touched, replaces) }
         if (delta != null && !recorder.admit(delta)) throw Refused()
         edit.apply(this, inserts)
         var damage = touched.first().stroke.inkBounds
         for (i in 1 until touched.size) damage = damage.union(touched[i].stroke.inkBounds)
-        lastEditBounds = damage
+        lastEditBounds = if (edit is Substitute) damage.union(edit.touched(!inserts).single().stroke.inkBounds) else damage
         advanceHistory()
         nextId = allocated
         revision++
@@ -198,7 +214,7 @@ class StrokeDocument() {
     private interface Edit {
         val forwardInserts: Boolean
         fun apply(document: StrokeDocument, inserts: Boolean)
-        fun touched(): List<PlacedStroke>
+        fun touched(inserts: Boolean): List<PlacedStroke>
     }
 
     private class Add(val stroke: Stroke, val order: Long) : Edit {
@@ -208,7 +224,19 @@ class StrokeDocument() {
             if (inserts) document.insert(size, stroke, order) else document.remove(size - 1)
         }
 
-        override fun touched() = listOf(PlacedStroke(order, stroke))
+        override fun touched(inserts: Boolean) = listOf(PlacedStroke(order, stroke))
+    }
+
+    private class Substitute(val raw: Stroke, val shape: Stroke, val order: Long) : Edit {
+        override val forwardInserts get() = true
+        override fun apply(document: StrokeDocument, inserts: Boolean) {
+            val last = document.strokeCount - 1
+            check(document[last] === if (inserts) raw else shape)
+            document.remove(last)
+            document.insert(last, if (inserts) shape else raw, order)
+        }
+
+        override fun touched(inserts: Boolean) = listOf(PlacedStroke(order, if (inserts) shape else raw))
     }
 
     // The index is for in-memory reversal; the key belongs to the store, even after other erases.
@@ -225,6 +253,6 @@ class StrokeDocument() {
             }
         }
 
-        override fun touched() = removed.map { PlacedStroke(it.order, it.stroke) }
+        override fun touched(inserts: Boolean) = removed.map { PlacedStroke(it.order, it.stroke) }
     }
 }

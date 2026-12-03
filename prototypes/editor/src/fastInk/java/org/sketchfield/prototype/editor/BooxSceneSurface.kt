@@ -38,9 +38,11 @@ internal class BooxSceneSurface(
         if (bounds == null) full = true
         else if (!full) {
             val camera = sheet.page.camera
-            val pixels = Rect(floor(camera.viewX(bounds.left) - 2).toInt(),
-                floor(camera.viewY(bounds.top) - 2).toInt(), ceil(camera.viewX(bounds.right) + 2).toInt(),
-                ceil(camera.viewY(bounds.bottom) + 2).toInt())
+            val l = bounds.left; val t = bounds.top; val r = bounds.right; val b = bounds.bottom
+            val x = floatArrayOf(camera.viewX(l, t), camera.viewX(l, b), camera.viewX(r, t), camera.viewX(r, b))
+            val y = floatArrayOf(camera.viewY(t, l), camera.viewY(t, r), camera.viewY(b, l), camera.viewY(b, r))
+            val pixels = Rect(floor(x.min() - 2).toInt(), floor(y.min() - 2).toInt(),
+                ceil(x.max() + 2).toInt(), ceil(y.max() + 2).toInt())
             if (pixels.intersect(0, 0, width, height)) dirty.union(pixels)
         }
         schedule()

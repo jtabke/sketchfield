@@ -18,7 +18,7 @@ internal object ViewPng {
 
     class UnusableRegion : IOException("No usable drawing area")
 
-    data class Region(val width: Int, val height: Int, val left: Double, val top: Double, val scale: Double) {
+    data class Region(val width: Int, val height: Int, val left: Double, val top: Double, val scale: Double, val angle: Double = 0.0) {
         fun outputSize(): Pair<Int, Int>? {
             if (width <= 0 || height <= 0) return null
             val shrink = minOf(1.0, MAX_EDGE.toDouble() / maxOf(width, height))
@@ -36,13 +36,13 @@ internal object ViewPng {
     ) {
         val (width, height) = region.outputSize() ?: throw UnusableRegion()
         val camera = try {
-            Viewport(region.left, region.top, region.scale)
+            Viewport(region.left, region.top, region.scale, region.angle)
         } catch (_: IllegalArgumentException) {
             throw UnusableRegion()
         }
-        val right = camera.worldX(region.width.toDouble())
-        val bottom = camera.worldY(region.height.toDouble())
-        if (!right.isFinite() || right <= region.left || !bottom.isFinite() || bottom <= region.top) {
+        val bounds = camera.worldBounds(0.0, 0.0, region.width.toDouble(), region.height.toDouble())
+        if (!bounds.left.isFinite() || !bounds.top.isFinite() || !bounds.right.isFinite() ||
+            !bounds.bottom.isFinite() || bounds.left >= bounds.right || bounds.top >= bounds.bottom) {
             throw UnusableRegion()
         }
 
@@ -56,7 +56,7 @@ internal object ViewPng {
                 canvas.clipRect(0f, 0f, region.width.toFloat(), region.height.toFloat())
                 val pen = CanvasPen(camera)
                 for (stroke in snapshot.strokes) {
-                    if (stroke.inkBounds.intersects(region.left, region.top, right, bottom)) {
+                    if (stroke.inkBounds.intersects(bounds.left, bounds.top, bounds.right, bounds.bottom)) {
                         pen.draw(canvas, stroke.samples)
                     }
                 }

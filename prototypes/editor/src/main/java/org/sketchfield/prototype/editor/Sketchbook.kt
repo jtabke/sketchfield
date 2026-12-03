@@ -87,8 +87,8 @@ internal class Sketchbook(private val app: EditorApplication) {
             worker.execute {
                 try {
                     val stage = directory.resolve("$LAST_VIEW.pending")
-                    val bytes = ByteBuffer.allocate(3 * Double.SIZE_BYTES)
-                        .putDouble(view.x).putDouble(view.y).putDouble(view.scale).array()
+                    val bytes = ByteBuffer.allocate(4 * Double.SIZE_BYTES)
+                        .putDouble(view.x).putDouble(view.y).putDouble(view.scale).putDouble(view.angle).array()
                     Files.write(stage, bytes)
                     Files.move(stage, directory.resolve(LAST_VIEW), ATOMIC_MOVE, REPLACE_EXISTING)
                 } catch (_: Exception) {
@@ -216,7 +216,11 @@ internal class Sketchbook(private val app: EditorApplication) {
     private fun readLastView(directory: Path): Viewport.Center? = try {
         DataInputStream(Files.newInputStream(directory.resolve(LAST_VIEW))).use { input ->
             val view = Viewport.Center(input.readDouble(), input.readDouble(), input.readDouble())
-            view.takeIf { input.read() == -1 }
+            when (input.available()) {
+                0 -> view // Earlier local view record.
+                Double.SIZE_BYTES -> view.copy(angle = input.readDouble())
+                else -> null
+            }
         }
     } catch (_: Exception) {
         null // Missing, unreadable or truncated. Use the default camera.

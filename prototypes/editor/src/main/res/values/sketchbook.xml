@@ -30,6 +30,8 @@
     <string name="sketchbook_editor_eraser_title">%1$s\n%2$s · %3$s</string>
     <string name="sketchbook_pen">Pen</string>
     <string name="sketchbook_eraser">Eraser</string>
+    <string name="sketchbook_line">Line</string>
+    <string name="sketchbook_shape_hold">Recognize shapes on pen hold</string>
     <string name="editor_drawing_tool_initial">Drawing tool</string>
     <string name="editor_drawing_tool">Drawing tool: %1$s</string>
     <string name="sketchbook_return">Return to Sketchbook</string>

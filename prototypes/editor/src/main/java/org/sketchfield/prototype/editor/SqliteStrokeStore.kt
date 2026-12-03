@@ -45,7 +45,9 @@ internal class SqliteStrokeStore private constructor(private val db: SQLiteDatab
         observeQuota: ((PageQuota) -> Unit)? = null,
         beforeCommit: (() -> Unit)? = null,
     ): Receipt = publishBatch(deltas.map { delta ->
-        if (delta.inserts) Change(delta.base, delta.revision, delta.nextId, insert = delta.touched)
+        if (delta.replaces) Change(delta.base, delta.revision, delta.nextId,
+            insert = delta.touched, delete = delta.touched.map { it.stroke.id })
+        else if (delta.inserts) Change(delta.base, delta.revision, delta.nextId, insert = delta.touched)
         else Change(delta.base, delta.revision, delta.nextId, delete = delta.touched.map { it.stroke.id })
     }, beforeCommit, observeQuota)
 

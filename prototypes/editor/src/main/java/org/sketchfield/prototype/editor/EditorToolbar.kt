@@ -82,16 +82,24 @@ internal class EditorToolbar(context: Context, attrs: AttributeSet) : LinearLayo
         )
         lastWidthSpec = -1
         drawingTool.visibility = View.VISIBLE
-        showNibEraser(eraseWithNib)
+        showNibTool(eraseWithNib, false)
     }
 
-    fun showNibEraser(active: Boolean) {
+    fun showNibTool(eraser: Boolean, line: Boolean) {
         val variants = namedTitles ?: return
-        setTitle(if (active) variants.eraser else variants.pen)
-        val tool = if (active) R.string.sketchbook_eraser else R.string.sketchbook_pen
+        setTitle(if (eraser) variants.eraser else variants.pen)
+        val tool = when {
+            eraser -> R.string.sketchbook_eraser
+            line -> R.string.sketchbook_line
+            else -> R.string.sketchbook_pen
+        }
         val label = resources.getString(R.string.editor_drawing_tool, resources.getText(tool))
         if (!TextUtils.equals(drawingTool.contentDescription, label)) {
-            drawingTool.setImageResource(if (active) R.drawable.ic_eraser else R.drawable.ic_pen)
+            drawingTool.setImageResource(when {
+                eraser -> R.drawable.ic_eraser
+                line -> R.drawable.ic_line
+                else -> R.drawable.ic_pen
+            })
             drawingTool.contentDescription = label
             drawingTool.tooltipText = label
         }

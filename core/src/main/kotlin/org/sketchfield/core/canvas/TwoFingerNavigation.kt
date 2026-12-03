@@ -1,6 +1,7 @@
 package org.sketchfield.core.canvas
 
 import kotlin.math.hypot
+import kotlin.math.atan2
 
 /** Successive two-finger samples. Pointer indices can change while pointer IDs stay the same. */
 class TwoFingerNavigation(private val viewport: Viewport) {
@@ -10,6 +11,8 @@ class TwoFingerNavigation(private val viewport: Viewport) {
     private var x = 0.0
     private var y = 0.0
     private var span = 0.0
+    private var angle = 0.0
+    var rotationEnabled = false
 
     /** Only the first contact of a new touch sequence releases pen/palm or cancellation suppression. */
     fun startContact() { clearPair(); suppressed = false }
@@ -31,7 +34,11 @@ class TwoFingerNavigation(private val viewport: Viewport) {
         val high = maxOf(id0, id1)
         // Coincident/unresolved fingers can translate, but cannot supply a meaningful scale ratio.
         val ratio = if (span > 1.0 && nextSpan > 1.0) nextSpan / span else 1.0
-        val moved = low == lowId && high == highId && viewport.navigate(x, y, nextX, nextY, ratio)
+        val direction = if (id0 < id1) 1.0 else -1.0
+        val nextAngle = atan2((y1.toDouble() - y0) * direction, (x1.toDouble() - x0) * direction)
+        val twist = if (rotationEnabled && span > 1.0 && nextSpan > 1.0) nextAngle - angle else 0.0
+        val moved = low == lowId && high == highId && viewport.navigate(x, y, nextX, nextY, ratio, twist)
+        angle = nextAngle
         lowId = low
         highId = high
         x = nextX

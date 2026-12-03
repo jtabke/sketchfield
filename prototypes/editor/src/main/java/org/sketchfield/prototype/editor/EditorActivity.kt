@@ -47,7 +47,11 @@ open class EditorActivity : Activity() {
         if (slot == Sheet.RECOVERED) toolbar.showRecoveredTitle()
         namedSketch?.let {
             sheet.page.eraseWithNib = savedInstanceState?.getBoolean(NIB_ERASER) == true
+            sheet.page.lineTool = savedInstanceState?.getBoolean(LINE_TOOL) == true
+            sheet.page.recognizeShapes = savedInstanceState?.getBoolean(SHAPE_HOLD) == true
+            sheet.page.undoGesture = { history(StrokeDocument::undo) }
             toolbar.showNamedTitle(it.title, sheet.page.eraseWithNib)
+            toolbar.showNibTool(sheet.page.eraseWithNib, sheet.page.lineTool)
             // Recovery can finish before the first layout. If so, finish opening at the
             // first usable sheet size, before its drawing or input is enabled.
             sheetView.viewTreeObserver.addOnPreDrawListener(object : ViewTreeObserver.OnPreDrawListener {
@@ -67,7 +71,7 @@ open class EditorActivity : Activity() {
                 val region = state.getBundle("exportRegion")?.let {
                     ViewPng.Region(it.getInt("width"), it.getInt("height"),
                         it.getDouble("left", Double.NaN), it.getDouble("top", Double.NaN),
-                        it.getDouble("scale", Double.NaN))
+                        it.getDouble("scale", Double.NaN), it.getDouble("angle"))
                 }
                 selectedExport = SavedExport(revision, state.getString("exportEntryId"), region)
             }
@@ -137,17 +141,31 @@ open class EditorActivity : Activity() {
     }
 
     private fun addNibTools(menu: Menu) {
-        fun select(erase: Boolean): Boolean {
-            sheet.page.eraseWithNib = erase
-            toolbar.showNibEraser(erase)
-            return true
+        val page = sheet.page
+        for (label in listOf(R.string.sketchbook_pen, R.string.sketchbook_eraser, R.string.sketchbook_line)) {
+            menu.add(NIB_TOOLS, Menu.NONE, Menu.NONE, label).apply {
+                isChecked = when (label) {
+                    R.string.sketchbook_eraser -> page.eraseWithNib
+                    R.string.sketchbook_line -> page.lineTool
+                    else -> !page.eraseWithNib && !page.lineTool
+                }
+                setOnMenuItemClickListener {
+                    page.eraseWithNib = label == R.string.sketchbook_eraser
+                    page.lineTool = label == R.string.sketchbook_line
+                    toolbar.showNibTool(page.eraseWithNib, page.lineTool)
+                    true
+                }
+            }
         }
-        val pen = menu.add(NIB_TOOLS, Menu.NONE, Menu.NONE, R.string.sketchbook_pen)
-            .setOnMenuItemClickListener { select(false) }
-        val eraser = menu.add(NIB_TOOLS, Menu.NONE, Menu.NONE, R.string.sketchbook_eraser)
-            .setOnMenuItemClickListener { select(true) }
         menu.setGroupCheckable(NIB_TOOLS, true, true)
-        (if (sheet.page.eraseWithNib) eraser else pen).isChecked = true
+        menu.add(R.string.sketchbook_shape_hold).apply {
+            isCheckable = true
+            isChecked = page.recognizeShapes
+            setOnMenuItemClickListener {
+                page.recognizeShapes = !page.recognizeShapes
+                true
+            }
+        }
     }
 
     @Suppress("DEPRECATION") // Framework-only Activity, no Activity Result library in this APK.
@@ -188,7 +206,11 @@ open class EditorActivity : Activity() {
 
     override fun onSaveInstanceState(outState: Bundle) {
         super.onSaveInstanceState(outState)
-        if (namedSketch != null) outState.putBoolean(NIB_ERASER, sheet.page.eraseWithNib)
+        if (namedSketch != null) {
+            outState.putBoolean(NIB_ERASER, sheet.page.eraseWithNib)
+            outState.putBoolean(LINE_TOOL, sheet.page.lineTool)
+            outState.putBoolean(SHAPE_HOLD, sheet.page.recognizeShapes)
+        }
         outState.putInt("picker", picker)
         selectedExport?.let { selection ->
             outState.putLong("exportRevision", selection.revision)
@@ -200,6 +222,7 @@ open class EditorActivity : Activity() {
                     putDouble("left", region.left)
                     putDouble("top", region.top)
                     putDouble("scale", region.scale)
+                    putDouble("angle", region.angle)
                 })
             }
         }
@@ -326,6 +349,8 @@ open class EditorActivity : Activity() {
     private companion object {
         const val NIB_ERASER = "eraseWithNib"
         const val NIB_TOOLS = 1
+        const val LINE_TOOL = "lineTool"
+        const val SHAPE_HOLD = "recognizeShapes"
         const val EXPORT = 10
         const val RESTORE = 11
         const val EXPORT_PNG = 13

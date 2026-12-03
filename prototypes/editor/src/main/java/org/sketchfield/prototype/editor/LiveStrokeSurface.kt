@@ -76,7 +76,8 @@ internal class LiveStrokeSurface(private val sheet: EditorSheet) : SurfaceHolder
         for (i in start until samples.size) {
             val to = samples[i]
             val from = samples[if (i == 0) 0 else i - 1]
-            marks.add(Mark(camera.viewX(from.x), camera.viewY(from.y), camera.viewX(to.x), camera.viewY(to.y),
+            marks.add(Mark(camera.viewX(from.x, from.y), camera.viewY(from.y, from.x),
+                camera.viewX(to.x, to.y), camera.viewY(to.y, to.x),
                 camera.viewLength(BasicPen.width(to.pressure).toDouble()), i == 0))
         }
         renderer?.renderFrontBufferedLayer(Batch(++issued, marks))

@@ -1,39 +1,55 @@
 package org.sketchfield.core.canvas
 
 import org.sketchfield.core.ink.InkBounds
+import kotlin.math.PI
+import kotlin.math.cos
+import kotlin.math.sin
 
 /** The view's top left in world units and its scale in view pixels per world unit. Not document state. */
-class Viewport(left: Double = 0.0, top: Double = 0.0, initialScale: Double = 1.0) {
-    init { require(valid(left, top, initialScale)) }
+class Viewport(left: Double = 0.0, top: Double = 0.0, initialScale: Double = 1.0, initialAngle: Double = 0.0) {
+    init { require(valid(left, top, initialScale) && initialAngle in -PI..PI) }
+    var angle = initialAngle
+        private set
+    private var cosine = cos(angle)
+    private var sine = sin(angle)
     private var left = left
     private var top = top
     var scale = initialScale
         private set
 
     fun worldLength(pixels: Double) = pixels / scale
-    fun worldX(px: Double) = left + worldLength(px)
-    fun worldY(py: Double) = top + worldLength(py)
+    fun worldX(px: Double, py: Double = 0.0) = left + worldLength(cosine * px + sine * py)
+    fun worldY(py: Double, px: Double = 0.0) = top + worldLength(cosine * py - sine * px)
 
     fun viewLength(units: Double) = (units * scale).toFloat()
-    fun viewX(x: Double) = viewLength(x - left)
-    fun viewY(y: Double) = viewLength(y - top)
+    fun viewX(x: Double, y: Double = top) = viewLength(cosine * (x - left) - sine * (y - top))
+    fun viewY(y: Double, x: Double = left) = viewLength(cosine * (y - top) + sine * (x - left))
+
+    fun worldBounds(l: Double, t: Double, r: Double, b: Double): InkBounds {
+        val x = doubleArrayOf(worldX(l, t), worldX(l, b), worldX(r, t), worldX(r, b))
+        val y = doubleArrayOf(worldY(t, l), worldY(t, r), worldY(b, l), worldY(b, r))
+        return InkBounds(x.min(), y.min(), x.max(), y.max())
+    }
 
     /** The world point at the center of a sheet, independent of the sheet's pixel size. */
-    data class Center(val x: Double, val y: Double, val scale: Double)
+    data class Center(val x: Double, val y: Double, val scale: Double, val angle: Double = 0.0)
 
-    fun center(width: Int, height: Int) = Center(worldX(width * 0.5), worldY(height * 0.5), scale)
+    fun center(width: Int, height: Int) =
+        Center(worldX(width * 0.5, height * 0.5), worldY(height * 0.5, width * 0.5), scale, angle)
 
     /** Apply a center to the current sheet, or leave the camera alone if the view is unusable. */
     fun restoreCenter(center: Center, width: Int, height: Int): Boolean {
         if (width <= 0 || height <= 0) return false
         val worldWidth = width / center.scale
         val worldHeight = height / center.scale
-        val nextLeft = center.x - worldWidth * 0.5
-        val nextTop = center.y - worldHeight * 0.5
+        val c = cos(center.angle)
+        val s = sin(center.angle)
+        val nextLeft = center.x - (c * worldWidth + s * worldHeight) * 0.5
+        val nextTop = center.y - (c * worldHeight - s * worldWidth) * 0.5
         val right = nextLeft + worldWidth
         val bottom = nextTop + worldHeight
         if (!right.isFinite() || right <= nextLeft || !bottom.isFinite() || bottom <= nextTop) return false
-        return place(nextLeft, nextTop, center.scale)
+        return place(nextLeft, nextTop, center.scale, center.angle)
     }
 
     /**
@@ -55,19 +71,25 @@ class Viewport(left: Double = 0.0, top: Double = 0.0, initialScale: Double = 1.0
         return place(cx - (x0 + width * 0.5) / nextScale, cy - (y0 + height * 0.5) / nextScale, nextScale)
     }
 
-    internal fun navigate(oldX: Double, oldY: Double, newX: Double, newY: Double, ratio: Double): Boolean {
+    internal fun navigate(oldX: Double, oldY: Double, newX: Double, newY: Double, ratio: Double, twist: Double = 0.0): Boolean {
         val nextScale = (scale * ratio).coerceIn(MIN_SCALE, MAX_SCALE)
-        if (nextScale == scale && oldX == newX && oldY == newY) return false
-        // Read the anchor with the old transform. Place it using the scale we can actually display.
-        return place(worldX(oldX) - newX / nextScale, worldY(oldY) - newY / nextScale, nextScale)
+        if (nextScale == scale && twist == 0.0 && oldX == newX && oldY == newY) return false
+        val nextAngle = Math.IEEEremainder(angle + twist, 2 * PI)
+        val c = cos(nextAngle)
+        val s = sin(nextAngle)
+        return place(worldX(oldX, oldY) - (c * newX + s * newY) / nextScale,
+            worldY(oldY, oldX) - (c * newY - s * newX) / nextScale, nextScale, nextAngle)
     }
 
-    private fun place(nextLeft: Double, nextTop: Double, nextScale: Double): Boolean {
-        if (left == nextLeft && top == nextTop && scale == nextScale) return false
-        if (!valid(nextLeft, nextTop, nextScale)) return false
+    private fun place(nextLeft: Double, nextTop: Double, nextScale: Double, nextAngle: Double = 0.0): Boolean {
+        if (left == nextLeft && top == nextTop && scale == nextScale && angle == nextAngle) return false
+        if (!valid(nextLeft, nextTop, nextScale) || nextAngle !in -PI..PI) return false
         left = nextLeft
         top = nextTop
         scale = nextScale
+        angle = nextAngle
+        cosine = cos(angle)
+        sine = sin(angle)
         return true
     }
 

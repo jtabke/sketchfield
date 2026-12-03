@@ -50,6 +50,7 @@ class SketchbookCheck : RedrawCheck() {
                 "named-backup", "named-backup-reopen" -> checkNamedBackup(cold = phase == "named-backup-reopen")
                 "view-png" -> checkViewPng()
                 "nib-tools" -> checkNibTools()
+                "shape-tools" -> checkShapeTools()
                 "live-surface" -> checkLiveSurface()
                 "last-view", "last-view-reopen" -> checkLastView(cold = phase == "last-view-reopen")
                 "rename", "rename-reopen" -> checkRename(cold = phase == "rename-reopen")
@@ -914,6 +915,87 @@ class SketchbookCheck : RedrawCheck() {
         noEdit { chooseTool(wasEraser = false, erase = null) } // A new visit always starts in Pen.
         sendStatus(0, message("Stable toolbar/title/tool/Undo/Overview/More/receipt/sheet: ${initial.joinToString { it.flattenToString() }}"))
         return "Drawing tool radio choices; ordinary nib erase, cancel, exact Saved Undo and return to Pen"
+    }
+
+    private fun checkShapeTools(): String {
+        val list = openBook()
+        val editor = create("Shape tools")
+        val box = bounds(editor, R.id.sheet)
+        fun at(x: Int, y: Int) = Point(box.left + x, box.top + y)
+        fun tool(label: Int, current: Int) {
+            val description = targetContext.getString(R.string.editor_drawing_tool, text(current))
+            check(awaitTarget(description, description = true).performAction(Node.ACTION_CLICK))
+            selectTarget(text(label))
+            ui.awaitEditor(editor)
+        }
+        val start = at(100, 120)
+        val end = at(220, 120)
+        val detour = at(155, 165)
+        tool(R.string.sketchbook_line, R.string.sketchbook_pen)
+        editAndSave(editor) { contact(NIB, start, end, via = detour) }
+        val straight = verifyRevision(editor, 1, 2, 1).strokes.single()
+        check(straight.samples.size == 2)
+        expect("Line ignores the detour", listOf(at(160, 120)), listOf(detour))
+
+        movePair(at(100, 120), at(220, 120), at(160, 60), at(160, 180))
+        expect("Rotate about midpoint", listOf(at(160, 68), at(160, 120)), listOf(at(110, 120)))
+        check(main { kotlin.math.abs(page(editor).camera.angle - Math.PI / 2) < .01 })
+        val events = SheetEvents(editor)
+        val a = Pointer(3, FINGER, at(134, 230))
+        val b = Pointer(7, FINGER, at(194, 230))
+        val second = 1 shl MotionEvent.ACTION_POINTER_INDEX_SHIFT
+        fun pairTap() {
+            events.send(MotionEvent.ACTION_DOWN, a)
+            events.send(MotionEvent.ACTION_POINTER_DOWN or second, a, b)
+            events.send(MotionEvent.ACTION_POINTER_UP or second, a, b)
+            events.send(MotionEvent.ACTION_UP, a)
+        }
+        editAndSave(editor) {
+            pairTap()
+            check(main { page(editor).document?.revision == 1L })
+            android.os.SystemClock.sleep(80L)
+            pairTap()
+        }
+        verifyRevision(editor, 2, 2)
+        expect("Two-finger double tap undoes ink, not rotation", emptyList(), listOf(at(160, 120)))
+        check(main { kotlin.math.abs(page(editor).camera.angle - Math.PI / 2) < .01 })
+
+        tool(R.string.sketchbook_pen, R.string.sketchbook_line)
+        tool(R.string.sketchbook_shape_hold, R.string.sketchbook_pen)
+        val path = listOf(at(100, 240), at(120, 238), at(140, 242), at(160, 238), at(180, 241), at(200, 240))
+        fun nib(p: Point) = Pointer(3, NIB, p, .5f)
+        events.send(MotionEvent.ACTION_DOWN, nib(path.first()))
+        for (p in path.drop(1)) events.send(MotionEvent.ACTION_MOVE, nib(p))
+        android.os.SystemClock.sleep(620L)
+        editAndSave(editor) { events.send(MotionEvent.ACTION_UP, nib(path.last())) }
+        val fitted = verifyRevision(editor, 3, 3, 2).strokes.single()
+        check(fitted.samples.size == 2)
+        expect("Held ink fits a line in the rotated viewport", listOf(at(150, 240)), emptyList())
+        editAndSave(editor) { ui.undo(editor) }
+        val raw = verifyRevision(editor, 4, 3, 2).strokes.single()
+        check(raw.samples.size == path.size + 1)
+        check(raw.samples.indices.all { index ->
+            val sample = raw.samples[index]
+            val p = path[minOf(index, path.lastIndex)]
+            main {
+                val camera = page(editor).camera
+                kotlin.math.abs(camera.viewX(sample.x, sample.y) - (p.x - box.left)) < .01 &&
+                    kotlin.math.abs(camera.viewY(sample.y, sample.x) - (p.y - box.top)) < .01
+            }
+        })
+        editAndSave(editor) { ui.redo(editor) }
+        check(verifyRevision(editor, 5, 3, 2).strokes.single().samples == fitted.samples)
+        tool(R.string.sketchbook_eraser, R.string.sketchbook_pen)
+        editAndSave(editor) { contact(NIB, at(150, 205), at(150, 265)) }
+        verifyRevision(editor, 6, 3)
+        editAndSave(editor) { ui.undo(editor) }
+        returnToList(editor, list)
+        val reopened = open(NamedEditorActivity::class.java) { selectTarget("Shape tools") }
+        checkEditor(reopened, "Shape tools", R.string.saved)
+        check(main { kotlin.math.abs(page(reopened).camera.angle - Math.PI / 2) < .01 })
+        check(verifyRevision(reopened, 7, 3, 2).strokes.single().samples == fitted.samples)
+        expect("Rotated ink after erase, Undo and reopen", listOf(at(150, 240)), emptyList())
+        return "Line drag; twist; two-finger double-tap Undo; held recognition; exact saved freehand Undo/Redo; rotated erase and reopen"
     }
 
     private fun toolChoice(label: Int, checked: Boolean): Node {

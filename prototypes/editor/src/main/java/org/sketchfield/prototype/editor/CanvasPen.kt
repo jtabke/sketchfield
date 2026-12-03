@@ -15,8 +15,8 @@ internal class CanvasPen(private val camera: Viewport) {
     }
 
     fun draw(canvas: Canvas, samples: List<StrokeSample>) {
-        fun x(p: StrokeSample) = camera.viewX(p.x)
-        fun y(p: StrokeSample) = camera.viewY(p.y)
+        fun x(p: StrokeSample) = camera.viewX(p.x, p.y)
+        fun y(p: StrokeSample) = camera.viewY(p.y, p.x)
         BasicPen.replay(samples, dot = { p, width ->
             canvas.drawCircle(x(p), y(p), camera.viewLength(width * 0.5), paint)
         }, segment = { a, b, width ->

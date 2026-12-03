@@ -42,6 +42,15 @@ Pressing Home or leaving for a picker does not record a new view. If the Activit
 
 The choice applies at the next nib contact and does not save anything. Recreation of the current editor keeps the choice as UI state only. A new visit from the list starts in Pen. A flipped eraser tip or a primary button held before contact still erases without a menu change.
 
+#### Lines, shapes and navigation
+
+- Tap **Drawing tool → Line**, then drag between the endpoints. The draft stays straight while you move the nib. Lift to save one ordinary editable ink stroke. The existing pen button or eraser tip still erases.
+- For freehand cleanup, choose **Pen** and enable **Recognize shapes on pen hold** in the Drawing tool menu. Draw a line, a closed rectangle, or a closed ellipse. Hold the nib still for about half a second to preview the fit. Lift to accept, or keep moving to return to freehand. An ordinary lift or a low-confidence fit leaves the original ink alone. Undo first restores the exact freehand samples; a second Undo removes them. That extra Undo step is session history, not part of a backup or a reopened sketch.
+- Twist two fingers to rotate around their midpoint. You can pan and pinch in the same gesture. Rotation changes the view only, and **Overview** resets the angle as it fits the ink. Returning to Sketchbook remembers the angle with the view center and zoom.
+- Tap twice with two fingers to Undo once. Lift both fingers between taps. Dragging, pinching, twisting, and contact with the pen cancel a pending double tap. The toolbar Undo button remains available.
+
+Line and hold recognition use Android preview in this prototype, even on the optional BOOX build. Ordinary Pen with recognition off can still use direct BOOX ink. The `shape-tools` Sketchbook check exercises the real toolbar, composed pixels, rotation, the two-finger shortcut, exact saved freehand Undo/Redo, and rotated erase and reopen on a disposable API 31 emulator.
+
 #### Back up or restore a named sketch
 
 To back up a named sketch as editable test data:

@@ -1,6 +1,6 @@
 # Experimental backup of one synthetic sketch
 
-**Not for real notes.** The [editor](../README.md) has one original sketch and one initially empty recovery slot. Restore never replaces either an original or an existing copy. Both are editable with the same pen, eraser, Undo/Redo and [private checkpoint writer](../checkpoint/README.md). There is no sketch list, delete or slot-replacement action in this experiment.
+**Not for real notes.** The [editor](../README.md) has one original sketch and one initially empty recovery slot. Restore never replaces either an original or an existing copy. Both are editable with the same pen, eraser, Undo/Redo and [private checkpoint writer](../checkpoint/README.md). These slots are separate from the [Sketchbook preview](../README.md#sketchbook-preview-named-test-sketches), which exports and restores new named sketches with the same bytes. Neither path has a delete or slot-replacement action.
 
 1. Draw on the original and wait for **Saved**. In the top-row menu choose **Export Saved r…**. Choose a **new** file in the system picker. New, unsaved and failed-save revisions cannot be exported. A pen still down is not part of a Saved revision.
 2. Choose **Restore as copy…** on the original, then select the file. Wait for **Restored r…**. The original is still on screen. Use **Open test copy** to edit the copy; use **Return to original** or Back to retrieve the original. The menu also shows the most recent transfer result.

@@ -70,11 +70,13 @@ internal class EditorUi(val runner: RedrawCheck) {
         error("Editor did not regain focus after More (expected view ID $focusId)")
     }
 
-    fun checkRedo(activity: Activity, enabled: Boolean) {
+    fun checkRedo(activity: Activity, enabled: Boolean) =
+        checkMenuItem(activity, runner.targetContext.getString(R.string.redo), enabled)
+
+    fun checkMenuItem(activity: Activity, label: String, enabled: Boolean) {
         more(activity)
-        val label = runner.targetContext.getString(R.string.redo)
         val node = await(label) { it.text?.toString() == label && it.isVisibleToUser }
-        check((button(node) != null) == enabled) { "Redo enabled when expected $enabled: $node" }
+        check((button(node) != null) == enabled) { "$label: expected enabled=$enabled, found $node" }
         runner.sendKeyDownUpSync(KeyEvent.KEYCODE_BACK)
         awaitEditor(activity)
     }
@@ -106,6 +108,28 @@ internal class EditorUi(val runner: RedrawCheck) {
         }
         error("Editor did not regain focus after canceling the document picker")
     }
+
+    fun awaitBackupNotice(expected: String) {
+        val app = runner.targetContext.applicationContext as EditorApplication
+        val until = SystemClock.uptimeMillis() + 12_000
+        var actual: String? = null
+        do {
+            runner.runOnMainSync { actual = app.backups.notice }
+            if (actual == expected) return
+            SystemClock.sleep(50)
+        } while (SystemClock.uptimeMillis() < until)
+        error("Expected backup notice '$expected', got '$actual'")
+    }
+
+    fun verifyPickedBytes(name: String, expected: ByteArray) {
+        // Test provider IDs equal the generated names. Use only the URI grant from the picker.
+        val uri = DocumentsContract.buildDocumentUri("${runner.context.packageName}.backups", name)
+        DataInputStream(checkNotNull(runner.targetContext.contentResolver.openInputStream(uri))).use { input ->
+            val buffer = ByteArray(expected.size)
+            input.readFully(buffer)
+            check(expected.contentEquals(buffer) && input.read() == -1) { "Provider bytes differ from checkpoint" }
+        }
+    }
 }
 
 internal fun RedrawCheck.checkBackup(coldReopen: Boolean): String {
@@ -124,25 +148,6 @@ internal fun RedrawCheck.checkBackup(coldReopen: Boolean): String {
     fun menu(activity: Activity, label: String) {
         tap(bounds(activity, R.id.more))
         ui.select(label)
-    }
-    fun notice(expected: String) {
-        val until = SystemClock.uptimeMillis() + 12_000
-        var actual: String? = null
-        do {
-            runOnMainSync { actual = app.backups.notice }
-            if (actual == expected) return
-            SystemClock.sleep(50)
-        } while (SystemClock.uptimeMillis() < until)
-        error("Expected backup notice '$expected', got '$actual'")
-    }
-    fun verifyPickedBytes(name: String, expected: ByteArray) {
-        // Test provider IDs equal the generated names. Use only the URI grant from the picker.
-        val uri = DocumentsContract.buildDocumentUri("${context.packageName}.backups", name)
-        DataInputStream(checkNotNull(targetContext.contentResolver.openInputStream(uri))).use { input ->
-            val buffer = ByteArray(expected.size)
-            input.readFully(buffer)
-            check(expected.contentEquals(buffer) && input.read() == -1) { "Provider bytes differ from checkpoint" }
-        }
     }
     fun openCopy(): Activity {
         val monitor = addMonitor(RecoveredActivity::class.java.name, null, false)
@@ -166,7 +171,7 @@ internal fun RedrawCheck.checkBackup(coldReopen: Boolean): String {
     val restore = targetContext.getString(R.string.restore_copy)
     menu(original, export)
     ui.cancelPicker(original)
-    notice(targetContext.getString(R.string.picker_canceled))
+    ui.awaitBackupNotice(targetContext.getString(R.string.picker_canceled))
     check(savedLine.contentEquals(Files.readAllBytes(originalFile)))
     menu(original, export)
     ui.chooseTestRoot()
@@ -176,7 +181,7 @@ internal fun RedrawCheck.checkBackup(coldReopen: Boolean): String {
     ui.select("Save")
     original = checkNotNull(waitForMonitorWithTimeout(recreated, 8_000)) { "Editor did not recreate" }
         .also { check(it !== original) }
-    notice(targetContext.getString(R.string.export_ok, 1L))
+    ui.awaitBackupNotice(targetContext.getString(R.string.export_ok, 1L))
     waitForIdleSync()
     contact(NIB, originalDot)
     saved(original)
@@ -184,12 +189,12 @@ internal fun RedrawCheck.checkBackup(coldReopen: Boolean): String {
     check(!savedLine.contentEquals(beforeRestore))
     menu(original, restore)
     ui.cancelPicker(original)
-    notice(targetContext.getString(R.string.picker_canceled))
+    ui.awaitBackupNotice(targetContext.getString(R.string.picker_canceled))
     check(!Files.exists(copyFile))
     menu(original, restore)
     ui.chooseTestRoot()
     ui.select(name)
-    notice(targetContext.getString(R.string.restore_ok, 1L))
+    ui.awaitBackupNotice(targetContext.getString(R.string.restore_ok, 1L))
     check(savedLine.contentEquals(Files.readAllBytes(copyFile)))
     check(beforeRestore.contentEquals(Files.readAllBytes(originalFile)))
     expect("restore did not switch the original", listOf(line, originalDot), listOf(copyDot))
@@ -205,11 +210,11 @@ internal fun RedrawCheck.checkBackup(coldReopen: Boolean): String {
     ui.chooseTestRoot()
     val editedName = ui.filename(2)
     ui.select("Save")
-    notice(targetContext.getString(R.string.export_ok, 2L))
-    verifyPickedBytes(editedName, Files.readAllBytes(copyFile))
+    ui.awaitBackupNotice(targetContext.getString(R.string.export_ok, 2L))
+    ui.verifyPickedBytes(editedName, Files.readAllBytes(copyFile))
     menu(recovered, targetContext.getString(R.string.back_to_original))
     expect("return to unchanged original", listOf(line, originalDot), listOf(copyDot))
     check(beforeRestore.contentEquals(Files.readAllBytes(originalFile)))
-    verifyPickedBytes(name, savedLine) // Restore and drawing in the copy never wrote back to the selected source.
+    ui.verifyPickedBytes(name, savedLine) // Restore and drawing in the copy never wrote back to the selected source.
     return "system CREATE/OPEN pickers, cancellation, recreation and separately editable restore"
 }

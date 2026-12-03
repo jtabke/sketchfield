@@ -1,5 +1,6 @@
 package org.sketchfield.prototype.backup
 
+import org.sketchfield.core.document.StrokeDocument
 import org.sketchfield.prototype.checkpoint.Draft0
 import org.sketchfield.prototype.checkpoint.PrototypeCheckpoint
 import java.io.IOException
@@ -34,13 +35,18 @@ internal object PortableBackup {
         readCreated().use { Draft0.verify(it, seal) } // Includes provider close, exact length and EOF.
     }
 
-    fun restore(copyDirectory: Path, readSource: () -> InputStream): Long {
-        if (Files.exists(copyDirectory.resolve(PrototypeCheckpoint.NAME))) throw Occupied()
+    fun readForRestore(readSource: () -> InputStream): StrokeDocument.Snapshot {
         val doc = readSource().use(Draft0::read) // Validate *and close* before any publication.
         requireEditable(doc.revision)
+        return doc.snapshot()
+    }
+
+    fun restore(copyDirectory: Path, readSource: () -> InputStream): Long {
+        if (Files.exists(copyDirectory.resolve(PrototypeCheckpoint.NAME))) throw Occupied()
+        val snapshot = readForRestore(readSource)
         Files.createDirectories(copyDirectory)
         // Null base also checks absence UNDER the writer lock. An occupied or unreadable copy
         // cannot be replaced even if it appeared while the picker or the provider was open.
-        return PrototypeCheckpoint.save(copyDirectory, null, doc.snapshot())
+        return PrototypeCheckpoint.save(copyDirectory, null, snapshot)
     }
 }

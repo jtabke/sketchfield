@@ -12,6 +12,9 @@ import android.view.MotionEvent.TOOL_TYPE_STYLUS as NIB
 import android.view.View
 import android.view.accessibility.AccessibilityNodeInfo as Node
 import android.widget.TextView
+import org.sketchfield.prototype.checkpoint.PrototypeCheckpoint
+import java.nio.file.Files
+import java.nio.file.Path
 import java.util.concurrent.FutureTask
 import kotlin.math.roundToInt
 
@@ -30,6 +33,7 @@ class SketchbookCheck : RedrawCheck() {
         try {
             val result = when (phase) {
                 "draw", "reopen" -> checkSketchbook(cold = phase == "reopen")
+                "named-backup", "named-backup-reopen" -> checkNamedBackup(cold = phase == "named-backup-reopen")
                 "backup-roundtrip", "backup-reopen" -> checkBackup(coldReopen = phase == "backup-reopen")
                 else -> error("Unknown Sketchbook check")
             }
@@ -42,10 +46,7 @@ class SketchbookCheck : RedrawCheck() {
     private fun checkSketchbook(cold: Boolean): String {
         val original = freshSheet()
         StatusChanges(this, original).use { it.await(R.string.new_sheet) }
-        val list = open(SketchbookActivity::class.java) {
-            ui.more(original)
-            selectTarget(text(R.string.sketchbook))
-        }
+        val list = openBook(original)
         if (!cold) {
             ui.await("empty Sketchbook") { it.text?.toString() == text(R.string.sketchbook_empty) }
             val first = create(FIRST)
@@ -79,13 +80,145 @@ class SketchbookCheck : RedrawCheck() {
             "create, draw, pending Back, Saved and reopen both named sketches"
     }
 
+    private fun checkNamedBackup(cold: Boolean): String {
+        val app = targetContext.applicationContext as UiCheckApplication
+        val original = freshSheet()
+        StatusChanges(this, original).use { it.await(R.string.new_sheet) }
+        var list = openBook(original)
+        awaitTarget(text(R.string.sketchbook_new))
+        fun directory(editor: NamedEditorActivity) = app.sketchbook.publishedDirectory(main { checkNotNull(editor.namedSketch) })
+        fun bytes(dir: Path) = Files.readAllBytes(dir.resolve(PrototypeCheckpoint.NAME))
+        fun openNamed(title: String) = open(NamedEditorActivity::class.java) { selectTarget(title) }
+        fun assertLaterInk(editor: NamedEditorActivity, copy: Boolean) {
+            expect(if (copy) "restored copy edit" else "source later edit",
+                listOf(mark(editor, true), laterDot(editor, copy)),
+                listOf(mark(editor, false), laterDot(editor, !copy)))
+        }
+
+        if (cold) {
+            for ((title, copy) in listOf(SOURCE to false, COPY to true)) {
+                val editor = openNamed(title)
+                checkEditor(editor, title, R.string.saved)
+                verifyRevision(directory(editor), SELECTED + 1, 4, 1, 3)
+                assertLaterInk(editor, copy)
+                returnToList(editor, list)
+            }
+        } else {
+            val first = create(SOURCE)
+            checkEditor(first, SOURCE, R.string.new_sheet)
+            ui.checkMenuItem(first, text(R.string.export_disabled), enabled = false)
+            val line = mark(first, true)
+            editAndSave(first) { contact(NIB, Point(line.x - 26, line.y), Point(line.x + 26, line.y), via = line) }
+            editAndSave(first) { contact(NIB, mark(first, false)) }
+            editAndSave(first) { ui.undo(first) }
+            val sourceDir = directory(first)
+            val selected = bytes(sourceDir)
+            verifyRevision(sourceDir, SELECTED, 3, 1) // Undo did not unallocate ID 2.
+            returnToList(first, list)
+
+            val other = create(OTHER)
+            checkEditor(other, OTHER, R.string.new_sheet)
+            val dot = mark(other, false)
+            repeat(3) { i -> editAndSave(other) { contact(NIB, Point(dot.x + 18 * i, dot.y)) } }
+            val otherDir = directory(other)
+            check(sourceDir != otherDir)
+            val otherAtSameRevision = bytes(otherDir)
+            verifyRevision(otherDir, SELECTED, 4, 1, 2, 3)
+            check(!otherAtSameRevision.contentEquals(selected))
+            returnToList(other, list)
+
+            val source = openNamed(SOURCE)
+            checkEditor(source, SOURCE, R.string.saved)
+            ui.more(source)
+            selectTarget(targetContext.getString(R.string.export_saved, SELECTED))
+            ui.chooseTestRoot()
+            val name = ui.filename(SELECTED)
+            val recreated = open(NamedEditorActivity::class.java) {
+                runOnMainSync { source.recreate() }
+                ui.select("Save")
+            }
+            check(recreated !== source && directory(recreated) == sourceDir)
+            ui.awaitBackupNotice(targetContext.getString(R.string.export_ok, SELECTED))
+            ui.verifyPickedBytes(name, selected)
+            editAndSave(recreated) { contact(NIB, laterDot(recreated, copy = false)) }
+            val later = bytes(sourceDir)
+            verifyRevision(sourceDir, SELECTED + 1, 4, 1, 3)
+            check(!later.contentEquals(selected))
+            assertLaterInk(recreated, copy = false)
+            returnToList(recreated, list)
+
+            fun slots() = Files.newDirectoryStream(sourceDir.parent).use { it.toSet() }
+            val beforeRestore = slots()
+            pickRestore(COPY)
+            ui.cancelPicker(list)
+            ui.awaitBackupNotice(text(R.string.picker_canceled))
+            awaitTarget(text(R.string.sketchbook_new))
+            check(slots() == beforeRestore && !hasText(uiAutomation.rootInActiveWindow, COPY))
+
+            pickRestore(COPY)
+            ui.chooseTestRoot()
+            val beforeRecreation = list
+            list = open(SketchbookActivity::class.java) {
+                runOnMainSync { beforeRecreation.recreate() }
+                ui.select(name)
+            }
+            check(list !== beforeRecreation) // The explicit name survived the open picker.
+            ui.awaitBackupNotice(targetContext.getString(R.string.sketchbook_restore_ok, SELECTED, COPY))
+            val copy = openNamed(COPY) // Successful restore leaves the list open, with a new row.
+            checkEditor(copy, COPY, R.string.saved)
+            val copyDir = directory(copy)
+            check(copyDir !in beforeRestore && slots() == beforeRestore + setOf(copyDir))
+            check(selected.contentEquals(bytes(copyDir))) { "Restore did not preserve the selected checkpoint bytes" }
+            verifyRevision(copyDir, SELECTED, 3, 1)
+            expect("restored selected ink", listOf(mark(copy, true)),
+                listOf(mark(copy, false), laterDot(copy, false), laterDot(copy, true)))
+            main { check(!copy.findViewById<View>(R.id.undo).isEnabled) }
+            editAndSave(copy) { contact(NIB, laterDot(copy, copy = true)) }
+            verifyRevision(copyDir, SELECTED + 1, 4, 1, 3)
+            assertLaterInk(copy, copy = true)
+            check(later.contentEquals(bytes(sourceDir)) && otherAtSameRevision.contentEquals(bytes(otherDir)))
+            ui.verifyPickedBytes(name, selected)
+            returnToList(copy, list)
+        }
+
+        check(Sheet.entries.none { Files.exists(app.sketchDirectory(it).resolve(PrototypeCheckpoint.NAME)) })
+        return if (cold) "cold named source and restored copy at r4, next ID 4, independent ink" else
+            "named Saved r3 backup and restore across picker recreation, exact bytes and next ID, no entry on cancel"
+    }
+
+    private fun verifyRevision(dir: Path, revision: Long, nextId: Long, vararg ids: Long) {
+        val doc = checkNotNull(PrototypeCheckpoint.recover(dir)).snapshot()
+        check(doc.revision == revision && doc.nextId == nextId && doc.strokes.map { it.id } == ids.toList()) {
+            "Expected r$revision next ID $nextId and IDs ${ids.toList()}, got r${doc.revision} next ID ${doc.nextId} and IDs ${doc.strokes.map { it.id }}"
+        }
+    }
+
+    private fun laterDot(activity: Activity, copy: Boolean) = bounds(activity, R.id.sheet).let {
+        Point(it.left + if (copy) 225 else 105, it.top + 300)
+    }
+
+    private fun openBook(original: Activity) = open(SketchbookActivity::class.java) {
+        ui.more(original)
+        selectTarget(text(R.string.sketchbook))
+    }
+
     private fun create(title: String): NamedEditorActivity {
-        selectTarget(text(R.string.sketchbook_new))
+        enterName(R.string.sketchbook_new, title)
+        return open(NamedEditorActivity::class.java) { selectTarget(text(R.string.sketchbook_create)) }
+    }
+
+    private fun pickRestore(title: String) {
+        enterName(R.string.sketchbook_restore, title)
+        selectTarget(text(R.string.sketchbook_choose_file))
+        ui.documents()
+    }
+
+    private fun enterName(action: Int, title: String) {
+        selectTarget(text(action))
         val input = ui.await("name field") { it.className == "android.widget.EditText" && it.isVisibleToUser }
         check(input.performAction(Node.ACTION_SET_TEXT, Bundle().apply {
             putCharSequence(Node.ACTION_ARGUMENT_SET_TEXT_CHARSEQUENCE, title)
         }))
-        return open(NamedEditorActivity::class.java) { selectTarget(text(R.string.sketchbook_create)) }
     }
 
     private fun drawWithPendingBack(editor: NamedEditorActivity, mark: Point) {
@@ -119,9 +252,9 @@ class SketchbookCheck : RedrawCheck() {
     private fun returnToList(editor: NamedEditorActivity, list: SketchbookActivity) {
         ui.more(editor)
         val back = awaitTarget(text(R.string.sketchbook_return))
-        check(!hasText(uiAutomation.rootInActiveWindow, text(R.string.backup_heading))) {
-            "Named editor offered the original/recovered backup menu"
-        }
+        check(listOf(R.string.restore_copy, R.string.open_copy, R.string.back_to_original).none {
+            hasText(uiAutomation.rootInActiveWindow, text(it))
+        }) { "Named editor exposed a different slot" }
         check(back.performAction(Node.ACTION_CLICK))
         ui.awaitEditor(list)
     }
@@ -185,5 +318,9 @@ class SketchbookCheck : RedrawCheck() {
     private companion object {
         const val FIRST = "Hinge / north"
         const val SECOND = "Bracket west"
+        const val SOURCE = "Panel / east"
+        const val OTHER = "Tray west"
+        const val COPY = "Panel spare"
+        const val SELECTED = 3L
     }
 }

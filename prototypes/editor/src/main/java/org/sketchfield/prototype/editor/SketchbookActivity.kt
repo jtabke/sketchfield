@@ -2,6 +2,7 @@ package org.sketchfield.prototype.editor
 
 import android.app.Activity
 import android.app.AlertDialog
+import android.content.ActivityNotFoundException
 import android.content.Context
 import android.content.Intent
 import android.os.Bundle
@@ -18,30 +19,52 @@ import kotlin.math.roundToInt
 
 /** The generic debug app opens this private list from the original editor. */
 class SketchbookActivity : Activity() {
-    private val book get() = (application as EditorApplication).sketchbook
+    private val app get() = application as EditorApplication
+    private val book get() = app.sketchbook
+    private val backups get() = app.backups
     private lateinit var newSketch: Button
+    private lateinit var restoreSketch: Button
     private lateinit var list: ListView
     private lateinit var status: TextView
     private var entries = emptyList<Sketchbook.Entry>()
     private var naming: AlertDialog? = null
+    private var pendingRestoreTitle: String? = null
     private var visit = 0
     private var ready = false
+    private val onRestoreFinished: () -> Unit = { if (!isFinishing) reload() }
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         setContentView(R.layout.sketchbook)
         newSketch = findViewById(R.id.sketchbook_new)
+        restoreSketch = findViewById(R.id.sketchbook_restore)
         list = findViewById(R.id.sketchbook_list)
         status = findViewById(R.id.sketchbook_status)
+        pendingRestoreTitle = savedInstanceState?.getString("restoreTitle")?.let(Sketchbook::validTitle)
         newSketch.setOnClickListener { if (ready && naming == null) nameSketch() }
+        restoreSketch.setOnClickListener {
+            if (ready && naming == null && pendingRestoreTitle == null) {
+                if (backups.busy) backups.report(getString(R.string.backup_busy))
+                else nameSketch(restore = true)
+            }
+        }
         list.setOnItemClickListener { _, _, position, _ -> if (ready) open(entries[position]) }
     }
 
     override fun onResume() {
         super.onResume()
+        backups.namedRestoreFinished += onRestoreFinished
+        reload()
+    }
+
+    private fun reload() {
         val current = ++visit
-        showStatus(R.string.sketchbook_loading)
         allowActions(false)
+        if (backups.restoringNamed) {
+            showStatus(R.string.sketchbook_restoring)
+            return
+        }
+        showStatus(R.string.sketchbook_loading)
         book.list { result ->
             if (current != visit || isFinishing) return@list
             result.onSuccess {
@@ -54,12 +77,18 @@ class SketchbookActivity : Activity() {
     }
 
     override fun onPause() {
-        // A completed New still appears on the next list visit, but it must not launch an
+        // A completed New or Restore still appears on the next visit. Never launch an
         // editor in the background or from a destroyed Activity.
         ++visit
+        backups.namedRestoreFinished -= onRestoreFinished
         naming?.dismiss()
         naming = null
         super.onPause()
+    }
+
+    override fun onSaveInstanceState(outState: Bundle) {
+        super.onSaveInstanceState(outState)
+        outState.putString("restoreTitle", pendingRestoreTitle)
     }
 
     private fun showStatus(label: Int?) {
@@ -70,6 +99,7 @@ class SketchbookActivity : Activity() {
     private fun allowActions(enabled: Boolean) {
         ready = enabled
         newSketch.isEnabled = enabled
+        restoreSketch.isEnabled = enabled && pendingRestoreTitle == null
         list.isEnabled = enabled
     }
 
@@ -78,7 +108,7 @@ class SketchbookActivity : Activity() {
         startActivity(NamedEditorActivity.intent(this, entry))
     }
 
-    private fun nameSketch() {
+    private fun nameSketch(restore: Boolean = false) {
         val target = (48 * resources.displayMetrics.density).roundToInt()
         val input = EditText(this).apply {
             hint = getText(R.string.sketchbook_name)
@@ -88,10 +118,10 @@ class SketchbookActivity : Activity() {
             filters = arrayOf(InputFilter.LengthFilter(Sketchbook.TITLE_LIMIT))
         }
         val dialog = AlertDialog.Builder(this)
-            .setTitle(R.string.sketchbook_new_title)
+            .setTitle(if (restore) R.string.sketchbook_restore_title else R.string.sketchbook_new_title)
             .setView(input)
             .setNegativeButton(android.R.string.cancel, null)
-            .setPositiveButton(R.string.sketchbook_create, null)
+            .setPositiveButton(if (restore) R.string.sketchbook_choose_file else R.string.sketchbook_create, null)
             .create()
         dialog.setOnDismissListener { if (naming === dialog) naming = null }
         dialog.setOnShowListener {
@@ -104,7 +134,7 @@ class SketchbookActivity : Activity() {
                         input.error = getString(R.string.sketchbook_name_required)
                     } else {
                         dialog.dismiss()
-                        create(title)
+                        if (restore) pickBackup(title) else create(title)
                     }
                 }
             }
@@ -113,6 +143,35 @@ class SketchbookActivity : Activity() {
         input.requestFocus()
         dialog.window?.setSoftInputMode(WindowManager.LayoutParams.SOFT_INPUT_STATE_ALWAYS_VISIBLE)
         dialog.show()
+    }
+
+    @Suppress("DEPRECATION") // Use the framework picker and its temporary grant.
+    private fun pickBackup(title: String) {
+        if (backups.busy) {
+            backups.report(getString(R.string.backup_busy))
+            return
+        }
+        pendingRestoreTitle = title
+        try {
+            startActivityForResult(DocumentBackups.openPicker(), RESTORE)
+        } catch (_: ActivityNotFoundException) {
+            pendingRestoreTitle = null
+            backups.report(getString(R.string.picker_failed))
+        }
+    }
+
+    @Deprecated("Framework picker result")
+    override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
+        super.onActivityResult(requestCode, resultCode, data)
+        if (requestCode != RESTORE) return
+        val title = pendingRestoreTitle ?: return
+        pendingRestoreTitle = null
+        val uri = data?.data
+        when {
+            resultCode == RESULT_CANCELED -> backups.report(getString(R.string.picker_canceled))
+            resultCode != RESULT_OK || uri == null -> backups.report(getString(R.string.picker_failed))
+            else -> backups.restoreNamed(title, uri)
+        }
     }
 
     private fun create(title: String) {
@@ -127,6 +186,8 @@ class SketchbookActivity : Activity() {
             }
         }
     }
+
+    private companion object { const val RESTORE = 12 }
 }
 
 /** Not exported. An editor instance (including recreation) keeps its entry, never a current path. */

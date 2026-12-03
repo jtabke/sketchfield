@@ -12,6 +12,12 @@
     <string name="sketchbook_list_failed">Could not load sketches. Go back and open Sketchbook again.</string>
     <string name="sketchbook_creating">Creating sketch…</string>
     <string name="sketchbook_create_failed">Could not create the sketch. Try New again.</string>
+    <string name="sketchbook_restore">Restore as new…</string>
+    <string name="sketchbook_restore_title">Restore as new sketch</string>
+    <string name="sketchbook_choose_file">Choose backup…</string>
+    <string name="sketchbook_restoring">Restoring new sketch…</string>
+    <string name="sketchbook_restore_ok">Restored r%1$d as %2$s.</string>
+    <string name="sketchbook_restore_failed">Could not restore the backup. No sketch added.</string>
     <string name="sketchbook_busy">Another sketch is still open. Return from that sketch first.</string>
     <string name="sketchbook_editor_title">%1$s\n%2$s</string>
     <string name="sketchbook_return">Return to Sketchbook</string>

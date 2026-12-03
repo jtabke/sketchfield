@@ -15,19 +15,29 @@ Open **Sketchfield** (the black ink S on white), not **Sketchfield Probe** or **
 
 ### Sketchbook preview: named test sketches
 
-In the generic debug APK, launch into the original sheet as before. Choose **More actions → Sketchbook → New**, enter a name, then choose **Create**. Draw with the same pen tools. Wait for **Saved**, then use Back or **More actions → Return to Sketchbook**. Open a named sketch by tapping its title in the list. The toolbar shows the title and **Test only** beside or above the same strip of controls. The original and recovered slots stay separate, with their existing backup actions. Nothing is imported into the list.
+In the generic debug APK, launch into the original sheet as before. Choose **More actions → Sketchbook → New**, enter a name, then choose **Create**. Draw with the same pen tools. Wait for **Saved**, then use Back or **More actions → Return to Sketchbook**. Open a named sketch by tapping its title in the list. The toolbar shows the title and **Test only** beside or above the same strip of controls. The original and recovered slots keep their separate backup actions.
 
-New publishes a trimmed, nonempty title (up to 32 UTF-16 code units) in its own private `no_backup/sketchbook-preview/<UUID>/` slot. The UUID, not the title, selects a fixed checkpoint directory. A title is published by atomic rename; interrupted creations without a published title do not appear. An empty sketch needs no ink checkpoint. List, title and ink I/O run off the UI thread. Ink still uses `PrototypeCheckpoint` and Draft 0.
+To back up a named sketch as editable test data:
+
+1. Open the sketch, wait for **Saved**, then choose **More actions → Export Saved r…**. In the system picker, choose a new file. Wait for **Verified backup**.
+2. Return to Sketchbook and choose **Restore as new…**. Enter a distinct sketch name, choose **Choose backup…**, then select the file. After **Restored r…** the new title appears in the list. Tap it to edit the copy. The source sketch and backup stay unchanged.
+
+New and Restore publish a trimmed, nonempty title (up to 32 UTF-16 code units) in a fresh private `no_backup/sketchbook-preview/<UUID>/` slot. The UUID, not the title, selects a fixed checkpoint directory. Export retains that ID and the selected Saved revision across picker recreation. It uses the [same revision check, temporary picker grant and read-back](backup/README.md#which-revision-is-safe-to-use) as the original sheet.
+
+Restore validates and closes the backup before allocating a slot and publishing its checkpoint. The atomic title rename comes last, so an interrupted restore without a published title does not appear. An empty **New** sketch needs no checkpoint. The list refreshes on completion or the next visit; the restore never opens an editor by itself. Provider streams run on the backup worker, not on the UI or autosave worker.
 
 One named session stays bound to its slot until it can be released. A blank sketch or settled open failure can return immediately. If an edit is pending, Back stays on the sheet until **Saved**; then press Back again. If saving fails, follow the **Retry** receipt before returning. Rotation or going to the background does not redirect a pending save. Closing a named editor to the list releases its session; opening it again starts at 1× at the origin with no Undo/Redo history.
 
-**Limits:** use test marks only. There are no named-sketch backups, thumbnails, rename, delete, organization or migration. Duplicate titles are possible; use distinct names to tell the rows apart. A process kill can still lose unacknowledged ink. This is not evidence of power-loss survival, a tablet trial, or a change to the [Phase 0b gate](../../docs/roadmap.md#increments-and-exit-evidence). The BOOX build has no Sketchbook entry.
+**Limits:** use test marks only. The editable backup is Draft 0, not interchange v1 or image export. There are no thumbnails, rename, delete, organization or migration. Duplicate titles are possible; use distinct names to tell the rows apart. A process kill can still lose unacknowledged ink. This is not evidence of power-loss survival, a tablet trial, or a change to the [Phase 0b gate](../../docs/roadmap.md#increments-and-exit-evidence). The BOOX build has no Sketchbook entry.
 
 #### Repeat the Sketchbook check
 
-From a fresh source archive with the pinned build cache, build both generic APKs. The flag selects only the [Sketchbook test runner](src/androidTestDebug/java/org/sketchfield/prototype/editor/SketchbookCheck.kt); the ordinary test runner stays the default without it.
+From the committed source with the pinned build cache, build both generic APKs in a fresh archive. The flag selects only the [Sketchbook test runner](src/androidTestDebug/java/org/sketchfield/prototype/editor/SketchbookCheck.kt); the ordinary test runner stays the default without it.
 
 ```sh
+scratch=$(mktemp -d)
+git archive HEAD | tar -xf - -C "$scratch"
+cd "$scratch"
 ./scripts/lab-build --offline -PsketchbookCheck=true :core:test :prototypes:editor:lintDebug \
   :prototypes:editor:assembleDebug :prototypes:editor:assembleDebugAndroidTest
 ```
@@ -36,12 +46,12 @@ Use the [offline API 31/KVM setup](checkpoint/README.md#repeat-on-a-disposable-a
 
 ```bash
 set -euo pipefail
-d=(adb -s emulator-5554)
+d=(adb -H 127.0.0.1 -P 5037 -s emulator-5554)
 [[ $("${d[@]}" emu avd name | tr -d '\r' | head -1) == "${AVD_NAME:?}" ]]
 "${d[@]}" install prototypes/editor/build/outputs/apk/debug/editor-debug.apk
 "${d[@]}" install prototypes/editor/build/outputs/apk/androidTest/debug/editor-debug-androidTest.apk
 app=org.sketchfield.prototype.editor
-for check in draw reopen backup-roundtrip backup-reopen; do
+for check in draw reopen named-backup named-backup-reopen backup-roundtrip backup-reopen; do
   "${d[@]}" shell am force-stop "$app"
   if "${d[@]}" shell pidof "$app"; then echo 'Target process still alive' >&2; exit 1; fi
   result=$(timeout 110 "${d[@]}" shell am instrument -w -e check "$check" "$app.test/$app.SketchbookCheck")
@@ -50,9 +60,11 @@ for check in draw reopen backup-roundtrip backup-reopen; do
 done
 ```
 
-**Observed 2026-12-03, `4101789` plus this feature:** one offline API 31 x86_64/KVM AVD (`SE1A.220826.006.A1/10064458`, cached image `e4bd9fca37a3`, 720 × 1280, 240 dpi). The check created **Hinge / north** and **Bracket west** via the actual list and name dialog. It drew a line and a separate dot with Android stylus events. On the first lift the test called Back from the **Not saved** notification before the posted capture could run. The editor stayed open and later displayed **Saved**. After return, both sketches showed their own title and mark, not the other mark, in composed screen pixels. The same checks passed after force-stop, with no prototype PID before reopen and a different PID after launch. The original stayed blank while the named sketches changed. The titles, single control strip and list/open/return targets also passed the cold check at 320 dp / 2× text on the same AVD.
+**Observed 2026-12-03, named-list baseline (`8cdab71`):** one offline API 31 x86_64/KVM AVD (`SE1A.220826.006.A1/10064458`, cached image `e4bd9fca37a3`, 720 × 1280, 240 dpi). The check created **Hinge / north** and **Bracket west** via the actual list and name dialog. It drew a line and a separate dot with Android stylus events. On the first lift the test called Back from the **Not saved** notification before the posted capture could run. The editor stayed open and later displayed **Saved**. After return, both sketches showed their own title and mark, not the other mark, in composed screen pixels. The same checks passed after force-stop, with no prototype PID before reopen and a different PID after launch. The original stayed blank while the named sketches changed. The titles, single control strip and list/open/return targets also passed the cold check at 320 dp / 2× text on the same AVD.
 
 The existing original-and-recovered [backup check](backup/README.md#repeat) passed through the real system pickers, including an editable restore and a cold reopen of both slots. Offline host tests and both debug lint tasks passed (zero errors); the cached BOOX APK built but was not installed. Local logs and APK hashes are in ignored `captures/sketchbook-preview-4101789-5GPTDc/` (`tested-avd-*.log`, `tested-cold-pids.log`, `tested-offline-build.log`, `tested-boox-build.log`, `tested-apks.sha256`).
+
+**Named backup check, 2026-12-03:** on the same pinned API 31 profile in a new isolated AVD, **Panel / east** and **Tray west** both reached Saved r3 with different ink. The system pickers returned across Activity recreation. The backup and **Panel spare** checkpoint matched precisely the selected r3 of **Panel / east** (visible ID 1, next ID 3), not the other r3 or the source's later r4. Cancel added no entry. A new mark on **Panel spare** used ID 3 without changing the source, the other sketch or the backup. Source and copy reopened in a new process with different ink at r4, next ID 4, including at 320 dp / 2× text. The original/recovered picker and cold reopen checks passed separately. This is one synthetic provider, not a device or format compatibility trial. Local logs and APK hashes are in ignored `captures/sketchbook-backup-8cdab71-Xf4xbp/`.
 
 ### Autosave: one private checkpoint per sheet
 

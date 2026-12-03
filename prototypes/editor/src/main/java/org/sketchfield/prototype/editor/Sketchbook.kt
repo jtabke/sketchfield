@@ -13,6 +13,7 @@ import java.nio.file.StandardOpenOption.WRITE
 import java.util.UUID
 import java.util.concurrent.Executor
 import java.util.concurrent.Executors
+import org.sketchfield.core.document.StrokeDocument
 import org.sketchfield.prototype.checkpoint.EditorSession
 import org.sketchfield.prototype.checkpoint.PrototypeCheckpoint
 
@@ -34,19 +35,36 @@ internal class Sketchbook(private val app: EditorApplication) {
                 try {
                     Entry(id, readTitle(directory))
                 } catch (_: NoSuchFileException) {
-                    null // An interrupted New never published a title.
+                    null // An interrupted New or Restore never published a title.
                 }
             }.sortedWith(compareBy(Entry::title, Entry::id))
         }
     }
 
-    fun create(title: String, done: (Result<Entry>) -> Unit) = io(done) {
+    fun create(title: String, done: (Result<Entry>) -> Unit) = io(done) { publish(title) {} }
+
+    // Backup worker only, after the source has been validated and closed.
+    fun publishRestored(title: String, snapshot: StrokeDocument.Snapshot) = publish(title) {
+        PrototypeCheckpoint.save(it, null, snapshot)
+    }
+
+    private fun publish(title: String, populate: (Path) -> Unit): Entry {
         require(validTitle(title) == title)
         val entry = Entry(UUID.randomUUID(), title)
         val directory = Files.createDirectory(Files.createDirectories(root()).resolve(entry.id.toString()))
+        populate(directory) // A failed write leaves no title, so the list never shows an empty restore.
         val stage = Files.write(directory.resolve("title.pending"), title.toByteArray(Charsets.UTF_8), CREATE_NEW, WRITE)
         Files.move(stage, directory.resolve(TITLE), ATOMIC_MOVE)
-        entry
+        return entry
+    }
+
+    // Worker only. A fixed entry identifies the export regardless of which editor is open.
+    fun publishedDirectory(entry: Entry): Path = entryDirectory(entry).also { checkTitle(it, entry) }
+
+    private fun entryDirectory(entry: Entry) = root().resolve(entry.id.toString())
+
+    private fun checkTitle(directory: Path, entry: Entry) {
+        if (readTitle(directory) != entry.title) throw IOException("Sketch title changed")
     }
 
     fun open(entry: Entry): EditorSession? {
@@ -57,10 +75,10 @@ internal class Sketchbook(private val app: EditorApplication) {
 
         // Only this immutable ID selects the directory. Both closures run on the worker;
         // even resolving noBackupFilesDir can touch disk. A title never becomes a path.
-        val directory by lazy(LazyThreadSafetyMode.NONE) { root().resolve(entry.id.toString()) }
+        val directory by lazy(LazyThreadSafetyMode.NONE) { entryDirectory(entry) }
         return EditorSession(Executor { main.post(it) }, worker,
             recover = {
-                if (readTitle(directory) != entry.title) throw IOException("Sketch title changed")
+                checkTitle(directory, entry)
                 PrototypeCheckpoint.recover(directory)
             },
             save = { base, snapshot -> PrototypeCheckpoint.save(directory, base, snapshot) },

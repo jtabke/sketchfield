@@ -21,6 +21,7 @@ open class EditorActivity : Activity() {
     private val trial get() = if (slot == Sheet.ORIGINAL && namedSketch == null) app.editDispatchTrial else null
     private var picker = 0
     private var exportRevision = -1L
+    private var exportEntryId: String? = null
     private lateinit var sheet: EditorPane
     private lateinit var toolbar: EditorToolbar
     private lateinit var overview: View
@@ -39,6 +40,7 @@ open class EditorActivity : Activity() {
         namedSketch?.let { toolbar.showNamedTitle(it.title) }
         picker = savedInstanceState?.getInt("picker") ?: 0
         exportRevision = savedInstanceState?.getLong("exportRevision", -1L) ?: -1L
+        exportEntryId = savedInstanceState?.getString("exportEntryId")
         findViewById<View>(R.id.more).setOnClickListener(::showMenu)
         sheet.page.commitEdit = ::edit
         toolbar.onRetry = { attachment?.retry() }
@@ -53,10 +55,12 @@ open class EditorActivity : Activity() {
                 isEnabled = editor.document?.canRedo == true
                 setOnMenuItemClickListener { history(StrokeDocument::redo); true }
             }
-            if (namedSketch != null) {
+            val sketch = namedSketch
+            if (sketch != null) {
                 add(R.string.sketchbook_return).setOnMenuItemClickListener { returnToSketchbook(); true }
-            } else if (trial == null) {
-                if (slot == Sheet.ORIGINAL && resources.getBoolean(R.bool.sketchbook_preview)) {
+            }
+            if (trial == null) {
+                if (sketch == null && slot == Sheet.ORIGINAL && resources.getBoolean(R.bool.sketchbook_preview)) {
                     add(R.string.sketchbook).setOnMenuItemClickListener {
                         startActivity(Intent(this@EditorActivity, SketchbookActivity::class.java))
                         true
@@ -65,21 +69,23 @@ open class EditorActivity : Activity() {
                 val transfers = app.backups
                 val revision = editor.document?.revision?.takeIf { editor.status == Status.SAVED }
                 val ready = !transfers.busy && picker == 0
-                add(R.string.backup_heading).isEnabled = false
+                if (sketch == null) add(R.string.backup_heading).isEnabled = false
                 add(revision?.let { getString(R.string.export_saved, it) } ?: getString(R.string.export_disabled)).apply {
                     isEnabled = ready && revision != null
                     setOnMenuItemClickListener { pick(EXPORT, revision); true }
                 }
-                if (slot == Sheet.ORIGINAL) {
-                    add(R.string.restore_copy).apply {
-                        isEnabled = ready
-                        setOnMenuItemClickListener { pick(RESTORE); true }
-                    }
-                    add(R.string.open_copy).apply {
-                        isEnabled = ready
-                        setOnMenuItemClickListener { startActivity(Intent(this@EditorActivity, RecoveredActivity::class.java)); true }
-                    }
-                } else add(R.string.back_to_original).setOnMenuItemClickListener { finish(); true }
+                if (sketch == null) {
+                    if (slot == Sheet.ORIGINAL) {
+                        add(R.string.restore_copy).apply {
+                            isEnabled = ready
+                            setOnMenuItemClickListener { pick(RESTORE); true }
+                        }
+                        add(R.string.open_copy).apply {
+                            isEnabled = ready
+                            setOnMenuItemClickListener { startActivity(Intent(this@EditorActivity, RecoveredActivity::class.java)); true }
+                        }
+                    } else add(R.string.back_to_original).setOnMenuItemClickListener { finish(); true }
+                }
                 transfers.notice?.let { add(it).isEnabled = false }
             }
         }
@@ -97,15 +103,15 @@ open class EditorActivity : Activity() {
                 app.backups.report(getString(R.string.export_changed)); return
             }
             exportRevision = revision
-            Intent(Intent.ACTION_CREATE_DOCUMENT).setType("application/octet-stream").putExtra(Intent.EXTRA_TITLE,
-                "synthetic-r$exportRevision-${System.currentTimeMillis()}.sf-backup")
+            exportEntryId = namedSketch?.id?.toString()
+            DocumentBackups.createPicker(revision)
         } else {
-            if (slot != Sheet.ORIGINAL) return
-            Intent(Intent.ACTION_OPEN_DOCUMENT).setType("*/*")
+            if (slot != Sheet.ORIGINAL || namedSketch != null) return
+            DocumentBackups.openPicker()
         }
         picker = request
         try {
-            startActivityForResult(intent.addCategory(Intent.CATEGORY_OPENABLE).putExtra(Intent.EXTRA_LOCAL_ONLY, true), request)
+            startActivityForResult(intent, request)
         } catch (_: ActivityNotFoundException) {
             picker = 0
             app.backups.report(getString(R.string.picker_failed))
@@ -116,19 +122,30 @@ open class EditorActivity : Activity() {
         super.onSaveInstanceState(outState)
         outState.putInt("picker", picker)
         outState.putLong("exportRevision", exportRevision)
+        outState.putString("exportEntryId", exportEntryId)
     }
 
     @Deprecated("Framework picker result")
     override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
         super.onActivityResult(requestCode, resultCode, data)
         if (requestCode != picker || picker == 0) return
+        val revision = exportRevision
+        val entryId = exportEntryId
         picker = 0 // Consume once, even on cancellation. The Activity need not be resumed yet.
+        exportRevision = -1L
+        exportEntryId = null
         val uri = data?.data
+        val sketch = namedSketch
         when {
             resultCode == RESULT_CANCELED -> app.backups.report(getString(R.string.picker_canceled))
             resultCode != RESULT_OK || uri == null -> app.backups.report(getString(R.string.picker_failed))
-            requestCode == EXPORT && exportRevision >= 0 -> app.backups.export(slot, exportRevision, uri)
-            requestCode == RESTORE && slot == Sheet.ORIGINAL -> app.backups.restore(uri)
+            requestCode == EXPORT && revision >= 0 && entryId == sketch?.id?.toString() -> {
+                // A named export must still belong to this Activity's immutable entry after recreation.
+                if (sketch == null) app.backups.export(slot, revision, uri)
+                else app.backups.export(sketch, revision, uri)
+            }
+            requestCode == RESTORE && sketch == null && slot == Sheet.ORIGINAL -> app.backups.restore(uri)
+            else -> app.backups.report(getString(R.string.picker_failed))
         }
     }
 

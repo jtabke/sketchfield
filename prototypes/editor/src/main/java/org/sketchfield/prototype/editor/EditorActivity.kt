@@ -4,6 +4,7 @@ import android.app.Activity
 import android.content.ActivityNotFoundException
 import android.content.Intent
 import android.os.Bundle
+import android.view.Menu
 import android.view.View
 import android.widget.PopupMenu
 import android.widget.Toast
@@ -38,7 +39,10 @@ open class EditorActivity : Activity() {
         overview.setOnClickListener { sheet.overview() }
         undo = findViewById(R.id.undo)
         if (slot == Sheet.RECOVERED) toolbar.showRecoveredTitle()
-        namedSketch?.let { toolbar.showNamedTitle(it.title) }
+        namedSketch?.let {
+            sheet.page.eraseWithNib = savedInstanceState?.getBoolean(NIB_ERASER) == true
+            toolbar.showNamedTitle(it.title, sheet.page.eraseWithNib)
+        }
         savedInstanceState?.let { state ->
             picker = state.getInt("picker")
             val revision = state.getLong("exportRevision", -1L)
@@ -61,11 +65,12 @@ open class EditorActivity : Activity() {
         val editor = attachment ?: return
         val popup = PopupMenu(this, anchor)
         with(popup.menu) {
+            val sketch = namedSketch
+            if (sketch != null) addNibTools(this)
             add(R.string.redo).apply {
                 isEnabled = editor.document?.canRedo == true
                 setOnMenuItemClickListener { history(StrokeDocument::redo); true }
             }
-            val sketch = namedSketch
             if (sketch != null) {
                 add(R.string.sketchbook_return).setOnMenuItemClickListener { returnToSketchbook(); true }
             }
@@ -109,6 +114,20 @@ open class EditorActivity : Activity() {
         popup.show()
     }
 
+    private fun addNibTools(menu: Menu) {
+        fun select(erase: Boolean): Boolean {
+            sheet.page.eraseWithNib = erase
+            toolbar.showNibEraser(erase)
+            return true
+        }
+        val pen = menu.add(NIB_TOOLS, Menu.NONE, Menu.NONE, R.string.sketchbook_pen)
+            .setOnMenuItemClickListener { select(false) }
+        val eraser = menu.add(NIB_TOOLS, Menu.NONE, Menu.NONE, R.string.sketchbook_eraser)
+            .setOnMenuItemClickListener { select(true) }
+        menu.setGroupCheckable(NIB_TOOLS, true, true)
+        (if (sheet.page.eraseWithNib) eraser else pen).isChecked = true
+    }
+
     @Suppress("DEPRECATION") // Framework-only Activity, no Activity Result library in this APK.
     private fun pick(request: Int, revision: Long? = null) {
         val editor = attachment ?: return
@@ -147,6 +166,7 @@ open class EditorActivity : Activity() {
 
     override fun onSaveInstanceState(outState: Bundle) {
         super.onSaveInstanceState(outState)
+        if (namedSketch != null) outState.putBoolean(NIB_ERASER, sheet.page.eraseWithNib)
         outState.putInt("picker", picker)
         selectedExport?.let { selection ->
             outState.putLong("exportRevision", selection.revision)
@@ -264,6 +284,8 @@ open class EditorActivity : Activity() {
     }
 
     private companion object {
+        const val NIB_ERASER = "eraseWithNib"
+        const val NIB_TOOLS = 1
         const val EXPORT = 10
         const val RESTORE = 11
         const val EXPORT_PNG = 13

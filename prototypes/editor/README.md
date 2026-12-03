@@ -15,7 +15,17 @@ Open **Sketchfield** (the black ink S on white), not **Sketchfield Probe** or **
 
 ### Sketchbook preview: named test sketches
 
-In the generic debug APK, launch into the original sheet as before. Choose **More actions → Sketchbook → New**, enter a name, then choose **Create**. Draw with the same pen tools. Wait for **Saved**, then use Back or **More actions → Return to Sketchbook**. Open a named sketch by tapping its title in the list. The toolbar shows the title and **Test only** beside or above the same strip of controls. The original and recovered slots keep their separate backup actions.
+In the generic debug APK, launch into the original sheet as before. Choose **More actions → Sketchbook → New**, enter a name, then choose **Create**. Wait for **Saved** after drawing, then use Back or **More actions → Return to Sketchbook**. Open a named sketch by tapping its title in the list. The toolbar shows the title and **Test only** beside or above the same strip of controls. The original and recovered slots keep their separate backup actions.
+
+#### Erase with an ordinary nib
+
+1. In a named sketch, draw two separate strokes. Choose **More actions → Eraser**. More shows the selected tool as checked, and **Test only · Eraser** stays visible after More closes.
+2. Sweep across just one stroke with the nib, without pressing a button. The whole stroke is hidden during the sweep and removed at lift. The other stroke stays. Tap **Undo** once to restore the erased stroke and wait for **Saved**.
+3. Choose **More actions → Pen** and draw again. One finger on the sheet makes no edits in either tool.
+
+The choice applies at the next nib contact and does not save anything. Recreation of the current editor keeps the choice as UI state only. A new visit from the list starts in Pen. A flipped eraser tip or a primary button held before contact still erases without a menu change.
+
+#### Back up or restore a named sketch
 
 To back up a named sketch as editable test data:
 
@@ -60,7 +70,7 @@ d=(adb -H 127.0.0.1 -P 5037 -s emulator-5554)
 "${d[@]}" install prototypes/editor/build/outputs/apk/debug/editor-debug.apk
 "${d[@]}" install prototypes/editor/build/outputs/apk/androidTest/debug/editor-debug-androidTest.apk
 app=org.sketchfield.prototype.editor
-for check in draw reopen view-png named-backup named-backup-reopen backup-roundtrip backup-reopen; do
+for check in draw reopen nib-tools view-png named-backup named-backup-reopen backup-roundtrip backup-reopen; do
   "${d[@]}" shell am force-stop "$app"
   if "${d[@]}" shell pidof "$app"; then echo 'Target process still alive' >&2; exit 1; fi
   result=$(timeout 110 "${d[@]}" shell am instrument -w -e check "$check" "$app.test/$app.SketchbookCheck")
@@ -69,9 +79,13 @@ for check in draw reopen view-png named-backup named-backup-reopen backup-roundt
 done
 ```
 
+For just the Pen/Eraser check, set the loop to `nib-tools`. On the same disposable AVD at 240 dpi, use `"${d[@]}" shell wm size 480x960` and `"${d[@]}" shell settings put system font_scale 2.0` to repeat at 320 dp / 2× text. To check the native tip and switch, build without `-PsketchbookCheck=true` and run the [ordinary `redraw` check](#build-and-repeat-the-check) on the private AVD.
+
 **Observed 2026-12-03, named-list baseline (`8cdab71`):** one offline API 31 x86_64/KVM AVD (`SE1A.220826.006.A1/10064458`, cached image `e4bd9fca37a3`, 720 × 1280, 240 dpi). The check created **Hinge / north** and **Bracket west** via the actual list and name dialog. It drew a line and a separate dot with Android stylus events. On the first lift the test called Back from the **Not saved** notification before the posted capture could run. The editor stayed open and later displayed **Saved**. After return, both sketches showed their own title and mark, not the other mark, in composed screen pixels. The same checks passed after force-stop, with no prototype PID before reopen and a different PID after launch. The original stayed blank while the named sketches changed. The titles, single control strip and list/open/return targets also passed the cold check at 320 dp / 2× text on the same AVD.
 
 The existing original-and-recovered [backup check](backup/README.md#repeat) passed through the real system pickers, including an editable restore and a cold reopen of both slots. Offline host tests and both debug lint tasks passed (zero errors); the cached BOOX APK built but was not installed. Local logs and APK hashes are in ignored `captures/sketchbook-preview-4101789-5GPTDc/` (`tested-avd-*.log`, `tested-cold-pids.log`, `tested-offline-build.log`, `tested-boox-build.log`, `tested-apks.sha256`).
+
+**Nib-tools check, 2026-12-03:** `nib-tools` passed at 480 dp / 1× and 320 dp / 2× text on one pinned API 31 AVD. The real More menu showed exactly one checked tool. A one-finger sweep made no edit. With Eraser selected, the ordinary stylus preview hid only stroke 1. Cancel brought it back, and a completed sweep removed it at Saved r3. One Undo saved both strokes at r4 with their exact IDs, order and samples. Selecting Pen preserved Redo, the panned viewport, the receipt and checkpoint bytes; the next mark saved at r5. Eraser and its label survived Activity recreation, but a new visit to the same sketch started in Pen. Neither mode nor saving moved the sheet, receipt or three 48 dp targets. The title, including Eraser, wrapped without clipping at large text. The ordinary `redraw` check also passed (native eraser, primary switch, Undo/Redo and pointer routing). Offline host, build and lint checks passed, including a cached BOOX build that was not installed. Logs and hashes are in ignored `captures/sketchbook-nib-tools-b88c121-Us0EeB/`.
 
 **Named backup check, 2026-12-03:** on the same pinned API 31 profile in a new isolated AVD, **Panel / east** and **Tray west** both reached Saved r3 with different ink. The system pickers returned across Activity recreation. The backup and **Panel spare** checkpoint matched precisely the selected r3 of **Panel / east** (visible ID 1, next ID 3), not the other r3 or the source's later r4. Cancel added no entry. A new mark on **Panel spare** used ID 3 without changing the source, the other sketch or the backup. Source and copy reopened in a new process with different ink at r4, next ID 4, including at 320 dp / 2× text. The original/recovered picker and cold reopen checks passed separately. This is one synthetic provider, not a device or format compatibility trial. Local logs and APK hashes are in ignored `captures/sketchbook-backup-8cdab71-Xf4xbp/`.
 
@@ -88,7 +102,7 @@ The existing original-and-recovered [backup check](backup/README.md#repeat) pass
 
 From the top-row menu, **Export Saved r…** writes the named revision to a new file through Android’s system picker. **Restore as copy…** fills one empty private recovery slot without switching the sheet under the pen. Use **Open test copy** to draw on it and **Return to original** to get back. Both sketches and the external source remain independent. An occupied slot is never replaced; Undo history is not transferred. See the [backup limits, fixture and emulator check](backup/README.md). This is not public interchange v1.
 
-The sheet recognizes Android `TOOL_TYPE_ERASER` on contact, or `TOOL_TYPE_STYLUS` with `BUTTON_STYLUS_PRIMARY` held at contact. No toolbar toggle is needed. Pressing or releasing the switch after contact does not change modes. If the pointer's tool type changes before lift, the sheet discards that contact and waits for a new one. Hover, mouse buttons and finger contact never select erase. The actual signals from the BOOX pen have not been checked.
+The sheet recognizes Android `TOOL_TYPE_ERASER` on contact, or `TOOL_TYPE_STYLUS` with `BUTTON_STYLUS_PRIMARY` held at contact. Neither signal needs a menu selection. Pressing or releasing the switch after contact does not change modes. If the pointer's tool type changes before lift, the sheet discards that contact and waits for a new one. Hover, mouse buttons and finger contact never erase. The actual signals from the BOOX pen have not been checked.
 
 This APK (`org.sketchfield.prototype.editor`) depends on [the JVM core](../../core/), not on the control or the BOOX SDK. Navigation moves the camera, not the samples. It starts at one view pixel per world unit. The world point under the fingers’ old midpoint moves to their new midpoint, even at the 0.125× and 16× zoom limits. Camera position and scale are not edits and are never saved.
 

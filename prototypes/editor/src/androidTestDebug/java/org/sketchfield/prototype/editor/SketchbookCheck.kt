@@ -11,6 +11,7 @@ import android.text.Editable
 import android.text.TextWatcher
 import android.view.KeyEvent
 import android.view.MotionEvent
+import android.view.MotionEvent.TOOL_TYPE_FINGER as FINGER
 import android.view.MotionEvent.TOOL_TYPE_STYLUS as NIB
 import android.view.View
 import android.view.accessibility.AccessibilityNodeInfo as Node
@@ -38,6 +39,7 @@ class SketchbookCheck : RedrawCheck() {
                 "draw", "reopen" -> checkSketchbook(cold = phase == "reopen")
                 "named-backup", "named-backup-reopen" -> checkNamedBackup(cold = phase == "named-backup-reopen")
                 "view-png" -> checkViewPng()
+                "nib-tools" -> checkNibTools()
                 "backup-roundtrip", "backup-reopen" -> checkBackup(coldReopen = phase == "backup-reopen")
                 else -> error("Unknown Sketchbook check")
             }
@@ -305,6 +307,123 @@ class SketchbookCheck : RedrawCheck() {
         }
     }
 
+    private fun checkNibTools(): String {
+        val app = targetContext.applicationContext as UiCheckApplication
+        val original = freshSheet()
+        val list = openBook(original)
+        val name = "Nib tools ${Process.myPid()}" // The two display profiles can share one disposable AVD.
+        var editor = create(name)
+        checkEditor(editor, name, R.string.new_sheet)
+        val dir = app.sketchbook.publishedDirectory(main { checkNotNull(editor.namedSketch) })
+        val file = dir.resolve(PrototypeCheckpoint.NAME)
+        fun ink() = checkNotNull(PrototypeCheckpoint.recover(dir)).snapshot().strokes.map { it.id to it.samples }
+        data class EditState(val revision: Long, val undo: Boolean, val redo: Boolean, val viewport: ViewPng.Region?)
+        fun state() = main {
+            val page = editor.findViewById<EditorSheet>(R.id.sheet).page
+            val doc = checkNotNull(page.document)
+            EditState(doc.revision, doc.canUndo, doc.canRedo, page.captureView())
+        }
+        val ids = listOf(R.id.toolbar, R.id.sheet_title, R.id.undo, R.id.overview, R.id.more, R.id.status, R.id.sheet)
+        fun geometry() = ids.map { bounds(editor, it) }
+        val initial = geometry()
+        fun stableGeometry() {
+            waitForIdleSync()
+            val current = geometry()
+            check(current == initial) { "Toolbar or sheet moved: $initial -> $current" }
+        }
+        fun noEdit(action: () -> Unit) {
+            val before = state()
+            val bytes = Files.readAllBytes(file)
+            StatusChanges(this, editor).use {
+                it.await(R.string.saved)
+                action()
+                stableGeometry()
+                it.expectQuiet()
+            }
+            check(state() == before && bytes.contentEquals(Files.readAllBytes(file))) { "A non-edit changed the sketch" }
+        }
+        fun chooseTool(wasEraser: Boolean, erase: Boolean?) {
+            ui.more(editor)
+            val pen = toolChoice(R.string.sketchbook_pen, checked = !wasEraser)
+            val eraser = toolChoice(R.string.sketchbook_eraser, checked = wasEraser)
+            if (erase == null) sendKeyDownUpSync(KeyEvent.KEYCODE_BACK)
+            else check((if (erase) eraser else pen).performAction(Node.ACTION_CLICK))
+            ui.awaitEditor(editor)
+        }
+
+        val a = mark(editor, first = true)
+        val b = mark(editor, first = false)
+        fun line(p: Point) = listOf(Point(p.x - 26, p.y), p, Point(p.x + 26, p.y))
+        for (p in listOf(a, b)) editAndSave(editor) { contact(NIB, line(p).first(), line(p).last(), via = p) }
+        verifyRevision(dir, 2, 3, 1, 2)
+        val twoStrokes = ink()
+        expect("two strokes with Pen", line(a) + line(b), emptyList())
+        noEdit { chooseTool(wasEraser = false, erase = true) }
+        checkEditor(editor, name, R.string.saved, eraser = true)
+
+        val previous = editor
+        editor = open(NamedEditorActivity::class.java) { runOnMainSync { previous.recreate() } }
+        check(editor !== previous)
+        checkEditor(editor, name, R.string.saved, eraser = true)
+        stableGeometry()
+
+        val from = Point(a.x, a.y - 30)
+        val to = Point(a.x, a.y + 30)
+        noEdit {
+            contact(FINGER, from, to, via = a)
+            expect("finger in Eraser mode", line(a) + line(b), listOf(from, to))
+        }
+        noEdit {
+            val events = SheetEvents(editor)
+            events.send(MotionEvent.ACTION_DOWN, Pointer(7, NIB, from))
+            events.send(MotionEvent.ACTION_MOVE, Pointer(7, NIB, to))
+            expect("ordinary nib erase preview before lift", line(b), line(a))
+            check(state().revision == 2L)
+            events.send(MotionEvent.ACTION_CANCEL, Pointer(7, NIB, to))
+            expect("cancel restores preview", line(a) + line(b), listOf(from, to))
+        }
+        editAndSave(editor) { contact(NIB, from, to) } // Sparse sweep; both endpoints miss. No button bits.
+        expect("Eraser removes only the crossed stroke", line(b), line(a) + listOf(from, to))
+        verifyRevision(dir, 3, 3, 2)
+        check(ink() == twoStrokes.drop(1))
+        stableGeometry()
+        editAndSave(editor) { ui.undo(editor) }
+        expect("one Undo restores both strokes", line(a) + line(b), emptyList())
+        verifyRevision(dir, 4, 3, 1, 2)
+        check(ink() == twoStrokes && state().redo) // Exact IDs, painter order and samples, with Redo still available.
+        stableGeometry()
+
+        val origin = state().viewport
+        val third = Point(a.x, b.y + 100)
+        val secondFinger = Point(b.x, third.y)
+        movePair(third, secondFinger, Point(third.x, third.y + 24), Point(secondFinger.x, secondFinger.y + 24))
+        check(state().viewport != origin) // Pen selection below must preserve a non-default camera.
+        noEdit { chooseTool(wasEraser = true, erase = false) }
+        checkEditor(editor, name, R.string.saved)
+        editAndSave(editor) { contact(NIB, third) }
+        expect("Pen draws again", listOf(third), emptyList())
+        verifyRevision(dir, 5, 4, 1, 2, 3)
+        check(ink().take(2) == twoStrokes)
+        stableGeometry()
+
+        noEdit { chooseTool(wasEraser = false, erase = true) }
+        returnToList(editor, list)
+        editor = open(NamedEditorActivity::class.java) { selectTarget(name) }
+        check(app.sketchbook.publishedDirectory(main { checkNotNull(editor.namedSketch) }) == dir)
+        checkEditor(editor, name, R.string.saved)
+        noEdit { chooseTool(wasEraser = false, erase = null) } // A new visit always starts in Pen.
+        sendStatus(0, message("Stable toolbar/title/Undo/Overview/More/receipt/sheet: ${initial.joinToString { it.flattenToString() }}"))
+        return "More radio choices; ordinary nib erase, cancel, exact Saved Undo and return to Pen"
+    }
+
+    private fun toolChoice(label: Int, checked: Boolean): Node {
+        fun choice(node: Node): Node? = if (node.isCheckable) node else
+            (0 until node.childCount).firstNotNullOfOrNull { node.getChild(it)?.let(::choice) }
+        val row = awaitTarget(text(label))
+        check(choice(row)?.isChecked == checked) { "${text(label)}: missing native choice or expected checked=$checked" }
+        return row
+    }
+
     private fun verifyRevision(dir: Path, revision: Long, nextId: Long, vararg ids: Long) {
         val doc = checkNotNull(PrototypeCheckpoint.recover(dir)).snapshot()
         check(doc.revision == revision && doc.nextId == nextId && doc.strokes.map { it.id } == ids.toList()) {
@@ -378,19 +497,26 @@ class SketchbookCheck : RedrawCheck() {
         ui.awaitEditor(list)
     }
 
-    private fun checkEditor(editor: NamedEditorActivity, name: String, status: Int) {
+    private fun checkEditor(editor: NamedEditorActivity, name: String, status: Int, eraser: Boolean = false) {
         StatusChanges(this, editor).use { it.await(status) }
+        waitForIdleSync()
         main {
             val title = editor.findViewById<TextView>(R.id.sheet_title)
-            check(title.text.toString() == editor.getString(R.string.sketchbook_editor_title, name, text(R.string.temporary_sketch)))
+            val testOnly = text(R.string.temporary_sketch)
+            val label = if (eraser) editor.getString(R.string.sketchbook_editor_eraser_title, name, testOnly, text(R.string.sketchbook_eraser))
+                else editor.getString(R.string.sketchbook_editor_title, name, testOnly)
+            check(title.text.toString() == label)
             val layout = checkNotNull(title.layout)
-            check(layout.height <= title.height && layout.getLineEnd(layout.lineCount - 1) == title.length()) {
+            val visible = Rect()
+            check(title.getGlobalVisibleRect(visible) && visible.width() == title.width && visible.height() == title.height &&
+                layout.height <= title.height && layout.getLineEnd(layout.lineCount - 1) == title.length() &&
+                (0 until layout.lineCount).all { layout.getEllipsisCount(it) == 0 && layout.getLineMax(it) <= layout.width + 1 }) {
                 "Clipped named toolbar title: ${title.text}"
             }
             val targets = listOf(R.id.undo, R.id.overview, R.id.more).map { editor.findViewById<View>(it) }
             check(targets.all { it.top == targets[0].top && it.width >= targetSize && it.height >= targetSize })
         }
-        sendStatus(0, message("$name: visible test-only title, one action strip, ${text(status)}"))
+        sendStatus(0, message("$name: visible ${if (eraser) "Eraser and " else ""}test-only title, one action strip, ${text(status)}"))
     }
 
     private fun mark(activity: Activity, first: Boolean): Point {

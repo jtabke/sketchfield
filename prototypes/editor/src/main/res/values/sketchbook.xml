@@ -20,6 +20,9 @@
     <string name="sketchbook_restore_failed">Could not restore the backup. No sketch added.</string>
     <string name="sketchbook_busy">Another sketch is still open. Return from that sketch first.</string>
     <string name="sketchbook_editor_title">%1$s\n%2$s</string>
+    <string name="sketchbook_editor_eraser_title">%1$s\n%2$s · %3$s</string>
+    <string name="sketchbook_pen">Pen</string>
+    <string name="sketchbook_eraser">Eraser</string>
     <string name="sketchbook_return">Return to Sketchbook</string>
     <string name="sketchbook_wait_open">Wait for the sketch to open, then go back.</string>
     <string name="sketchbook_wait_saved">Wait for Saved, then go back.</string>

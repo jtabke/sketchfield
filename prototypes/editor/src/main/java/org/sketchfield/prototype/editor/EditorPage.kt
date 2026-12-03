@@ -17,6 +17,7 @@ internal class EditorPage(private val view: View, val redraw: () -> Unit) {
     var document: StrokeDocument? = null
         private set
     private var eraser: StrokeEraser? = null // Only during an eraser contact, at its frozen scale.
+    var eraseWithNib = false // Editor choice for the next contact, not part of the document.
     var commitEdit: ((StrokeDocument) -> Unit) -> Unit = {}
 
     fun display(document: StrokeDocument?) {
@@ -78,7 +79,8 @@ internal class EditorPage(private val view: View, val redraw: () -> Unit) {
                     penId = event.getPointerId(index)
                     penTool = tool
                     // Latch mode and convert the 8-view-pixel eraser radius once at contact.
-                    if (tool == MotionEvent.TOOL_TYPE_ERASER || event.buttonState and MotionEvent.BUTTON_STYLUS_PRIMARY != 0) {
+                    if (eraseWithNib || tool == MotionEvent.TOOL_TYPE_ERASER ||
+                        event.buttonState and MotionEvent.BUTTON_STYLUS_PRIMARY != 0) {
                         eraser = StrokeEraser(doc, camera.worldLength(8.0))
                     }
                 }

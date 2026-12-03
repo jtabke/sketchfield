@@ -14,7 +14,7 @@ import android.widget.TextView
 import org.sketchfield.prototype.checkpoint.EditorSession.Status
 import kotlin.math.ceil
 
-/** One action strip and one receipt. Reserve both the copy label and the longest receipt so
+/** One action strip and one receipt. Reserve the title variants and the longest receipt so
  * a save, reload or pen-mode change cannot move the controls or the writable sheet. */
 internal class EditorToolbar(context: Context, attrs: AttributeSet) : LinearLayout(context, attrs) {
     private val title by lazy { findViewById<TextView>(R.id.sheet_title) }
@@ -33,8 +33,10 @@ internal class EditorToolbar(context: Context, attrs: AttributeSet) : LinearLayo
             modes.map { mode -> titleText(sheet, mode) }
         }
     }
+    private data class NamedTitles(val pen: CharSequence, val eraser: CharSequence)
+
     private var identity = R.string.temporary_sketch
-    private var namedTitle: CharSequence? = null
+    private var namedTitles: NamedTitles? = null
     private var penLabel: CharSequence? = null
     private var state = Status.OPENING
     private var compactReceipt = true
@@ -70,10 +72,19 @@ internal class EditorToolbar(context: Context, attrs: AttributeSet) : LinearLayo
         updateTitle()
     }
 
-    fun showNamedTitle(name: String) {
-        namedTitle = resources.getString(R.string.sketchbook_editor_title, name, resources.getText(R.string.temporary_sketch))
+    fun showNamedTitle(name: String, eraseWithNib: Boolean) {
+        val testOnly = resources.getText(R.string.temporary_sketch)
+        namedTitles = NamedTitles(
+            resources.getString(R.string.sketchbook_editor_title, name, testOnly),
+            resources.getString(R.string.sketchbook_editor_eraser_title, name, testOnly, resources.getText(R.string.sketchbook_eraser)),
+        )
         lastWidthSpec = -1
-        updateTitle()
+        showNibEraser(eraseWithNib)
+    }
+
+    fun showNibEraser(active: Boolean) {
+        val variants = namedTitles ?: return
+        setTitle(if (active) variants.eraser else variants.pen)
     }
 
     fun showPenLabel(label: Int?) {
@@ -82,7 +93,10 @@ internal class EditorToolbar(context: Context, attrs: AttributeSet) : LinearLayo
     }
 
     private fun updateTitle() {
-        val text = namedTitle ?: titleText(identity, penLabel)
+        if (namedTitles == null) setTitle(titleText(identity, penLabel))
+    }
+
+    private fun setTitle(text: CharSequence) {
         if (!TextUtils.equals(title.text, text)) title.text = text
     }
 
@@ -131,7 +145,7 @@ internal class EditorToolbar(context: Context, attrs: AttributeSet) : LinearLayo
         if (lastWidthSpec != widthMeasureSpec) {
             lastWidthSpec = widthMeasureSpec
             val actionWidth = (0 until actions.childCount).sumOf { actions.getChildAt(it).layoutParams.width }
-            val titleLabels = namedTitle?.let { listOf(it) } ?: titles
+            val titleLabels = namedTitles?.let { listOf(it.pen, it.eraser) } ?: titles
             val titleWidth = title.preferredWidth(titleLabels)
             val fullReceiptWidth = receipt.preferredWidth(labels.values)
             val available = if (MeasureSpec.getMode(widthMeasureSpec) == MeasureSpec.UNSPECIFIED) {

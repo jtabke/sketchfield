@@ -2,21 +2,21 @@
 # Install only on an explicitly selected disposable AVD. Never pick the first adb device.
 set -euo pipefail
 check=${3:-redraw}
-modes='redraw|zoom|overview|replay|replay-overview|backup|checkpoint|checkpoint-cost|checkpoint-dispatch|storage-write|sqlite-dispatch|sqlite-recovery'
+modes='redraw|zoom|overview|replay|replay-overview|backup|checkpoint|checkpoint-cost|checkpoint-dispatch|storage-write|sqlite-dispatch|sqlite-recovery|sqlite-activity-cost'
 if [[ ($# != 2 && $# != 3) || ! $1 =~ ^emulator-[0-9]+$ || -z $2 || ! $check =~ ^($modes)$ ]]; then
     echo "Usage: $0 emulator-PORT your-disposable-avd-name [$modes]" >&2
     exit 2
 fi
 client=(adb)
-if [[ $check == sqlite-recovery ]]; then
+if [[ $check == sqlite-recovery || $check == sqlite-activity-cost ]]; then
     if [[ ! -e /.dockerenv || -e /dev/bus/usb || $(ls /sys/class/net) != lo ]]; then
-        echo 'SQLite recovery requires the private, networkless AVD container.' >&2
+        echo "$check requires the private, networkless AVD container." >&2
         exit 1
     fi
     client+=( -H 127.0.0.1 -P 5037 )
     devices=$("${client[@]}" devices)
     [[ $(awk 'NR>1 && NF{print $1,$2}' <<< "$devices") == "$1 device" ]] || {
-        echo 'SQLite recovery requires exactly one emulator on the private ADB server.' >&2; exit 1;
+        echo "$check requires exactly one emulator on the private ADB server." >&2; exit 1;
     }
 fi
 device=("${client[@]}" -s "$1")
@@ -25,8 +25,12 @@ if [[ "$name" != "$2" ]]; then
     echo "Refusing to install: $1 is not the expected AVD $2." >&2
     exit 1
 fi
-if [[ $check == sqlite-recovery && $("${device[@]}" shell getprop ro.build.version.sdk) != 31 ]]; then
-    echo 'SQLite recovery requires API 31.' >&2
+if [[ ($check == sqlite-recovery || $check == sqlite-activity-cost) && $("${device[@]}" shell getprop ro.build.version.sdk) != 31 ]]; then
+    echo "$check requires API 31." >&2
+    exit 1
+fi
+if [[ $check == sqlite-activity-cost && $("${device[@]}" shell wm size) != 'Physical size: 720x1280' ]]; then
+    echo 'SQLite Activity timing requires the 720x1280 AVD profile.' >&2
     exit 1
 fi
 
@@ -88,7 +92,10 @@ if [[ $check == sqlite-recovery ]]; then
     exit 0
 fi
 launch=("${device[@]}")
-if [[ $check == replay-overview || $check == checkpoint-cost || $check == checkpoint-dispatch || $check == storage-write || $check == sqlite-dispatch ]]; then launch=(timeout 120 "${device[@]}"); fi
+case $check in
+    replay-overview|checkpoint-cost|checkpoint-dispatch|storage-write|sqlite-dispatch|sqlite-activity-cost)
+        launch=(timeout 120 "${device[@]}");;
+esac
 run() {
     if ! result=$("${launch[@]}" shell am instrument -w -e check "$@" "$app.test/$app.RedrawCheck"); then
         printf '%s\nFailed or timed out: %s\n' "$result" "$*" >&2
@@ -98,6 +105,24 @@ run() {
     # am instrument can exit zero even if the check failed. Stop on the first failure/timeout.
     grep -q '^PASS: ' <<< "$result"
 }
+if [[ $check == sqlite-activity-cost ]]; then
+    # One installed APK pair, fresh private slots and the reverse order for W2.
+    arms=(checkpoint sqlite)
+    viewport=
+    for size in 1000 10000; do
+        for backend in "${arms[@]}"; do
+            run "$check" -e size "$size" -e backend "$backend"
+            seen=$(awk -v b="backend=$backend" -v s="size=$size" '$1=="ACTIVITY_FIXTURE" && $2==b && $3==s {print $4}' <<< "$result")
+            if [[ ! $seen =~ ^viewport=720x[0-9]+@[0-9]+,[0-9]+$ || ( -n $viewport && $seen != "$viewport" ) ]]; then
+                echo "Unmatched Activity viewport: expected '$viewport', got '$seen'." >&2
+                exit 1
+            fi
+            viewport=$seen
+        done
+        arms=(sqlite checkpoint)
+    done
+    exit 0
+fi
 if [[ $check == checkpoint-dispatch ]]; then
     # Start each condition from the same bytes and revision; reverse the order for W2.
     phases=(cost-save-label cost-save-settled)

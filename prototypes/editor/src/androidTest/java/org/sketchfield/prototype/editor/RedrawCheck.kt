@@ -27,6 +27,7 @@ import kotlin.math.min
 open class RedrawCheck : Instrumentation() {
     private var mode = "redraw"
     private var size = 0
+    private var backend: String? = null
     private var recoveryFence: String? = null
     private var killedPid: String? = null
 
@@ -38,6 +39,7 @@ open class RedrawCheck : Instrumentation() {
         super.onCreate(arguments)
         mode = arguments?.getString("check") ?: "redraw"
         size = arguments?.getString("size")?.toIntOrNull() ?: 0
+        backend = arguments?.getString("backend")
         recoveryFence = arguments?.getString("fence")
         killedPid = arguments?.getString("killedPid")
         start()
@@ -86,6 +88,7 @@ open class RedrawCheck : Instrumentation() {
                     checkCheckpointCost(mode, size) { sendStatus(0, message(it)) }
                 "storage-write" -> checkStorageWrites(targetContext) { sendStatus(0, message(it)) }
                 "sqlite-dispatch" -> checkSqliteDispatch { sendStatus(0, message(it)) }
+                "sqlite-activity-cost" -> checkSqliteActivityCost(size, checkNotNull(backend)) { sendStatus(0, message(it)) }
                 "sqlite-recovery-cut", "sqlite-recovery-open" ->
                     checkSqliteRecovery(mode == "sqlite-recovery-cut", checkNotNull(recoveryFence), killedPid?.toInt()) {
                         sendStatus(0, message(it))
@@ -231,16 +234,19 @@ open class RedrawCheck : Instrumentation() {
         return { x, y -> Point(sheet.left + unit * x, sheet.top + unit * y) }
     }
 
+    /** Return the offered DOWN/UP event times so callers can check the exact saved samples. */
     internal fun contact(tool: Int, from: Point, to: Point = from, via: Point? = null,
-                        downButtons: Int = 0, afterButtons: Int = downButtons, beforeLift: () -> Unit = {}) {
+                        downButtons: Int = 0, afterButtons: Int = downButtons,
+                        beforeInjectUp: () -> Unit = {}, beforeLift: () -> Unit = {}): Pair<Long, Long> {
         val down = SystemClock.uptimeMillis()
-        send(down, MotionEvent.ACTION_DOWN, tool, from, buttons = downButtons)
+        val start = send(down, MotionEvent.ACTION_DOWN, tool, from, buttons = downButtons)
         if (via != null) send(down, MotionEvent.ACTION_MOVE, tool, via, buttons = afterButtons)
         beforeLift()
-        send(down, MotionEvent.ACTION_UP, tool, to, buttons = afterButtons)
+        val end = send(down, MotionEvent.ACTION_UP, tool, to, buttons = afterButtons, beforeInject = beforeInjectUp)
+        return start to end
     }
 
-    internal fun tap(button: Rect) = contact(FINGER, Point(button.centerX(), button.centerY()))
+    internal fun tap(button: Rect) { contact(FINGER, Point(button.centerX(), button.centerY())) }
 
     internal fun movePair(a: Point, b: Point, nextA: Point, nextB: Point) {
         val down = SystemClock.uptimeMillis()
@@ -252,10 +258,14 @@ open class RedrawCheck : Instrumentation() {
         send(down, MotionEvent.ACTION_UP, FINGER, nextA)
     }
 
-    private fun send(down: Long, action: Int, tool: Int, vararg points: Point, buttons: Int = 0) {
+    private fun send(down: Long, action: Int, tool: Int, vararg points: Point, buttons: Int = 0,
+                     beforeInject: () -> Unit = {}): Long {
         val event = motion(down, action, Array(points.size) { Pointer(it + 3, tool, points[it]) }, buttons)
         try {
+            val time = event.eventTime
+            beforeInject()
             sendPointerSync(event)
+            return time
         } finally {
             event.recycle()
         }

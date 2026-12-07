@@ -33,6 +33,14 @@ Menus, Undo, navigation, layout/focus/lifecycle changes, unexpected pointers or 
 
 The API 31 `FastInkCheck` test crosses the former 200 ms idle boundary with a recontact at 250 ms. The prior build restarts the display session; the revised build retains both strokes for one Android repair. It also checks that a stationary lift keeps the exact saved input without submitting an extra firmware point, and that a colored Android draft is visible before lift with a dirty-rectangle request. These checks do not establish that the panel presents STOP/repaint without a flash or that black live widths match at lift.
 
+## Retained Highlighter and Pencil experiment
+
+Add `-PbooxRetainedInk=true` to the BOOX build command to enable the candidate. Omit it for the control. The candidate retains an opaque raster of the committed page under the existing incremental transparent stroke layer. Subsequent MOVE posts compose the new layer against those same underlying pixels instead of replaying older strokes. At lift it folds the stroke into the cached page only after the editable append is accepted. It still stores every sample. A small UP batch is compared with the prior draft: if it did not change the layer, there is no new post. Genuine movement, changes in coverage/opacity, or an uncertain comparison can still post. The visual cache is not a save acknowledgment.
+
+The opaque raster is capped at about 20 MiB in addition to the existing draft allocation. A new document revision or viewport can require a fresh replay, and the first translucent contact builds the base on demand. Surface replacement clears it. Undo, erase and other tools still have vector replay, and allocation failure falls back to the existing renderer. The firmware Pressure pen and Fineliner command paths are unchanged.
+
+`FastInkCheck` in the candidate verifies the stationary no-post lift, movement at UP, overlap against old ink, no per-MOVE base replay, Cancel, Undo, and saved SQLite reopen. PixelCopy and the Canvas reference allow for holder color quantization; neither measures panel latency. For the tablet A/B, run the panel patch below first with the control. Then compare the same colored Highlighter and Pencil on the same drawing and refresh mode, including the **first** contact and a rapid burst of subsequent contacts. Inspect `retainedBuilds`, `retainedLifts`, `unchangedLifts`, and `scenePosts` via `sf-pen`. The camera, not these counters, establishes moving-tip lag and any visible change at lift. Install each APK with `-r` and use disposable sketches.
+
 ## Check on the tablet
 
 Use a disposable named sketch. With the nib **still moving**, does a line follow it more closely than in the installed Android build? Does the live line widen with increasing pressure before lift? Does it settle in the same position without a second mark or a visible width jump? Pan away and back, Undo once, and wait for **Saved**. A line that first appears at lift fails the live-ink gate.
@@ -40,3 +48,21 @@ Use a disposable named sketch. With the nib **still moving**, does a line follow
 For a request record, inspect the named Activity with
 `adb -s "$SERIAL" shell dumpsys activity org.sketchfield.prototype.editor/.NamedEditorActivity sf-pen`.
 Look for `capability=SDM-pressure-handwriting`, `backend=boox-direct`, and `reason=lift-held` plus `active=true contact=false` between strokes. The next contact in the burst should issue `moveTo`/`quadTo`/`penUp` but no new START, and should not increment `fallbackTips`. On idle, look for `reason=idle`, `active=false`, and a STOP. Check `scenePosts` and `partialPosts`: the latter counts dirty-rectangle requests, not pixels repainted by the panel. Write several quick strokes: the earlier mark must remain visible during the next one, and all marks must survive the idle replay and pan away/back. Fallback is identified separately. There are no sample coordinates or per-MOVE or per-lift log messages. Use `dumpsys` to inspect the counters. Compare against observation of the **physical panel**; an emulator, screenshot or nonzero counter cannot confirm hardware ink.
+
+### Panel patch: can Android update during firmware drawing?
+
+Build the two APKs above. On the intended tablet, use `adb -s "$SERIAL" install -r` for the debug app (`prototypes/editor/build/outputs/apk/debug/editor-debug.apk`) and its test APK (`prototypes/editor/build/outputs/apk/androidTest/debug/editor-debug-androidTest.apk`). Do not clear app data. This test creates one disposable sketch per run; don't use it on a working page. Record the tablet model, firmware, and current refresh mode; leave the mode the same for both runs.
+
+In one terminal watch `adb -s "$SERIAL" logcat -s SketchfieldPanelPatch:I`. In another, run each arm separately:
+
+```sh
+app=org.sketchfield.prototype.editor
+adb -s "$SERIAL" shell am instrument -w -e panel sheet "$app.test/$app.FastInkCheck"
+adb -s "$SERIAL" shell am instrument -w -e panel overlay "$app.test/$app.FastInkCheck"
+```
+
+1. Film the upper-left patch and the pen tip. Keep the pen off the sheet during `BASELINE` (three alternating patches). The patch has a light/dark half and a blue/red half. Include the timestamped terminal in the recording if comparing delays; that only gives a coarse reference.
+2. At `DRAW NOW`, move the pen continuously in the lower half for about five seconds. Use one contact and stay away from the patch and sheet edges. Verify that the black line visibly follows the moving nib; an SDK request alone is not a valid firmware control. Four patch changes are submitted during that contact.
+3. At `LIFT NOW`, lift and keep filming through STOP. No more patches are submitted during that interval. Record which changes appeared before lift, which first appeared after STOP, and whether hue or unrelated pixels changed. The test also checks that the one editable stroke reaches **Saved**.
+
+`sheet` writes a small dirty rectangle into the existing pen host. `overlay` writes the same pre-rendered pixels into a separate Android surface at the same location. The test logs lock/post times and uses `PixelCopy` to check the source buffer. Neither is evidence of physical presentation, and a widened holder clip or changed pen contact invalidates the arm. If both arms show prompt baseline updates but only show drawing-phase changes after STOP, don't assume an Android layer can coexist with firmware drawing. If the overlay works during drawing, repeat with an overlapping patch before relying on it: this test deliberately avoids overlap. If the baseline itself is slow or loses hue, test the panel update policy before investing in a custom compositor. No result changes backend selection.

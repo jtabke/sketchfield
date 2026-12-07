@@ -300,7 +300,8 @@ private class DirectPen(private val sheet: EditorSheet, private val selection: D
         " scenePosts=${scene?.posts ?: 0} partialPosts=${scene?.partialRequests ?: 0}" +
         " startReq=$starts moveToReq=$firsts quadReq=$points upReq=$ups stopReq=$stops" +
         " fallbackTips=$fallbackTips" +
-        " androidLifts=$androidLifts finalOwner=android panel=unverified"
+        " androidLifts=$androidLifts finalOwner=android panel=unverified" +
+        (scene?.retained?.let { " retainedBuilds=${it.builds} retainedLifts=${it.promotions} unchangedLifts=${it.unchangedLifts}" } ?: "")
 
     private companion object {
         const val TAG = "SketchfieldDirectPen"

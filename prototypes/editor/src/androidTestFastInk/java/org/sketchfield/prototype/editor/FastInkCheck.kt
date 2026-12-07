@@ -10,6 +10,7 @@ import android.os.Bundle
 import android.os.Handler
 import android.os.HandlerThread
 import android.os.SystemClock
+import android.util.Log
 import android.view.InputDevice
 import android.view.KeyEvent
 import android.view.MotionEvent
@@ -21,18 +22,36 @@ import java.util.concurrent.TimeUnit
 import android.view.accessibility.AccessibilityNodeInfo
 import android.widget.TextView
 import java.util.concurrent.FutureTask
+import org.sketchfield.core.ink.InkColor
+import org.sketchfield.core.ink.InkStyle
+import org.sketchfield.core.ink.PenSize
 
 /** Real named editor and storage; a synchronous recording edge, not a simulated panel. */
 class FastInkCheck : Instrumentation() {
-    override fun onCreate(arguments: Bundle?) { super.onCreate(arguments); start() }
+    private var panel: String? = null
+
+    override fun onCreate(arguments: Bundle?) {
+        super.onCreate(arguments)
+        panel = arguments?.getString("panel")
+        start()
+    }
 
     override fun onStart() {
         try {
-            checkBatchCapture()
-            checkFlow()
-            finish(Activity.RESULT_OK, Bundle().apply {
-                putString("stream", "PASS: SDK linkage; pressure history; recontact on isolated ink surface; colored native requests; incremental translucent preview; Saved during ownership; partial replay; lifecycle/error cleanup; SQLite reopen (no panel)\n")
-            })
+            val result = when (panel) {
+                null -> {
+                    checkBatchCapture()
+                    checkFlow()
+                    if (BuildConfig.BOOX_RETAINED_INK) checkRetainedInk()
+                    "PASS: SDK linkage; pressure history; color patch buffers; recontact on isolated ink surface; colored native requests; incremental translucent preview; Saved during ownership; partial replay; lifecycle/error cleanup; SQLite reopen; retained=${BuildConfig.BOOX_RETAINED_INK} (no panel)"
+                }
+                "sheet", "overlay" -> {
+                    checkPanelPatch(separate = panel == "overlay")
+                    "PASS: Android patch buffers verified ($panel); review the physical panel recording separately"
+                }
+                else -> error("Use -e panel sheet or -e panel overlay")
+            }
+            finish(Activity.RESULT_OK, Bundle().apply { putString("stream", "$result\n") })
         } catch (e: Throwable) {
             finish(Activity.RESULT_CANCELED, Bundle().apply { putString("stream", "FAIL: ${e.stackTraceToString()}\n") })
         }
@@ -101,25 +120,118 @@ class FastInkCheck : Instrumentation() {
         sheet.hasWindowFocus() && sheet.penDiagnostics()?.contains("active=false contact=false frameReady=true") == true
     } }
 
+    private fun openDisposable(title: String, launch: Boolean = true): NamedEditorActivity {
+        if (launch) {
+            val launcher = checkNotNull(targetContext.packageManager.getLaunchIntentForPackage(targetContext.packageName))
+            check(launcher.component?.className == SketchbookActivity::class.java.name)
+            startActivitySync(launcher.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+        }
+        val named = addMonitor(NamedEditorActivity::class.java.name, null, false)
+        click(R.string.sketchbook_new)
+        val field = awaitNode { it.className == "android.widget.EditText" }
+        check(field.performAction(AccessibilityNodeInfo.ACTION_SET_TEXT, Bundle().apply {
+            putCharSequence(AccessibilityNodeInfo.ACTION_ARGUMENT_SET_TEXT_CHARSEQUENCE, title)
+        }))
+        click(R.string.sketchbook_create)
+        return (checkNotNull(waitForMonitorWithTimeout(named, 8_000)) as NamedEditorActivity).also { editor ->
+            waitFor { main { editor.findViewById<EditorSheet>(R.id.sheet).page.document != null } }
+        }
+    }
+
+    private fun verifyPatch(patch: PanelPatch, index: Int) {
+        val bitmap = Bitmap.createBitmap(8, 8, Bitmap.Config.ARGB_8888)
+        try {
+            waitFor(2_000) {
+                val copied = CountDownLatch(1)
+                var matching = false
+                main { patch.copy(bitmap) { matching = it && patch.matches(bitmap, index); copied.countDown() } }
+                check(copied.await(1, TimeUnit.SECONDS)) { "PixelCopy did not respond" }
+                matching
+            }
+        } finally { bitmap.recycle() }
+    }
+
+    private fun panelNote(message: String) { Log.i("SketchfieldPanelPatch", message) }
+
+    private fun checkPanelPatch(separate: Boolean) {
+        val editor = openDisposable("Panel patch ${if (separate) "overlay" else "sheet"} ${System.currentTimeMillis()}")
+        val sheet = editor.findViewById<EditorSheet>(R.id.sheet)
+        fun state() = checkNotNull(sheet.penDiagnostics())
+        main {
+            check(state().contains("backend=boox-direct")) { "Requires the actual BOOX direct backend: ${state()}" }
+            // Use the same contact in both arms without writing the user's tool preferences.
+            sheet.page.apply {
+                penStyle = InkStyle.FINELINER
+                inkColor = InkColor.BLACK
+                penSize = PenSize.MEDIUM
+                lineTool = false
+                recognizeShapes = false
+                eraseWithNib = false
+                partialErase = false
+            }
+        }
+        ready(sheet)
+        val patch = main { PanelPatch(sheet, separate) }
+        try {
+            waitFor { main { patch.ready } }
+            ready(sheet)
+            fun pulse(phase: String, index: Int, ownership: String, epoch: String? = null) {
+                val (start, end) = main {
+                    val before = state()
+                    check(ownership in before && (epoch == null || " $epoch " in before)) {
+                        "Contact or ownership changed during $phase; discard trial: $before"
+                    }
+                    patch.post(index)
+                }
+                panelNote("phase=$phase frame=$index lockStartMs=$start postedMs=$end")
+                verifyPatch(patch, index)
+                panelNote("phase=$phase frame=$index pixelCopy=match atMs=${SystemClock.uptimeMillis()}")
+            }
+            val idle = "active=false contact=false"
+            val drawing = "active=true contact=true"
+            panelNote("BASELINE: film the upper-left patch; keep the pen off the sheet")
+            for (i in 0..2) {
+                pulse("idle", i % 2, idle)
+                SystemClock.sleep(850)
+            }
+            panelNote("DRAW NOW: keep the pen moving in the lower half for about five seconds, away from the patch")
+            waitFor(45_000) { main { drawing in state() } }
+            val epoch = main { state().split(' ').single { it.startsWith("epoch=") } }
+            repeat(4) { i ->
+                SystemClock.sleep(850)
+                pulse("drawing", (i + 1) % 2, drawing, epoch)
+            }
+            panelNote("LIFT NOW: keep filming through lift and the idle STOP; no more patches are posted")
+            waitFor(30_000) { main { idle in state() } }
+            main {
+                check("reason=idle" in state() && " $epoch " in state()) { "Not a normal STOP: ${state()}" }
+                check(sheet.page.document?.strokeCount == 1) { "Expected one committed stroke" }
+            }
+            panelNote("STOP observed atMs=${SystemClock.uptimeMillis()}")
+            waitSaved(editor)
+            SystemClock.sleep(1_000)
+        } finally { main { sheet.cancelGesture(); patch.close() } }
+    }
+
     private fun checkFlow() {
         val edge = Edge()
         val factory = selectDirectPen
         main { selectDirectPen = { DirectSelection("injected", edge) } }
         try {
-            val launcher = checkNotNull(targetContext.packageManager.getLaunchIntentForPackage(targetContext.packageName))
-            check(launcher.component?.className == SketchbookActivity::class.java.name)
-            startActivitySync(launcher.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
-            val named = addMonitor(NamedEditorActivity::class.java.name, null, false)
-            click(R.string.sketchbook_new)
             val title = "Direct pen check"
-            val field = awaitNode { it.className == "android.widget.EditText" }
-            check(field.performAction(AccessibilityNodeInfo.ACTION_SET_TEXT, Bundle().apply {
-                putCharSequence(AccessibilityNodeInfo.ACTION_ARGUMENT_SET_TEXT_CHARSEQUENCE, title)
-            }))
-            click(R.string.sketchbook_create)
-            val editor = checkNotNull(waitForMonitorWithTimeout(named, 8_000)) as NamedEditorActivity
+            val editor = openDisposable(title)
             val sheet = editor.findViewById<EditorSheet>(R.id.sheet)
-            waitFor { main { sheet.page.document != null } } // A fresh sketch is New, not Saved.
+            for (separate in listOf(false, true)) {
+                ready(sheet)
+                val patch = main { PanelPatch(sheet, separate) }
+                try {
+                    waitFor { main { patch.ready } }
+                    repeat(2) { i ->
+                        main { patch.post(i) }
+                        verifyPatch(patch, i)
+                    }
+                } finally { main { patch.close() } }
+            }
             ready(sheet)
             main {
                 check(editor.namedSketch?.storage == Sketchbook.Storage.SQLITE && sheet.page.front == null)
@@ -360,6 +472,132 @@ class FastInkCheck : Instrumentation() {
         } finally { main { selectDirectPen = factory } }
     }
 
+    private fun checkRetainedInk() {
+        // The preceding check demonstrates reopening the real sketch. Return to the launcher.
+        sendKeyDownUpSync(KeyEvent.KEYCODE_BACK)
+        val factory = selectDirectPen
+        val edge = Edge()
+        main { selectDirectPen = { DirectSelection("injected", edge) } }
+        try {
+            val title = "Retained pixels check"
+            val editor = openDisposable(title, launch = false)
+            val sheet = editor.findViewById<EditorSheet>(R.id.sheet)
+            fun cache() = checkNotNull(scene(sheet).retained)
+            fun down(x: Float, y: Float, pressure: Float = .5f): Long = SystemClock.uptimeMillis().also {
+                tip(sheet, it, MotionEvent.ACTION_DOWN, x, y, pressure)
+            }
+            ready(sheet)
+            main {
+                sheet.page.inkColor = InkColor.RED
+                val at = down(130f, 95f)
+                tip(sheet, at, MotionEvent.ACTION_UP, 130f, 250f)
+            }
+            waitSaved(editor)
+            ready(sheet)
+            val crossing = surfacePixel(sheet, 130, 140)
+            val contact = main {
+                sheet.page.penStyle = InkStyle.HIGHLIGHTER
+                sheet.page.inkColor = InkColor.BLACK
+                down(90f, 140f).also { tip(sheet, it, MotionEvent.ACTION_MOVE, 170f, 140f) }
+            }
+            ready(sheet)
+            val live = surfacePixel(sheet, 110, 140)
+            check(live != Color.WHITE && surfacePixel(sheet, 130, 140) != crossing)
+            val beforeLift = main {
+                check(cache().builds == 1L)
+                // Cross the same pass and fully cover the eventual lift cap, including its
+                // antialiased edges. Merely repeating an edge sample can change its coverage.
+                tip(sheet, contact, MotionEvent.ACTION_MOVE, 170f, 138f)
+                tip(sheet, contact, MotionEvent.ACTION_MOVE, 90f, 138f)
+                tip(sheet, contact, MotionEvent.ACTION_MOVE, 90f, 142f)
+                tip(sheet, contact, MotionEvent.ACTION_MOVE, 170f, 142f)
+                tip(sheet, contact, MotionEvent.ACTION_MOVE, 110f, 140f)
+                scene(sheet).posts
+            }
+            ready(sheet)
+            check(surfacePixel(sheet, 110, 140) == live)
+            main {
+                check(cache().builds == 1L && scene(sheet).posts > beforeLift)
+                val posts = scene(sheet).posts
+                tip(sheet, contact, MotionEvent.ACTION_UP, 110f, 140f)
+                check(scene(sheet).ready && scene(sheet).posts == posts && cache().unchangedLifts == 1L) {
+                    "Stationary lift: ${sheet.penDiagnostics()} beforePosts=$posts " +
+                        "promotions=${cache().promotions} unchanged=${cache().unchangedLifts}"
+                }
+                check(cache().promotions == 1L && sheet.page.document!![1].samples.size == 8)
+            }
+            waitSaved(editor)
+            assertReplayPixels(sheet, android.graphics.Rect(80, 125, 180, 155))
+
+            val pencil = main {
+                sheet.page.penStyle = InkStyle.PENCIL
+                sheet.page.inkColor = InkColor.RED
+                down(90f, 210f, .8f).also {
+                    tip(sheet, it, MotionEvent.ACTION_MOVE, 170f, 210f, .2f)
+                    tip(sheet, it, MotionEvent.ACTION_MOVE, 125f, 210f, .6f)
+                }
+            }
+            ready(sheet)
+            val pencilBefore = surfacePixel(sheet, 110, 210)
+            check(pencilBefore != Color.WHITE && surfacePixel(sheet, 190, 210) == Color.WHITE)
+            main {
+                tip(sheet, pencil, MotionEvent.ACTION_UP, 195f, 210f, .4f)
+                check(!scene(sheet).ready && cache().promotions == 2L && cache().builds == 1L)
+                check(sheet.page.document!![2].samples.map { it.pressure } == listOf(.8f, .2f, .6f, .4f))
+            }
+            ready(sheet)
+            waitSaved(editor)
+            check(surfacePixel(sheet, 110, 210) == pencilBefore && surfacePixel(sheet, 190, 210) != Color.WHITE)
+            assertReplayPixels(sheet, android.graphics.Rect(80, 203, 201, 217))
+
+            val cancel = main { down(90f, 190f).also { tip(sheet, it, MotionEvent.ACTION_MOVE, 170f, 190f) } }
+            ready(sheet)
+            check(surfacePixel(sheet, 110, 190) != Color.WHITE)
+            main { tip(sheet, cancel, MotionEvent.ACTION_CANCEL, 170f, 190f) }
+            ready(sheet)
+            check(surfacePixel(sheet, 110, 190) == Color.WHITE && surfacePixel(sheet, 110, 210) == pencilBefore)
+            main { editor.findViewById<View>(R.id.undo).performClick() }
+            ready(sheet)
+            waitSaved(editor)
+            check(surfacePixel(sheet, 110, 210) == Color.WHITE && surfacePixel(sheet, 110, 140) == live)
+            sendKeyDownUpSync(KeyEvent.KEYCODE_BACK)
+            val reopened = addMonitor(NamedEditorActivity::class.java.name, null, false)
+            click(title)
+            val recovered = checkNotNull(waitForMonitorWithTimeout(reopened, 8_000)) as NamedEditorActivity
+            waitSaved(recovered)
+            val newSheet = recovered.findViewById<EditorSheet>(R.id.sheet)
+            ready(newSheet)
+            check(main { newSheet.page.document?.strokeCount == 2 && newSheet.page.document?.get(1)?.style == InkStyle.HIGHLIGHTER })
+            assertReplayPixels(newSheet, android.graphics.Rect(80, 125, 180, 155))
+            check(surfacePixel(newSheet, 110, 140) == live)
+        } finally { main { selectDirectPen = factory } }
+    }
+
+    private fun assertReplayPixels(sheet: EditorSheet, region: android.graphics.Rect) {
+        val actual = Bitmap.createBitmap(region.width(), region.height(), Bitmap.Config.ARGB_8888)
+        val expected = Bitmap.createBitmap(region.width(), region.height(), Bitmap.Config.ARGB_8888)
+        val copied = CountDownLatch(1)
+        var result = -1
+        try {
+            main {
+                val reference = Canvas(expected)
+                reference.drawColor(Color.WHITE)
+                reference.translate(-region.left.toFloat(), -region.top.toFloat())
+                sheet.page.draw(reference, showDraft = false)
+                PixelCopy.request(scene(sheet), region, actual, { result = it; copied.countDown() }, Handler(sheet.context.mainLooper))
+            }
+            check(copied.await(3, TimeUnit.SECONDS) && result == PixelCopy.SUCCESS)
+            for (y in 0 until region.height()) for (x in 0 until region.width()) {
+                val a = actual.getPixel(x, y)
+                val e = expected.getPixel(x, y)
+                fun within(channel: (Int) -> Int) = kotlin.math.abs(channel(a) - channel(e)) <= 8
+                check(within(Color::red) && within(Color::green) && within(Color::blue)) {
+                    "Retained pixel differs from vector replay at (${region.left + x}, ${region.top + y}): ${a.toUInt().toString(16)} != ${e.toUInt().toString(16)}"
+                }
+            }
+        } finally { actual.recycle(); expected.recycle() }
+    }
+
     private fun org.sketchfield.core.document.StrokeDocument.singleStrokeXs(): List<Double> {
         check(strokeCount == 1)
         return this[0].samples.map { it.x }
@@ -446,8 +684,8 @@ class FastInkCheck : Instrumentation() {
         waitFor { found = uiAutomation.rootInActiveWindow?.let(::find); found != null }
         return checkNotNull(found)
     }
-    private fun waitFor(predicate: () -> Boolean) {
-        val deadline = SystemClock.uptimeMillis() + 8_000
+    private fun waitFor(timeoutMs: Long = 8_000, predicate: () -> Boolean) {
+        val deadline = SystemClock.uptimeMillis() + timeoutMs
         while (!predicate()) {
             check(SystemClock.uptimeMillis() < deadline) { "Timed out waiting for Sketchbook state" }
             SystemClock.sleep(25)

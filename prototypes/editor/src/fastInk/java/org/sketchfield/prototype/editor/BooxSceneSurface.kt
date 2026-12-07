@@ -21,6 +21,7 @@ internal class BooxSceneSurface(
     private val dirty = Rect()
     private var queued = false
     private var disabled = false
+    val retained = if (BuildConfig.BOOX_RETAINED_INK) RetainedInkPage(sheet.page) else null
     var posts = 0L
         private set
     var partialRequests = 0L
@@ -32,20 +33,36 @@ internal class BooxSceneSurface(
     init {
         importantForAccessibility = IMPORTANT_FOR_ACCESSIBILITY_NO
         holder.addCallback(this)
+        if (retained != null) sheet.page.retainTranslucentLift = ::promote
+    }
+
+    private fun pixels(bounds: InkBounds): Rect {
+        val camera = sheet.page.camera
+        val l = bounds.left; val t = bounds.top; val r = bounds.right; val b = bounds.bottom
+        val x = floatArrayOf(camera.viewX(l, t), camera.viewX(l, b), camera.viewX(r, t), camera.viewX(r, b))
+        val y = floatArrayOf(camera.viewY(t, l), camera.viewY(t, r), camera.viewY(b, l), camera.viewY(b, r))
+        return Rect(floor(x.min() - 2).toInt(), floor(y.min() - 2).toInt(),
+            ceil(x.max() + 2).toInt(), ceil(y.max() + 2).toInt()).also {
+            if (!it.intersect(0, 0, width, height)) it.setEmpty()
+        }
     }
 
     fun change(bounds: InkBounds? = null) {
         if (bounds == null) full = true
-        else if (!full) {
-            val camera = sheet.page.camera
-            val l = bounds.left; val t = bounds.top; val r = bounds.right; val b = bounds.bottom
-            val x = floatArrayOf(camera.viewX(l, t), camera.viewX(l, b), camera.viewX(r, t), camera.viewX(r, b))
-            val y = floatArrayOf(camera.viewY(t, l), camera.viewY(t, r), camera.viewY(b, l), camera.viewY(b, r))
-            val pixels = Rect(floor(x.min() - 2).toInt(), floor(y.min() - 2).toInt(),
-                ceil(x.max() + 2).toInt(), ceil(y.max() + 2).toInt())
-            if (pixels.intersect(0, 0, width, height)) dirty.union(pixels)
-        }
+        else if (!full) dirty.union(pixels(bounds))
         schedule()
+    }
+
+    private val matchesSheetSize get() = width == sheet.width && height == sheet.height
+
+    private fun promote(before: Long, start: Int): Boolean {
+        if (disabled || !available || !allowed() || !matchesSheetSize) return false
+        val page = sheet.page
+        return checkNotNull(retained).promote(before, start, width, height,
+            pixels(page.translucentBounds()), pixels(page.translucentBounds(start))) {
+            if (!full) dirty.union(it)
+            schedule()
+        }
     }
 
     fun schedule() {
@@ -59,6 +76,8 @@ internal class BooxSceneSurface(
 
     fun disable() {
         disabled = true
+        if (retained != null) sheet.page.retainTranslucentLift = null
+        retained?.clear()
         cancelFrame()
         holder.removeCallback(this)
         visibility = GONE
@@ -69,6 +88,7 @@ internal class BooxSceneSurface(
     override fun surfaceChanged(holder: SurfaceHolder, format: Int, width: Int, height: Int) {
         cancelFrame()
         available = false
+        retained?.clear()
         lost()
         available = width > 0 && height > 0
         change()
@@ -78,6 +98,7 @@ internal class BooxSceneSurface(
         available = false
         cancelFrame()
         full = true
+        retained?.clear()
         lost()
     }
 
@@ -93,8 +114,10 @@ internal class BooxSceneSurface(
         try {
             val canvas = checkNotNull(holder.lockCanvas(request)) { "No ink surface canvas" }
             try {
-                canvas.drawColor(Color.WHITE) // Applies only to the clip actually returned by the holder.
-                sheet.drawScene(canvas)
+                if (!matchesSheetSize || retained?.draw(canvas, width, height) != true) {
+                    canvas.drawColor(Color.WHITE) // Applies only to the clip actually returned by the holder.
+                    sheet.drawScene(canvas)
+                }
             } finally { holder.unlockCanvasAndPost(canvas) }
             if (request != null) partialRequests++
             full = false

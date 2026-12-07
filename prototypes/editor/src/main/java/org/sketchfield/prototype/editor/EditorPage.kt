@@ -1,6 +1,7 @@
 package org.sketchfield.prototype.editor
 
 import android.graphics.Canvas
+import android.graphics.Rect
 import android.os.Build
 import android.view.MotionEvent
 import android.view.View
@@ -68,6 +69,8 @@ internal class EditorPage(private val view: View, val redraw: () -> Unit) {
     var commitEdit: ((StrokeDocument) -> Unit) -> Unit = {}
     var redrawDamage: ((InkBounds) -> Unit)? = null
     var canRepairDraft: () -> Boolean = { false }
+    // Optional surface optimization. Called only after an editable append has been accepted.
+    var retainTranslucentLift: ((beforeRevision: Long, terminalStart: Int) -> Boolean)? = null
 
     private fun repaint(bounds: InkBounds) = redrawDamage?.invoke(bounds) ?: redraw()
 
@@ -91,6 +94,15 @@ internal class EditorPage(private val view: View, val redraw: () -> Unit) {
     private var penId = MotionEvent.INVALID_POINTER_ID
     private var penTool = MotionEvent.TOOL_TYPE_UNKNOWN
     val hasPenContact get() = penId != MotionEvent.INVALID_POINTER_ID
+    val hasTranslucentDraft get() = live.isNotEmpty() && !drawingLine && !drawingShape && draftStyle.isTranslucent
+
+    fun translucentBounds(start: Int = 0) = BasicPen.bounds(live.subList(maxOf(0, start - 1), live.size), draftSize, draftStyle)
+
+    fun drawTranslucentDraft(canvas: Canvas) =
+        translucentDraft.draw(canvas, view.width, view.height, live, draftSize, draftStyle, draftColor)
+
+    fun translucentTerminalChanges(start: Int, pixels: Rect) =
+        translucentDraft.appendChanges(view.width, view.height, live, start, draftSize, draftStyle, draftColor, pixels)
 
     private val hasSheetArea get() = view.isLaidOut && view.width > 0 && view.height > 0
 
@@ -206,6 +218,7 @@ internal class EditorPage(private val view: View, val redraw: () -> Unit) {
             if (drawingShape) updateHold(ending)
             if (ending) {
                 val before = doc.revision
+                val count = doc.strokeCount
                 val preview = sweep?.previewBounds
                 commitEdit { document ->
                     val fitted = shape
@@ -215,7 +228,9 @@ internal class EditorPage(private val view: View, val redraw: () -> Unit) {
                         else -> document.addStroke(draft(), draftSize, draftStyle, draftColor)
                     }
                 }
-                // The UP batch belongs to the same final frame that removes the Android overlay.
+                val retained = document === doc && doc.revision == before + 1 && doc.strokeCount == count + 1 &&
+                    hasTranslucentDraft && retainTranslucentLift?.invoke(before, start) == true
+                // Always keep the UP batch in the document, even if it did not change displayed pixels.
                 front?.finish()
                 if (draftStyle.isTranslucent) translucentDraft.reset()
                 live.clear()
@@ -226,8 +241,10 @@ internal class EditorPage(private val view: View, val redraw: () -> Unit) {
                 penId = MotionEvent.INVALID_POINTER_ID
                 eraser = null
                 if (doc.revision != before) {
-                    previous?.let(::repaint) // The final endpoint may move away from the last preview.
-                    redrawEdit(before)
+                    if (!retained) {
+                        previous?.let(::repaint) // The final endpoint may move away from the last preview.
+                        redrawEdit(before)
+                    }
                 } else if (sweep != null) preview?.let(::repaint)
                 else if (changed) redraw()
             } else if (front?.active == true) {
@@ -368,9 +385,7 @@ internal class EditorPage(private val view: View, val redraw: () -> Unit) {
             pen.draw(canvas, visible)
         }
         if (showDraft && live.isNotEmpty()) {
-            val appendOnly = !drawingLine && !drawingShape
-            val cached = appendOnly && draftStyle.isTranslucent &&
-                translucentDraft.draw(canvas, view.width, view.height, live, draftSize, draftStyle, draftColor)
+            val cached = hasTranslucentDraft && drawTranslucentDraft(canvas)
             if (!cached) pen.draw(canvas, draft(), draftSize, style = draftStyle, color = draftColor)
         }
     }

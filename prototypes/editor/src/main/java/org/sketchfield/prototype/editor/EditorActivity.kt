@@ -413,6 +413,9 @@ open class EditorActivity : Activity() {
     }
 
     override fun dump(prefix: String, fd: FileDescriptor?, writer: PrintWriter, args: Array<out String>?) {
+        if (args?.firstOrNull() == "sf-ink-timing" && ::sheet.isInitialized) {
+            sheet.inkTimingDiagnostics()?.let { writer.print(it); return }
+        }
         if (args?.firstOrNull() == "sf-pen" && ::sheet.isInitialized) {
             sheet.penDiagnostics()?.let { writer.println(it); return }
         }

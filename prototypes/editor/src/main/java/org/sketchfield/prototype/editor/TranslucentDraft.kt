@@ -5,13 +5,14 @@ import android.graphics.Canvas
 import android.graphics.Color
 import android.graphics.Paint
 import android.graphics.Rect
+import org.sketchfield.prototype.editor.InkStageTimings.Stage.DRAFT_RASTER
 import org.sketchfield.core.ink.InkColor
 import org.sketchfield.core.ink.InkStyle
 import org.sketchfield.core.ink.PenSize
 import org.sketchfield.core.ink.StrokeSample
 
 /** Reuse one bounded software buffer for the active append-only translucent contact. */
-internal class TranslucentDraft(private val pen: CanvasPen) {
+internal class TranslucentDraft(private val pen: CanvasPen, private val timings: () -> InkStageTimings?) {
     private var raster: Bitmap? = null
     private var target: Canvas? = null
     private var applied = 0
@@ -49,6 +50,14 @@ internal class TranslucentDraft(private val pen: CanvasPen) {
     }
 
     private fun update(width: Int, height: Int, samples: List<StrokeSample>, size: PenSize,
+        style: InkStyle, color: InkColor): Bitmap? {
+        val existing = raster
+        if (existing != null && existing.width == width && existing.height == height && applied == samples.size &&
+            applied != 0) return existing
+        return timings().measure(DRAFT_RASTER) { rasterize(width, height, samples, size, style, color) }
+    }
+
+    private fun rasterize(width: Int, height: Int, samples: List<StrokeSample>, size: PenSize,
         style: InkStyle, color: InkColor): Bitmap? {
         if (width <= 0 || height <= 0 || width.toLong() * height > MAX_PIXELS || samples.isEmpty()) return null
         var bitmap = raster

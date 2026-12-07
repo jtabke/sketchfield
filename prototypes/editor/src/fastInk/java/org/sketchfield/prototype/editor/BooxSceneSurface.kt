@@ -5,6 +5,11 @@ import android.graphics.Rect
 import android.view.SurfaceHolder
 import android.view.SurfaceView
 import org.sketchfield.core.ink.InkBounds
+import org.sketchfield.prototype.editor.InkStageTimings.Stage.FRAME_DRAW
+import org.sketchfield.prototype.editor.InkStageTimings.Stage.FRAME_WAIT
+import org.sketchfield.prototype.editor.InkStageTimings.Stage.HOLDER_LOCK
+import org.sketchfield.prototype.editor.InkStageTimings.Stage.HOLDER_POST
+import org.sketchfield.prototype.editor.InkStageTimings.Stage.RETAINED_LIFT
 import kotlin.math.ceil
 import kotlin.math.floor
 
@@ -21,18 +26,25 @@ internal class BooxSceneSurface(
     private val dirty = Rect()
     private var queued = false
     private var disabled = false
-    val retained = if (BuildConfig.BOOX_RETAINED_INK) RetainedInkPage(sheet.page) else null
+    val timings = if (BuildConfig.BOOX_INK_TIMINGS) InkStageTimings() else null
+    val retained = if (BuildConfig.BOOX_RETAINED_INK) RetainedInkPage(sheet.page, timings) else null
+    private var scheduledAt = 0L
     var posts = 0L
         private set
     var partialRequests = 0L
         private set
     val ready get() = available && !full && dirty.isEmpty && posts > 0 && !disabled
 
-    private val frame = Runnable { queued = false; submit() }
+    private val frame = Runnable {
+        queued = false
+        timings?.record(FRAME_WAIT, System.nanoTime() - scheduledAt)
+        submit()
+    }
 
     init {
         importantForAccessibility = IMPORTANT_FOR_ACCESSIBILITY_NO
         holder.addCallback(this)
+        sheet.page.inkTimings = timings
         if (retained != null) sheet.page.retainTranslucentLift = ::promote
     }
 
@@ -58,16 +70,19 @@ internal class BooxSceneSurface(
     private fun promote(before: Long, start: Int): Boolean {
         if (disabled || !available || !allowed() || !matchesSheetSize) return false
         val page = sheet.page
-        return checkNotNull(retained).promote(before, start, width, height,
-            pixels(page.translucentBounds()), pixels(page.translucentBounds(start))) {
-            if (!full) dirty.union(it)
-            schedule()
+        return timings.measure(RETAINED_LIFT) {
+            checkNotNull(retained).promote(before, start, width, height,
+                pixels(page.translucentBounds()), pixels(page.translucentBounds(start))) {
+                if (!full) dirty.union(it)
+                schedule()
+            }
         }
     }
 
     fun schedule() {
         if (!disabled && !queued && available && allowed() && (full || !dirty.isEmpty)) {
             queued = true
+            if (timings != null) scheduledAt = System.nanoTime()
             postOnAnimation(frame)
         }
     }
@@ -76,6 +91,7 @@ internal class BooxSceneSurface(
 
     fun disable() {
         disabled = true
+        sheet.page.inkTimings = null
         if (retained != null) sheet.page.retainTranslucentLift = null
         retained?.clear()
         cancelFrame()
@@ -112,13 +128,17 @@ internal class BooxSceneSurface(
         if (disabled || !available || !allowed() || (!full && dirty.isEmpty)) return
         val request = if (full) null else Rect(dirty)
         try {
-            val canvas = checkNotNull(holder.lockCanvas(request)) { "No ink surface canvas" }
+            val canvas = timings.measure(HOLDER_LOCK) {
+                checkNotNull(holder.lockCanvas(request)) { "No ink surface canvas" }
+            }
             try {
-                if (!matchesSheetSize || retained?.draw(canvas, width, height) != true) {
-                    canvas.drawColor(Color.WHITE) // Applies only to the clip actually returned by the holder.
-                    sheet.drawScene(canvas)
+                timings.measure(FRAME_DRAW) {
+                    if (!matchesSheetSize || retained?.draw(canvas, width, height) != true) {
+                        canvas.drawColor(Color.WHITE) // Applies only to the clip actually returned by the holder.
+                        sheet.drawScene(canvas)
+                    }
                 }
-            } finally { holder.unlockCanvasAndPost(canvas) }
+            } finally { timings.measure(HOLDER_POST) { holder.unlockCanvasAndPost(canvas) } }
             if (request != null) partialRequests++
             full = false
             dirty.setEmpty()

@@ -2,6 +2,7 @@ package org.sketchfield.prototype.editor
 
 import android.graphics.Rect
 import android.os.Build
+import android.os.SystemClock
 import android.util.Log
 import android.view.MotionEvent
 import android.view.View
@@ -9,6 +10,9 @@ import android.widget.FrameLayout
 import org.sketchfield.core.ink.BasicPen
 import org.sketchfield.core.ink.InkBounds
 import org.sketchfield.core.ink.InkStyle
+import org.sketchfield.prototype.editor.InkStageTimings.Stage.INPUT_CURRENT_AGE
+import org.sketchfield.prototype.editor.InkStageTimings.Stage.INPUT_OLDEST_AGE
+import org.sketchfield.prototype.editor.InkStageTimings.Stage.PAGE_INPUT
 
 internal fun editorFastInk(sheet: EditorSheet): EditorFastInk {
     val selection = try { selectDirectPen() }
@@ -178,9 +182,20 @@ private class DirectPen(private val sheet: EditorSheet, private val selection: D
                 if (lift && contact) finishContact() // Keep display ownership for a fast recontact.
             }
         }
-        val doc = sheet.page.document
+        val page = sheet.page
+        val doc = page.document
         val count = doc?.strokeCount
-        val consumed = sheet.page.touch(event, batch.takeIf { it.size != 0 })
+        val timings = scene?.timings?.takeIf {
+            page.hasTranslucentDraft || (down && event.getToolType(0) == MotionEvent.TOOL_TYPE_STYLUS &&
+                page.penStyle.isTranslucent && !page.needsShapePreview && !page.partialErase && !page.eraseWithNib)
+        }
+        if (timings != null) {
+            val now = SystemClock.uptimeMillis()
+            val oldest = if (event.historySize == 0) event.eventTime else event.getHistoricalEventTime(0)
+            timings.record(INPUT_CURRENT_AGE, (now - event.eventTime) * 1_000_000)
+            timings.record(INPUT_OLDEST_AGE, (now - oldest) * 1_000_000)
+        }
+        val consumed = timings.measure(PAGE_INPUT) { page.touch(event, batch.takeIf { it.size != 0 }) }
         if (lift) {
             val committed = count != null && doc.strokeCount == count + 1
             if (committed) androidLifts++
@@ -293,6 +308,8 @@ private class DirectPen(private val sheet: EditorSheet, private val selection: D
         val detail = "$name-${cause.javaClass.simpleName}"
         failed = failed?.let { "$it,$detail" } ?: detail
     }
+
+    override fun timingDiagnostics() = scene?.timings?.report()
 
     override fun diagnostics() = "sf-direct-pen capability=${selection.capability} backend=" +
         (if (androidOnly) "android-fallback" else "boox-direct") +

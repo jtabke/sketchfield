@@ -22,23 +22,31 @@ import java.util.concurrent.TimeUnit
 import android.view.accessibility.AccessibilityNodeInfo
 import android.widget.TextView
 import java.util.concurrent.FutureTask
+import org.sketchfield.core.document.Stroke
+import org.sketchfield.core.document.StrokeDocument
 import org.sketchfield.core.ink.InkColor
 import org.sketchfield.core.ink.InkStyle
 import org.sketchfield.core.ink.PenSize
+import org.sketchfield.core.ink.StrokeSample
+import org.sketchfield.prototype.editor.InkStageTimings.Stage
 
 /** Real named editor and storage; a synchronous recording edge, not a simulated panel. */
 class FastInkCheck : Instrumentation() {
     private var panel: String? = null
+    private var timing: String? = null
 
     override fun onCreate(arguments: Bundle?) {
         super.onCreate(arguments)
         panel = arguments?.getString("panel")
+        timing = arguments?.getString("timing")
         start()
     }
 
     override fun onStart() {
         try {
-            val result = when (panel) {
+            val benchmark = timing
+            check(panel == null || benchmark == null) { "Select only one experiment" }
+            val result = if (benchmark != null) checkDenseTimings(benchmark) else when (panel) {
                 null -> {
                     checkBatchCapture()
                     checkFlow()
@@ -468,6 +476,84 @@ class FastInkCheck : Instrumentation() {
                 check(reopenedSheet.page.document?.strokeCount == 2)
                 for (y in listOf(210, 310)) check(pixel(reopenedSheet, 125, y) != Color.WHITE)
                 check(pixel(reopenedSheet, 125, 110) == Color.WHITE)
+            }
+        } finally { main { selectDirectPen = factory } }
+    }
+
+    /** Reproducible app-work comparison. Synthetic input cannot measure Android delivery or the panel. */
+    private fun checkDenseTimings(brush: String): String {
+        check(BuildConfig.BOOX_INK_TIMINGS) { "Build with -PbooxInkTimings=true" }
+        val style = when (brush) {
+            "highlighter" -> InkStyle.HIGHLIGHTER
+            "pencil" -> InkStyle.PENCIL
+            else -> error("Use -e timing highlighter or -e timing pencil")
+        }
+        val factory = selectDirectPen
+        val edge = Edge()
+        main { selectDirectPen = { DirectSelection("timing-injected", edge) } }
+        try {
+            val editor = openDisposable("Dense $brush timing ${System.currentTimeMillis()}")
+            val sheet = editor.findViewById<EditorSheet>(R.id.sheet)
+            ready(sheet)
+            val (w, h) = main { sheet.width.toFloat() to sheet.height.toFloat() }
+            val count = 768
+            val random = kotlin.random.Random(8317)
+            val dry = List(count) { i ->
+                val x = w * (.20 + .60 * random.nextDouble())
+                val y = h * (.36 + .24 * random.nextDouble())
+                val samples = List(5) { k ->
+                    StrokeSample(x + (k - 2) * w * .009, y + h * (.08 * random.nextDouble() - .04),
+                        k.toLong(), (1 + k) * .15f)
+                }
+                val oldStyle = if (i % 8 == 0) InkStyle.PENCIL else InkStyle.PEN
+                Stroke(i + 1L, samples, style = oldStyle, color = InkColor.entries[i % InkColor.entries.size])
+            }
+            val fixture = StrokeDocument(count.toLong(), count + 1L, dry)
+            val timings = main {
+                // This synthetic document is intentionally in memory. Do not enqueue fake rows in SQLite.
+                sheet.display(fixture)
+                sheet.page.commitEdit = { edit -> edit(fixture) }
+                sheet.page.penStyle = style
+                sheet.page.inkColor = if (style == InkStyle.PENCIL) InkColor.RED else InkColor.YELLOW
+                checkNotNull(scene(sheet).timings)
+            }
+            ready(sheet)
+            fun contact(row: Int) {
+                val y = h * (.40f + row * .018f)
+                val at = SystemClock.uptimeMillis()
+                for (point in 0..8) {
+                    val priorPosts = main {
+                        val posts = scene(sheet).posts
+                        tip(sheet, at, if (point == 0) MotionEvent.ACTION_DOWN else MotionEvent.ACTION_MOVE,
+                            w * (.20f + point * .07f), y + if (point % 2 == 0) -4f else 4f, .3f + point * .06f)
+                        posts
+                    }
+                    waitFor { main { scene(sheet).posts > priorPosts } }
+                }
+                main { tip(sheet, at, MotionEvent.ACTION_UP, w * .76f, y - 4f, .78f) }
+                ready(sheet)
+            }
+            return buildString {
+                appendLine("PASS: dense surface timings, synthetic input, no panel")
+                appendLine("retained=${BuildConfig.BOOX_RETAINED_INK} brush=$brush seed_strokes=$count width=$w height=$h")
+                for ((phase, rows) in listOf("cold" to 0..0, "warm" to 1..8)) {
+                    main { timings.reset() }
+                    rows.forEach { contact(it) }
+                    appendLine("phase=$phase contacts=${rows.count()}")
+                    append(main {
+                        check(timings.count(Stage.PAGE_INPUT) == rows.count() * 10L)
+                        check(timings.count(Stage.FRAME_DRAW) >= rows.count() * 9L && timings.count(Stage.HOLDER_POST) > 0L)
+                        val retained = BuildConfig.BOOX_RETAINED_INK
+                        check(timings.count(Stage.VECTOR_REPLAY) == if (retained) {
+                            if (phase == "cold") 1L else 0L
+                        } else timings.count(Stage.FRAME_DRAW))
+                        check(timings.count(Stage.RETAINED_BUILD) == if (retained && phase == "cold") 1L else 0L)
+                        check(timings.count(Stage.RETAINED_LIFT) == if (retained) rows.count().toLong() else 0L)
+                        check(edge.calls.isEmpty())
+                        timings.report()
+                    })
+                }
+                main { check(fixture.strokeCount == count + 9) }
             }
         } finally { main { selectDirectPen = factory } }
     }

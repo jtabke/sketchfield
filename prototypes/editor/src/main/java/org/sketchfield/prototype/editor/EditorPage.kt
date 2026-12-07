@@ -6,6 +6,7 @@ import android.os.Build
 import android.view.MotionEvent
 import android.view.View
 import android.view.ViewConfiguration
+import org.sketchfield.prototype.editor.InkStageTimings.Stage.VECTOR_REPLAY
 import kotlin.math.hypot
 import org.sketchfield.core.canvas.TwoFingerDoubleTap
 import org.sketchfield.core.ink.ShapeInk
@@ -88,7 +89,8 @@ internal class EditorPage(private val view: View, val redraw: () -> Unit) {
 
     var front: LiveStrokeSurface? = null
     private val pen = CanvasPen(camera)
-    private val translucentDraft by lazy { TranslucentDraft(pen) }
+    var inkTimings: InkStageTimings? = null
+    private val translucentDraft by lazy { TranslucentDraft(pen) { inkTimings } }
     internal val translucentPreviewSamples get() = translucentDraft.renderedSamples
     private val live = ArrayList<StrokeSample>()
     private var penId = MotionEvent.INVALID_POINTER_ID
@@ -380,9 +382,11 @@ internal class EditorPage(private val view: View, val redraw: () -> Unit) {
         val clip = canvas.clipBounds
         val bounds = camera.worldBounds(clip.left - 1.0, clip.top - 1.0, clip.right + 1.0, clip.bottom + 1.0)
         val sweep = eraser
-        for (stroke in document.strokesIn(bounds.left, bounds.top, bounds.right, bounds.bottom)) {
-            val visible = if (sweep == null) stroke else sweep.preview(stroke) ?: continue
-            pen.draw(canvas, visible)
+        inkTimings.measure(VECTOR_REPLAY) {
+            for (stroke in document.strokesIn(bounds.left, bounds.top, bounds.right, bounds.bottom)) {
+                val visible = if (sweep == null) stroke else sweep.preview(stroke) ?: continue
+                pen.draw(canvas, visible)
+            }
         }
         if (showDraft && live.isNotEmpty()) {
             val cached = hasTranslucentDraft && drawTranslucentDraft(canvas)

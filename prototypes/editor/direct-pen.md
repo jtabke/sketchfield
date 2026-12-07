@@ -41,6 +41,20 @@ The opaque raster is capped at about 20 MiB in addition to the existing draft al
 
 `FastInkCheck` in the candidate verifies the stationary no-post lift, movement at UP, overlap against old ink, no per-MOVE base replay, Cancel, Undo, and saved SQLite reopen. PixelCopy and the Canvas reference allow for holder color quantization; neither measures panel latency. For the tablet A/B, run the panel patch below first with the control. Then compare the same colored Highlighter and Pencil on the same drawing and refresh mode, including the **first** contact and a rapid burst of subsequent contacts. Inspect `retainedBuilds`, `retainedLifts`, `unchangedLifts`, and `scenePosts` via `sf-pen`. The camera, not these counters, establishes moving-tip lag and any visible change at lift. Install each APK with `-r` and use disposable sketches.
 
+### App timing and dense-page workload
+
+Build both arms with `-PbooxInkTimings=true`. Include `-PbooxRetainedInk=true` for the candidate only. Install the matching app and instrumentation APK on an emulator and run each brush separately:
+
+```sh
+app=org.sketchfield.prototype.editor
+adb -s "$SERIAL" shell am instrument -w -e timing highlighter "$app.test/$app.FastInkCheck"
+adb -s "$SERIAL" shell am instrument -w -e timing pencil "$app.test/$app.FastInkCheck"
+```
+
+The workload uses 768 deterministic in-memory strokes on a disposable sheet. It drives one contact before the retained cache exists, then eight more without moving the viewport. It waits for the buffer post between injected points, so this measures rendering work, not Android event delivery, a fast-handwriting throughput limit, or panel latency. The test checks that the retained arm replays the old vectors once cold and not at all warm; it does not enforce machine-specific time thresholds. Normal `FastInkCheck` separately verifies pixel and save behavior. Only the empty sketch created by the harness is written to SQLite; initial strokes and synthetic contacts live in memory.
+
+For real input, open a disposable sketch on the tablet and read the report with `adb -s "$SERIAL" shell dumpsys activity org.sketchfield.prototype.editor/.NamedEditorActivity sf-ink-timing`. Each row gives the total count and the median, 95th percentile and maximum for the most recent 256 measurements of that stage. Input age is measured before `EditorPage.touch` from Android's millisecond event timestamps (including the oldest sample in a batch), with future timestamps clamped to zero. `frame_wait` is the wait for the scheduled animation callback; it is not a panel refresh interval. `frame_draw` includes any vector replay, draft rasterization and retained build it invokes; `page_input` includes retained lift work. Do not add nested stages together. The report accumulates for the life of the sheet, so use a fresh editor for each arm. No sample coordinates or pressure are recorded; the flag is off by default. `holder_post` ends on the Android call returning, not on pigment movement.
+
 ## Check on the tablet
 
 Use a disposable named sketch. With the nib **still moving**, does a line follow it more closely than in the installed Android build? Does the live line widen with increasing pressure before lift? Does it settle in the same position without a second mark or a visible width jump? Pan away and back, Undo once, and wait for **Saved**. A line that first appears at lift fails the live-ink gate.

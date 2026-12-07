@@ -17,6 +17,7 @@ internal interface EditorPane {
     fun overview() = page.overview()
     fun menuVisible(visible: Boolean) = Unit
     fun penDiagnostics(): String? = null
+    fun inkTimingDiagnostics(): String? = null
 }
 
 internal class EditorSheet(context: Context, attrs: AttributeSet) : FrameLayout(context, attrs), EditorPane {
@@ -48,6 +49,7 @@ internal class EditorSheet(context: Context, attrs: AttributeSet) : FrameLayout(
         private set
     fun setEditorResumed(resumed: Boolean) { fastInk?.resumed(resumed) }
     override fun penDiagnostics() = fastInk?.diagnostics()
+    override fun inkTimingDiagnostics() = fastInk?.timingDiagnostics()
     override fun menuVisible(visible: Boolean) {
         fastInk?.menuVisible(visible)
         if (visible && page.front != null) cancelGesture()

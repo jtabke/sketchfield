@@ -6,9 +6,10 @@ import android.graphics.Color
 import android.graphics.Rect
 import org.sketchfield.core.canvas.Viewport
 import org.sketchfield.core.document.StrokeDocument
+import org.sketchfield.prototype.editor.InkStageTimings.Stage.RETAINED_BUILD
 
 /** Disposable opaque pixels beneath an append-only Android contact. Never document state. */
-internal class RetainedInkPage(private val page: EditorPage) {
+internal class RetainedInkPage(private val page: EditorPage, private val timings: InkStageTimings?) {
     private var raster: Bitmap? = null
     private var backing: Canvas? = null
     private var document: StrokeDocument? = null
@@ -39,21 +40,23 @@ internal class RetainedInkPage(private val page: EditorPage) {
         if (page.hasPenContact && !draft) return false // Eraser, shapes and opaque draft use the control.
         if (!matches(doc, doc.revision, width, height)) {
             if (!draft || width <= 0 || height <= 0 || width.toLong() * height > TranslucentDraft.MAX_PIXELS) return false
-            if (raster?.width != width || raster?.height != height) {
-                clear()
-                val bitmap = try { Bitmap.createBitmap(width, height, Bitmap.Config.ARGB_8888) }
-                catch (_: OutOfMemoryError) { return false }
-                bitmap.density = Bitmap.DENSITY_NONE
-                raster = bitmap
-                backing = Canvas(bitmap)
+            timings.measure(RETAINED_BUILD) {
+                if (raster?.width != width || raster?.height != height) {
+                    clear()
+                    val bitmap = try { Bitmap.createBitmap(width, height, Bitmap.Config.ARGB_8888) }
+                    catch (_: OutOfMemoryError) { return false }
+                    bitmap.density = Bitmap.DENSITY_NONE
+                    raster = bitmap
+                    backing = Canvas(bitmap)
+                }
+                val canvas = checkNotNull(backing)
+                canvas.drawColor(Color.WHITE)
+                page.draw(canvas, showDraft = false)
+                document = doc
+                revision = doc.revision
+                center = page.camera.center(width, height)
+                builds++
             }
-            val canvas = checkNotNull(backing)
-            canvas.drawColor(Color.WHITE)
-            page.draw(canvas, showDraft = false)
-            document = doc
-            revision = doc.revision
-            center = page.camera.center(width, height)
-            builds++
         }
         target.drawBitmap(checkNotNull(raster), 0f, 0f, null)
         return !draft || page.drawTranslucentDraft(target)

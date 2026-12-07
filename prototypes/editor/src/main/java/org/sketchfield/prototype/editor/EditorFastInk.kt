@@ -15,4 +15,5 @@ internal interface EditorFastInk {
     fun geometryChanged()
     fun touch(event: MotionEvent): Boolean
     fun diagnostics(): String
+    fun timingDiagnostics(): String? = null
 }

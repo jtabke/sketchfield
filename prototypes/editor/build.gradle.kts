@@ -9,8 +9,10 @@ plugins {
 val booxSdk = providers.gradleProperty("booxEditorLab").orNull == "true"
 val fastInk = providers.gradleProperty("booxFastInk").orNull == "true"
 val retainedInk = providers.gradleProperty("booxRetainedInk").orNull == "true"
+val inkTimings = providers.gradleProperty("booxInkTimings").orNull == "true"
 require(!fastInk || booxSdk) { "BOOX fast ink requires -PbooxEditorLab=true" }
 require(!retainedInk || fastInk) { "Retained pixels require -PbooxFastInk=true" }
+require(!inkTimings || fastInk) { "Ink timings require -PbooxFastInk=true" }
 val booxEditorLab = booxSdk && !fastInk
 val sketchbookCheck = providers.gradleProperty("sketchbookCheck").orNull == "true"
 
@@ -50,6 +52,7 @@ android {
     if (fastInk) {
         buildFeatures.buildConfig = true
         defaultConfig.buildConfigField("boolean", "BOOX_RETAINED_INK", retainedInk.toString())
+        defaultConfig.buildConfigField("boolean", "BOOX_INK_TIMINGS", inkTimings.toString())
         // The host-local display commands are Java only. Neither native library from the pen
         // AAR participates; retain AndroidX graphics-core for the separate Android fallback.
         packaging.jniLibs.excludes += setOf("**/libonyx_pen_touch_reader.so", "**/libc++_shared.so")

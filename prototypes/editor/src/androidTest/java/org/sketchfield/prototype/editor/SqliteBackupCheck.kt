@@ -13,6 +13,9 @@ import android.view.View
 import android.widget.TextView
 import org.sketchfield.core.document.Stroke
 import org.sketchfield.core.document.StrokeDocument
+import org.sketchfield.core.ink.InkColor
+import org.sketchfield.core.ink.InkStyle
+import org.sketchfield.core.ink.PenSize
 import org.sketchfield.core.ink.StrokeSample
 import org.sketchfield.prototype.backup.PortableBackup
 import org.sketchfield.prototype.checkpoint.Draft0
@@ -289,7 +292,12 @@ private fun RedrawCheck.checkBackupLimit(root: Path, axis: String, report: (Stri
             i == 0 -> ramp.dropLast(1)
             else -> ramp
         }
-        Stroke(i + 1L, samples)
+        when {
+            bySamples && i % 3 == 1 -> Stroke(i + 1L, samples, PenSize.THICK, setOf(300, 600),
+                InkStyle.HIGHLIGHTER, InkColor.YELLOW)
+            bySamples && i % 3 == 2 -> Stroke(i + 1L, samples, PenSize.THIN, setOf(100))
+            else -> Stroke(i + 1L, samples)
+        }
     }
     val cap = if (bySamples) 1_000_000L else 20_000L
     BackupTrial(root.resolve("$axis.db").toFile()).use { trial ->

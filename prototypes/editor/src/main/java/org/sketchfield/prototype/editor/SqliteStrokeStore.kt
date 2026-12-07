@@ -148,12 +148,39 @@ internal class SqliteStrokeStore private constructor(private val db: SQLiteDatab
         if (revision != savedRevision) throw PortableBackup.RevisionChanged()
         val strokes = scalar("SELECT count(*) FROM (SELECT 1 FROM stroke LIMIT ${Draft0.MAX_STROKES + 1})")
         if (strokes > Draft0.MAX_STROKES) throw BackupLimit("strokes", strokes)
-        // At most MAX_STROKES rows. BLOB length uses the stored size, not a cursor of samples.
-        val bytes = scalar("SELECT coalesce(sum(length(samples)), 0) FROM stroke")
         val maxSamples = Draft0.MAX_SAMPLES.toLong()
-        if (bytes > maxSamples * (SAMPLE_BYTES + 4L) + strokes * 9L) throw BackupLimit("samples", maxSamples + 1)
+        val samples = countBackupSamples()
+        if (samples > maxSamples) throw BackupLimit("samples", samples)
         val rows = readRows(onRows, maxSamples)
         StrokeDocument.restoreOrdered(revision, nextId, rows).snapshot()
+    }
+
+    /** Count on the same save snapshot. Read only BLOB lengths and, for extended rows, the
+     * fixed header; contour indices and all coordinate/pressure payload stay out of this cursor. */
+    private fun countBackupSamples(): Long = db.rawQuery(
+        "SELECT length(samples), CASE WHEN length(samples) % $SAMPLE_BYTES = 0 THEN NULL " +
+            "ELSE substr(samples, 1, 9) END FROM stroke", null,
+    ).use { c ->
+        var total = 0L
+        while (c.moveToNext()) {
+            val bytes = c.readLong(0)
+            check(bytes in SAMPLE_BYTES.toLong()..MAX_PENDING_BYTES) { "Stroke blob outside supported size" }
+            val extension = if (bytes % SAMPLE_BYTES == 0L) 0L else {
+                val header = ByteBuffer.wrap(c.getBlob(1))
+                val tag = header.get(0).toInt()
+                val (size, breaks) = when (tag) {
+                    0x73 -> 9L to header.getInt(5)
+                    in 0x70..0x72 -> 5L to header.getInt(1)
+                    else -> error("Unknown stroke header")
+                }
+                check(breaks >= 0)
+                val sampleBytes = bytes - size - breaks * 4L
+                check(sampleBytes > 0 && sampleBytes % SAMPLE_BYTES == 0L && breaks < sampleBytes / SAMPLE_BYTES)
+                size + breaks * 4L
+            }
+            total += (bytes - extension) / SAMPLE_BYTES
+        }
+        total
     }
 
     private fun scalar(sql: String) = db.rawQuery(sql, null).use { c ->

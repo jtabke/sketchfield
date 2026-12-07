@@ -17,6 +17,7 @@ import kotlin.math.floor
 internal class BooxSceneSurface(
     private val sheet: EditorSheet,
     private val allowed: () -> Boolean,
+    private val preparationAllowed: () -> Boolean,
     private val lost: () -> Unit,
     private val failed: (Exception) -> Unit,
     private val posted: () -> Unit,
@@ -29,6 +30,36 @@ internal class BooxSceneSurface(
     val timings = if (BuildConfig.BOOX_INK_TIMINGS) InkStageTimings() else null
     val retained = if (BuildConfig.BOOX_RETAINED_INK) RetainedInkPage(sheet.page, timings) else null
     private var scheduledAt = 0L
+    private var preparationQueued = false
+    val retainedReady get() = retained?.ready(width, height) == true
+
+    private val prepareFrame = Runnable {
+        preparationQueued = false
+        if (canPrepare()) {
+            retained?.prepare(width, height)
+            schedulePreparation()
+        }
+    }
+
+    private fun canPrepare(): Boolean {
+        val page = sheet.page
+        return ready && matchesSheetSize && allowed() && preparationAllowed() &&
+            hasWindowFocus() && isShown && page.penStyle.isTranslucent && !page.hasPenContact &&
+            !page.needsShapePreview && !page.eraseWithNib && !page.partialErase
+    }
+
+    fun schedulePreparation() {
+        val cache = retained ?: return
+        if (!preparationQueued && canPrepare() && cache.needsPreparation(width, height)) {
+            preparationQueued = true
+            postOnAnimation(prepareFrame)
+        }
+    }
+
+    fun cancelPreparation() {
+        if (preparationQueued) removeCallbacks(prepareFrame)
+        preparationQueued = false
+    }
     var posts = 0L
         private set
     var partialRequests = 0L
@@ -87,7 +118,11 @@ internal class BooxSceneSurface(
         }
     }
 
-    private fun cancelFrame() { removeCallbacks(frame); queued = false }
+    private fun cancelFrame() {
+        removeCallbacks(frame)
+        queued = false
+        cancelPreparation()
+    }
 
     fun disable() {
         disabled = true
@@ -144,6 +179,7 @@ internal class BooxSceneSurface(
             dirty.setEmpty()
             posts++
             posted()
+            schedulePreparation()
         } catch (e: Exception) { failed(e) }
     }
 }

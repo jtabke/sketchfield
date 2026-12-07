@@ -513,47 +513,86 @@ class FastInkCheck : Instrumentation() {
                 // This synthetic document is intentionally in memory. Do not enqueue fake rows in SQLite.
                 sheet.display(fixture)
                 sheet.page.commitEdit = { edit -> edit(fixture) }
-                sheet.page.penStyle = style
+                sheet.page.penStyle = InkStyle.PEN // Start preparation explicitly after the fixture has posted.
                 sheet.page.inkColor = if (style == InkStyle.PENCIL) InkColor.RED else InkColor.YELLOW
                 checkNotNull(scene(sheet).timings)
             }
             ready(sheet)
-            fun contact(row: Int) {
+            val retained = BuildConfig.BOOX_RETAINED_INK
+            fun contact(row: Int, interruptPreparation: Boolean) {
                 val y = h * (.40f + row * .018f)
-                val at = SystemClock.uptimeMillis()
-                for (point in 0..8) {
-                    val priorPosts = main {
+                var at = 0L
+                var priorPosts = 0L
+                var initialSteps = 0L
+                waitFor { main {
+                    val host = scene(sheet)
+                    val steps = host.retained?.steps ?: 0L
+                    if (interruptPreparation && steps == 0L) false else {
+                        if (retained) check(host.retainedReady != interruptPreparation)
+                        if (interruptPreparation) timings.reset()
+                        initialSteps = steps
+                        at = SystemClock.uptimeMillis()
+                        priorPosts = host.posts
+                        tip(sheet, at, MotionEvent.ACTION_DOWN, w * .20f, y - 4f, .3f)
+                        true
+                    }
+                } }
+                waitFor { main { scene(sheet).posts > priorPosts } }
+                for (point in 1..8) {
+                    priorPosts = main {
                         val posts = scene(sheet).posts
-                        tip(sheet, at, if (point == 0) MotionEvent.ACTION_DOWN else MotionEvent.ACTION_MOVE,
+                        tip(sheet, at, MotionEvent.ACTION_MOVE,
                             w * (.20f + point * .07f), y + if (point % 2 == 0) -4f else 4f, .3f + point * .06f)
                         posts
                     }
                     waitFor { main { scene(sheet).posts > priorPosts } }
                 }
-                main { tip(sheet, at, MotionEvent.ACTION_UP, w * .76f, y - 4f, .78f) }
+                main {
+                    check((scene(sheet).retained?.steps ?: 0L) == initialSteps)
+                    tip(sheet, at, MotionEvent.ACTION_UP, w * .76f, y - 4f, .78f)
+                }
                 ready(sheet)
             }
             return buildString {
                 appendLine("PASS: dense surface timings, synthetic input, no panel")
                 appendLine("retained=${BuildConfig.BOOX_RETAINED_INK} brush=$brush seed_strokes=$count width=$w height=$h")
-                for ((phase, rows) in listOf("cold" to 0..0, "warm" to 1..8)) {
+                main {
+                    sheet.page.penStyle = style
+                    scene(sheet).schedulePreparation()
+                }
+                for ((phase, rows) in listOf("early" to 0..0, "prepared_first" to 1..1, "warm" to 2..9)) {
+                    val early = phase == "early"
+                    if (!early && retained) waitFor { main { scene(sheet).retainedReady } }
+                    if (phase == "prepared_first" && retained) {
+                        appendLine("phase=idle_preparation")
+                        append(main {
+                            check(timings.count(Stage.RETAINED_BUILD) > 1L)
+                            val report = timings.report().lineSequence().filter {
+                                it.startsWith("stage ") || it.startsWith("retained_build ")
+                            }
+                            report.joinToString("\n", postfix = "\n")
+                        })
+                    }
                     main { timings.reset() }
-                    rows.forEach { contact(it) }
+                    rows.forEach { contact(it, interruptPreparation = early && retained) }
                     appendLine("phase=$phase contacts=${rows.count()}")
                     append(main {
                         check(timings.count(Stage.PAGE_INPUT) == rows.count() * 10L)
                         check(timings.count(Stage.FRAME_DRAW) >= rows.count() * 9L && timings.count(Stage.HOLDER_POST) > 0L)
-                        val retained = BuildConfig.BOOX_RETAINED_INK
-                        check(timings.count(Stage.VECTOR_REPLAY) == if (retained) {
-                            if (phase == "cold") 1L else 0L
-                        } else timings.count(Stage.FRAME_DRAW))
-                        check(timings.count(Stage.RETAINED_BUILD) == if (retained && phase == "cold") 1L else 0L)
-                        check(timings.count(Stage.RETAINED_LIFT) == if (retained) rows.count().toLong() else 0L)
+                        val usesCache = retained && !early
+                        check(timings.count(Stage.VECTOR_REPLAY) == if (usesCache) 0L else timings.count(Stage.FRAME_DRAW))
+                        if (usesCache) {
+                            check(timings.count(Stage.RETAINED_BUILD) == 0L)
+                            check(timings.count(Stage.RETAINED_LIFT) == rows.count().toLong())
+                        }
                         check(edge.calls.isEmpty())
                         timings.report()
                     })
                 }
-                main { check(fixture.strokeCount == count + 9) }
+                main {
+                    check(fixture.strokeCount == count + 10)
+                    if (retained) check(scene(sheet).retained?.builds == 1L && scene(sheet).retained?.promotions == 9L)
+                }
             }
         } finally { main { selectDirectPen = factory } }
     }
@@ -581,8 +620,12 @@ class FastInkCheck : Instrumentation() {
             waitSaved(editor)
             ready(sheet)
             val crossing = surfacePixel(sheet, 130, 140)
+            main { check(editor.findViewById<View>(R.id.drawing_tool).performClick()) }
+            click(R.string.editor_pick_style)
+            click(R.string.brush_highlighter)
+            waitFor { main { scene(sheet).retainedReady } }
             val contact = main {
-                sheet.page.penStyle = InkStyle.HIGHLIGHTER
+                check(sheet.page.penStyle == InkStyle.HIGHLIGHTER && cache().steps > 1L)
                 sheet.page.inkColor = InkColor.BLACK
                 down(90f, 140f).also { tip(sheet, it, MotionEvent.ACTION_MOVE, 170f, 140f) }
             }
@@ -642,10 +685,18 @@ class FastInkCheck : Instrumentation() {
             main { tip(sheet, cancel, MotionEvent.ACTION_CANCEL, 170f, 190f) }
             ready(sheet)
             check(surfacePixel(sheet, 110, 190) == Color.WHITE && surfacePixel(sheet, 110, 210) == pencilBefore)
-            main { editor.findViewById<View>(R.id.undo).performClick() }
+            main {
+                editor.findViewById<View>(R.id.undo).performClick()
+                check(!scene(sheet).retainedReady)
+            }
             ready(sheet)
             waitSaved(editor)
             check(surfacePixel(sheet, 110, 210) == Color.WHITE && surfacePixel(sheet, 110, 140) == live)
+            waitFor { main { scene(sheet).retainedReady && cache().builds == 2L } }
+            main { pan(sheet, 295f, 125f); check(!scene(sheet).retainedReady) }
+            waitFor { main { scene(sheet).retainedReady && cache().builds == 3L } }
+            main { pan(sheet, 125f, 295f) }
+            ready(sheet)
             sendKeyDownUpSync(KeyEvent.KEYCODE_BACK)
             val reopened = addMonitor(NamedEditorActivity::class.java.name, null, false)
             click(title)

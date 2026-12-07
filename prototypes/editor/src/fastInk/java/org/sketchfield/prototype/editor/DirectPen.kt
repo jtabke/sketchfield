@@ -50,7 +50,7 @@ private class DirectPen(private val sheet: EditorSheet, private val selection: D
     private val current = IntArray(2)
     private var repaintAfterPost = false
     private val scene = edge?.let {
-        BooxSceneSurface(sheet, { resumed && !active && !androidOnly },
+        BooxSceneSurface(sheet, { resumed && !active && !androidOnly }, { !menu && stream == -1L },
             { release("surface-lost") }, ::surfaceFailed, ::scenePosted)
     }
 
@@ -82,7 +82,7 @@ private class DirectPen(private val sheet: EditorSheet, private val selection: D
 
     override fun resumed(value: Boolean) {
         resumed = value
-        if (!value) interrupt() else scene?.schedule()
+        if (!value) interrupt() else scene?.let { it.schedule(); it.schedulePreparation() }
     }
 
     private fun scenePosted() {
@@ -105,11 +105,12 @@ private class DirectPen(private val sheet: EditorSheet, private val selection: D
 
     override fun menuVisible(value: Boolean) {
         menu = value
-        if (menu) sheet.cancelGesture()
+        if (menu) sheet.cancelGesture() else scene?.schedulePreparation()
     }
 
     override fun interrupt() {
         stream = -1L
+        scene?.cancelPreparation()
         release("interrupted")
     }
 
@@ -138,6 +139,7 @@ private class DirectPen(private val sheet: EditorSheet, private val selection: D
         val down = action == MotionEvent.ACTION_DOWN
         val lift = action == MotionEvent.ACTION_UP
         if (down) {
+            scene?.cancelPreparation()
             cancelIdleHandoff()
             if (contact) release("missed-lift") // Never join separate contacts.
             // A missing Android UP can also leave an ordinary draft on the paper.
@@ -207,7 +209,10 @@ private class DirectPen(private val sheet: EditorSheet, private val selection: D
             // emit a log line on every normal lift, including every letter of a rapid burst.
         }
         if (contact && !sheet.page.hasPenContact) release("page-canceled")
-        if (lift || action == MotionEvent.ACTION_CANCEL) stream = -1L
+        if (lift || action == MotionEvent.ACTION_CANCEL) {
+            stream = -1L
+            scene?.schedulePreparation()
+        }
         return consumed
     }
 
@@ -318,7 +323,10 @@ private class DirectPen(private val sheet: EditorSheet, private val selection: D
         " startReq=$starts moveToReq=$firsts quadReq=$points upReq=$ups stopReq=$stops" +
         " fallbackTips=$fallbackTips" +
         " androidLifts=$androidLifts finalOwner=android panel=unverified" +
-        (scene?.retained?.let { " retainedBuilds=${it.builds} retainedLifts=${it.promotions} unchangedLifts=${it.unchangedLifts}" } ?: "")
+        (scene?.retained?.let {
+            " retainedReady=${scene.retainedReady} retainedSteps=${it.steps} retainedBuilds=${it.builds}" +
+                " retainedLifts=${it.promotions} unchangedLifts=${it.unchangedLifts}"
+        } ?: "")
 
     private companion object {
         const val TAG = "SketchfieldDirectPen"

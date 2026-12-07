@@ -35,14 +35,18 @@ private inline fun <T> measure(action: () -> T): Measured<T> {
 
 private fun reopen(file: File) = SqliteStrokeStore.open(file).use { it.read() }
 
-internal fun assertExact(label: String, expected: StrokeDocument.Snapshot, recovered: StrokeDocument) {
+internal fun assertExact(label: String, expected: StrokeDocument.Snapshot, recovered: StrokeDocument,
+    expectEmptyHistory: Boolean = true) {
     val actual = recovered.snapshot()
-    check(!recovered.canUndo && !recovered.canRedo)
+    if (expectEmptyHistory) check(!recovered.canUndo && !recovered.canRedo)
     check(expected.revision == actual.revision && expected.nextId == actual.nextId &&
         expected.strokes.size == actual.strokes.size) { "$label: revision, allocator or stroke count differs" }
     for ((index, want) in expected.strokes.withIndex()) {
         val got = actual.strokes[index]
-        check(got.id == want.id && got.samples.size == want.samples.size) { "$label: stroke $index differs" }
+        check(got.id == want.id && got.samples.size == want.samples.size && got.size == want.size &&
+            got.style == want.style && got.color == want.color && got.breaks == want.breaks) {
+            "$label: identity, samples, brush metadata or contours of stroke $index differ"
+        }
         for ((j, a) in want.samples.withIndex()) {
             val b = got.samples[j]
             check(a.x.toRawBits() == b.x.toRawBits() && a.y.toRawBits() == b.y.toRawBits() &&

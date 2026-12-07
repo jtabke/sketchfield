@@ -2,14 +2,14 @@
 # Install only on an explicitly selected disposable AVD. Never pick the first adb device.
 set -euo pipefail
 check=${3:-redraw}
-modes='redraw|zoom|overview|replay|replay-overview|backup|checkpoint|checkpoint-cost|checkpoint-dispatch|storage-write|sqlite-dispatch|sqlite-recovery|sqlite-activity-cost|sqlite-quota|sqlite-maintenance|sqlite-backup'
+modes='redraw|zoom|overview|replay|replay-overview|backup|checkpoint|checkpoint-cost|checkpoint-dispatch|storage-write|sqlite-dispatch|sqlite-recovery|sqlite-recovery-ink|sqlite-activity-cost|sqlite-quota|sqlite-maintenance|sqlite-backup'
 if [[ ($# != 2 && $# != 3) || ! $1 =~ ^emulator-[0-9]+$ || -z $2 || ! $check =~ ^($modes)$ ]]; then
     echo "Usage: $0 emulator-PORT your-disposable-avd-name [$modes]" >&2
     exit 2
 fi
 client=(adb)
 private_adb=false
-if [[ $check =~ ^sqlite-(recovery|activity-cost|quota|maintenance|backup)$ ]]; then
+if [[ $check =~ ^sqlite-(recovery(-ink)?|activity-cost|quota|maintenance|backup)$ ]]; then
     private_adb=true
     if [[ ! -e /.dockerenv || -e /dev/bus/usb || $(ls /sys/class/net) != lo ]]; then
         echo "$check requires the private, networkless AVD container." >&2
@@ -40,7 +40,13 @@ cd "$(dirname "$0")/build/outputs/apk"
 "${device[@]}" install -r debug/editor-debug.apk
 "${device[@]}" install -t -r androidTest/debug/editor-debug-androidTest.apk
 app=org.sketchfield.prototype.editor
-if [[ $check == sqlite-recovery ]]; then
+if [[ $check == sqlite-recovery || $check == sqlite-recovery-ink ]]; then
+    fixture=erase-v1
+    edited_ids=5,1
+    if [[ $check == sqlite-recovery-ink ]]; then
+        fixture=styled-cut-v1
+        edited_ids=3,5,1
+    fi
     fail() { echo "SQLite recovery blocked at $fence: $*" >&2; exit 1; }
     phase() {
         if ! result=$(timeout 45s "${device[@]}" shell am instrument -w -e check "$@" "$app.test/$app.RedrawCheck"); then
@@ -57,18 +63,18 @@ if [[ $check == sqlite-recovery ]]; then
         if grep -Ei 'Active instrumentation:|\.RedrawCheck' <<< "$dump"; then fail 'instrumentation still active'; fi
     }
     for fence in pre-commit post-commit after-saved; do
-        slot=sqlite-recovery-$fence
+        slot=$check-$fence
         case $fence in
             pre-commit)  edge=sql-applied-before-success; ack=7; label=Unsaved; expected=7; ids=3,5,2,1 ;;
-            post-commit) edge=outer-end-returned-receipt-held; ack=7; label=Unsaved; expected=8; ids=5,1 ;;
-            after-saved) edge=matching-owner-receipt-rendered; ack=8; label=Saved; expected=8; ids=5,1 ;;
+            post-commit) edge=outer-end-returned-receipt-held; ack=7; label=Unsaved; expected=8; ids=$edited_ids ;;
+            after-saved) edge=matching-owner-receipt-rendered; ack=8; label=Saved; expected=8; ids=$edited_ids ;;
         esac
-        phase sqlite-recovery-cut -e fence "$fence"
+        phase sqlite-recovery-cut -e fence "$fence" -e fixture "$fixture"
         grep -Fxq 'INSTRUMENTATION_RESULT: shortMsg=Process crashed.' <<< "$result" &&
             grep -Fxq 'INSTRUMENTATION_CODE: 0' <<< "$result" && ! grep -q '^PASS:' <<< "$result" ||
             fail 'no expected process-death result'
         line=$(grep '^RECOVERY KILL ' <<< "$result") || fail 'no recorded fence'
-        marker="^RECOVERY KILL fence=$fence pid=([1-9][0-9]*) slot=$slot fixture=erase-v1 edge=$edge base=7 live=8 ack=$ack label=$label expected=$expected (db=[0-9]+ wal=[0-9]+ shm=[0-9]+)$"
+        marker="^RECOVERY KILL fence=$fence pid=([1-9][0-9]*) slot=$slot fixture=$fixture edge=$edge base=7 live=8 ack=$ack label=$label expected=$expected (db=[0-9]+ wal=[0-9]+ shm=[0-9]+)$"
         [[ $line =~ $marker ]] || fail 'wrong fence, owner state or test slot'
         old=${BASH_REMATCH[1]}
         sizes=${BASH_REMATCH[2]}
@@ -79,16 +85,20 @@ if [[ $check == sqlite-recovery ]]; then
         no_instrumentation
         printf 'RECOVERY gone fence=%s pid=%s; no active instrumentation\n' "$fence" "$old"
 
-        phase sqlite-recovery-open -e fence "$fence" -e killedPid "$old"
+        phase sqlite-recovery-open -e fence "$fence" -e fixture "$fixture" -e killedPid "$old"
         line=$(grep '^RECOVERY intact ' <<< "$result") || fail 'no same-slot reopen with a SIGKILL record'
-        marker="^RECOVERY intact fence=$fence pid=([1-9][0-9]*) slot=$slot fixture=erase-v1 oldPid=$old signal=9 $sizes$"
+        marker="^RECOVERY intact fence=$fence pid=([1-9][0-9]*) slot=$slot fixture=$fixture oldPid=$old signal=9 $sizes$"
         [[ $line =~ $marker ]] || fail 'reopen was not from the killed PID and intact slot with sidecars'
         new=${BASH_REMATCH[1]}
-        prefix="fence=$fence pid=$new slot=$slot fixture=erase-v1"
+        prefix="fence=$fence pid=$new slot=$slot fixture=$fixture"
         [[ $new != "$old" ]] &&
             grep -Fq "RECOVERY reopened $prefix revision=$expected ids=$ids nextId=7 history=empty " <<< "$result" &&
             grep -Fxq "RECOVERY resumed $prefix base=$expected saved=$((expected+1)) nextId=8" <<< "$result" &&
             grep -Fxq "PASS: SQLite process recovery $fence" <<< "$result" || fail 'fresh reopen or next edit not verified'
+        if [[ $check == sqlite-recovery-ink ]]; then
+            grep -Fxq "RECOVERY portable $prefix saved=$((expected+1)) brush=exact contours=exact source=intact" <<< "$result" ||
+                fail 'exact portable round trip not verified'
+        fi
         no_instrumentation
     done
     exit 0

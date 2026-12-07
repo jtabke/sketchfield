@@ -29,6 +29,7 @@ open class RedrawCheck : Instrumentation() {
     private var size = 0
     private var backend: String? = null
     private var recoveryFence: String? = null
+    private var recoveryFixture = "erase-v1"
     private var killedPid: String? = null
 
     override fun newApplication(cl: ClassLoader, className: String, context: Context): Application =
@@ -41,6 +42,7 @@ open class RedrawCheck : Instrumentation() {
         size = arguments?.getString("size")?.toIntOrNull() ?: 0
         backend = arguments?.getString("backend")
         recoveryFence = arguments?.getString("fence")
+        recoveryFixture = arguments?.getString("fixture") ?: "erase-v1"
         killedPid = arguments?.getString("killedPid")
         start()
     }
@@ -93,7 +95,8 @@ open class RedrawCheck : Instrumentation() {
                 "sqlite-maintenance" -> checkSqliteMaintenance { sendStatus(0, message(it)) }
                 "sqlite-activity-cost" -> checkSqliteActivityCost(size, checkNotNull(backend)) { sendStatus(0, message(it)) }
                 "sqlite-recovery-cut", "sqlite-recovery-open" ->
-                    checkSqliteRecovery(mode == "sqlite-recovery-cut", checkNotNull(recoveryFence), killedPid?.toInt()) {
+                    checkSqliteRecovery(mode == "sqlite-recovery-cut", checkNotNull(recoveryFence), killedPid?.toInt(),
+                        recoveryFixture) {
                         sendStatus(0, message(it))
                     }
                 else -> error("Unknown editor check")

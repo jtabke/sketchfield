@@ -191,7 +191,6 @@ class SketchbookActivity : Activity() {
 
     private fun updateRowActions(row: View) {
         row.findViewById<Button>(R.id.sketchbook_open).isEnabled = ready
-        row.findViewById<Button>(R.id.sketchbook_rename).isEnabled = ready && pendingRestoreTitle == null
         row.findViewById<View>(R.id.sketchbook_row_more).isEnabled = ready && pendingRestoreTitle == null
         row.findViewById<View>(R.id.sketchbook_preview).isEnabled = ready
     }
@@ -224,19 +223,9 @@ class SketchbookActivity : Activity() {
                     }
                 }
             }
-            row.findViewById<Button>(R.id.sketchbook_rename).apply {
-                contentDescription = getString(R.string.sketchbook_rename_folder_action, item.title)
-                setOnClickListener {
-                    if (ready && naming == null && pendingRestoreTitle == null) {
-                        nameSketch(R.string.sketchbook_rename_folder, R.string.sketchbook_rename, item.title,
-                            validate = SketchFolders::validTitle) { title ->
-                            changeRow(R.string.sketchbook_renaming, R.string.sketchbook_folder_failed,
-                                start = { book.renameFolder(item, title, it) }) { reload() }
-                        }
-                    }
-                }
+            bindActions(row, getString(R.string.sketchbook_folder_actions, item.title)) {
+                showFolderActions(it, item)
             }
-            row.findViewById<View>(R.id.sketchbook_row_more).visibility = View.GONE
         }
 
         private fun bindSketch(row: View, image: ImageView, item: Sketchbook.Row) {
@@ -257,29 +246,44 @@ class SketchbookActivity : Activity() {
 
                 setOnClickListener { openIfReady() }
             }
-            row.findViewById<Button>(R.id.sketchbook_rename).apply {
-                contentDescription = getString(R.string.sketchbook_rename_action, entry.title)
-                setOnClickListener {
-                    if (ready && naming == null && pendingRestoreTitle == null) {
-                        nameSketch(R.string.sketchbook_rename_title, R.string.sketchbook_rename, entry.title) {
-                            rename(entry, it)
-                        }
-                    }
-                }
+            bindActions(row, getString(R.string.sketchbook_row_actions, entry.title)) {
+                showRowActions(it, item)
             }
+        }
+
+        private fun bindActions(row: View, label: String, show: (View) -> Unit) {
             row.findViewById<View>(R.id.sketchbook_row_more).apply {
-                visibility = View.VISIBLE
-                contentDescription = getString(R.string.sketchbook_row_actions, entry.title)
-                tooltipText = contentDescription
+                contentDescription = label
+                tooltipText = label
                 setOnClickListener {
-                    if (ready && naming == null && pendingRestoreTitle == null) showRowActions(this, item)
+                    if (ready && naming == null && pendingRestoreTitle == null) show(it)
                 }
             }
         }
     }
 
+    private fun showFolderActions(anchor: View, item: SketchFolders.Folder) {
+        PopupMenu(this, anchor).apply {
+            menu.add(R.string.sketchbook_rename).setOnMenuItemClickListener {
+                nameSketch(R.string.sketchbook_rename_folder, R.string.sketchbook_rename, item.title,
+                    validate = SketchFolders::validTitle) { title ->
+                    changeRow(R.string.sketchbook_renaming, R.string.sketchbook_folder_failed,
+                        start = { book.renameFolder(item, title, it) }) { reload() }
+                }
+                true
+            }
+            show()
+        }
+    }
+
     private fun showRowActions(anchor: View, item: Sketchbook.Row) {
         PopupMenu(this, anchor).apply {
+            menu.add(R.string.sketchbook_rename).setOnMenuItemClickListener {
+                nameSketch(R.string.sketchbook_rename_title, R.string.sketchbook_rename, item.entry.title) {
+                    rename(item.entry, it)
+                }
+                true
+            }
             menu.add(R.string.sketchbook_duplicate).setOnMenuItemClickListener {
                 val title = getString(R.string.sketchbook_copy_name, item.entry.title)
                     .take(Sketchbook.TITLE_LIMIT).trimEnd { it.isHighSurrogate() || it.isWhitespace() }

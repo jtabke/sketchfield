@@ -30,17 +30,6 @@
         android:textAllCaps="false"
         android:textAppearance="?android:attr/textAppearanceListItem" />
 
-    <Button
-        android:id="@+id/sketchbook_rename"
-        style="?android:attr/borderlessButtonStyle"
-        android:layout_width="wrap_content"
-        android:layout_height="wrap_content"
-        android:layout_gravity="center_vertical"
-        android:minWidth="48dp"
-        android:minHeight="48dp"
-        android:text="@string/sketchbook_rename"
-        android:textAllCaps="false" />
-
     <ImageButton
         android:id="@+id/sketchbook_row_more"
         style="@style/EditorAction"

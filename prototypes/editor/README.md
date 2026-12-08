@@ -21,7 +21,7 @@ To visit an earlier test sheet, choose **More actions → Open original test she
 
 #### Correct a sketch name
 
-In Sketchbook, tap **Rename** beside the title. The dialog starts with the current name. Edit it and tap **Rename**, or tap **Cancel** to keep the old name. Tap the title itself to open the sketch. Rename uses the same title rules as New: a trimmed, nonempty name of up to 32 UTF-16 code units.
+In Sketchbook, choose **⋯ → Rename** beside a drawing or folder. The dialog starts with the current name. Edit it and tap **Rename**, or tap **Cancel** to keep the old name. Tap the title itself to open the sketch. Rename uses the same title rules as New: a trimmed, nonempty name of up to 32 UTF-16 code units.
 
 Use the sketch row’s **⋯ → Duplicate…** to open an independent copy of the saved ink and last view in the same folder. **Pin to top** keeps a sketch above unpinned sketches within that folder.
 

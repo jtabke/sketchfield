@@ -13,7 +13,6 @@
     <string name="sketchbook_creating">Creating sketch…</string>
     <string name="sketchbook_create_failed">Could not create the sketch. Try New again.</string>
     <string name="sketchbook_open_action">Open sketch %1$s</string>
-    <string name="sketchbook_rename_action">Rename sketch %1$s</string>
     <string name="sketchbook_rename">Rename</string>
     <string name="sketchbook_rename_title">Rename sketch</string>
     <string name="sketchbook_renaming">Renaming sketch…</string>
@@ -40,7 +39,7 @@
     <string name="sketchbook_folder_row">▸ %1$s</string>
     <string name="sketchbook_open_folder">Open folder %1$s</string>
     <string name="sketchbook_rename_folder">Rename folder</string>
-    <string name="sketchbook_rename_folder_action">Rename folder %1$s</string>
+    <string name="sketchbook_folder_actions">Actions for folder %1$s</string>
     <string name="sketchbook_creating_folder">Creating folder…</string>
     <string name="sketchbook_folder_failed">Could not save the folder. Check that the name is not already used here.</string>
     <string name="sketchbook_folder_empty">This folder is empty.</string>

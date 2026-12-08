@@ -266,12 +266,12 @@ class SketchbookCheck : RedrawCheck() {
             val beforeRename = slots()
             fun editTitle(name: String) {
                 val openBox = Rect().also(openTarget(RENAME_FROM)::getBoundsInScreen)
-                val action = targetContext.getString(R.string.sketchbook_rename_action, RENAME_FROM)
-                val rename = awaitTarget(action, description = true)
-                check(rename.text?.toString() == text(R.string.sketchbook_rename))
-                val renameBox = Rect().also(rename::getBoundsInScreen)
-                check(!Rect.intersects(openBox, renameBox)) { "Open and Rename overlap" }
-                tap(renameBox)
+                val action = targetContext.getString(R.string.sketchbook_row_actions, RENAME_FROM)
+                val actions = awaitTarget(action, description = true)
+                val actionsBox = Rect().also(actions::getBoundsInScreen)
+                check(!Rect.intersects(openBox, actionsBox)) { "Open and row actions overlap" }
+                tap(actionsBox)
+                selectTarget(text(R.string.sketchbook_rename))
                 val input = nameField()
                 check(input.text?.toString() == RENAME_FROM) { "Rename did not prefill the current title" }
                 setName(input, name)
@@ -560,8 +560,9 @@ class SketchbookCheck : RedrawCheck() {
             ui.awaitEditor(first) // The launcher resumes the open editor, not a new list.
             sendKeyDownUpSync(KeyEvent.KEYCODE_BACK)
             ui.awaitEditor(list)
-            val renameAction = targetContext.getString(R.string.sketchbook_rename_action, draft)
-            check(awaitTarget(renameAction, description = true).performAction(Node.ACTION_CLICK))
+            val rowActions = targetContext.getString(R.string.sketchbook_row_actions, draft)
+            check(awaitTarget(rowActions, description = true).performAction(Node.ACTION_CLICK))
+            selectTarget(text(R.string.sketchbook_rename))
             val input = nameField()
             check(input.text?.toString() == draft)
             setName(input, SOURCE)

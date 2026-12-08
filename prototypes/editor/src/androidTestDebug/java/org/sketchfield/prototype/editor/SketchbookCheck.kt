@@ -486,7 +486,6 @@ class SketchbookCheck : RedrawCheck() {
 
         var list = openBook()
         awaitTarget(text(R.string.sketchbook_new))
-        awaitTarget(text(R.string.sketchbook_restore))
         checkTestFiles()
         sendStatus(0, message("The only launcher opens Sketchbook as the task root; test checkpoints untouched"))
         fun openNamed(title: String) = open(NamedEditorActivity::class.java) { selectTarget(title) }
@@ -1232,6 +1231,7 @@ class SketchbookCheck : RedrawCheck() {
     }
 
     private fun pickRestore(title: String) {
+        check(awaitTarget(text(R.string.more_actions), description = true).performAction(Node.ACTION_CLICK))
         enterName(R.string.sketchbook_restore, title)
         selectTarget(text(R.string.sketchbook_choose_file))
         ui.documents()

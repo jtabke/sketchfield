@@ -18,7 +18,7 @@
 
     <Button
         android:id="@+id/sketchbook_open"
-        style="?android:attr/borderlessButtonStyle"
+        style="@style/SketchbookDestination"
         android:layout_width="0dp"
         android:layout_height="wrap_content"
         android:layout_gravity="center_vertical"
@@ -27,8 +27,9 @@
         android:minHeight="48dp"
         android:gravity="start|center_vertical"
         android:paddingHorizontal="12dp"
-        android:textAllCaps="false"
-        android:textAppearance="?android:attr/textAppearanceListItem" />
+        android:drawablePadding="8dp"
+        android:ellipsize="end"
+        android:maxLines="2" />
 
     <ImageButton
         android:id="@+id/sketchbook_row_more"

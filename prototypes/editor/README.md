@@ -15,7 +15,7 @@ Open **Sketchfield** (the black ink S on white), not **Sketchfield Probe** or **
 
 ### Sketchbook: named test sketches
 
-A cold launch of the generic app opens Sketchbook with **New**, **Restore as new…**, and the named entries. The editor shows the title and **Test only** in its existing control strip. Use Back or **More actions → Return to Sketchbook** after **Saved**. Home leaves the current screen in the Android task; opening the app again can resume it.
+A cold launch of the generic app opens Sketchbook with **New sketch** and the named entries. **Import backup…** is in the top **⋯** menu. The editor shows the title and **Test only** in its existing control strip. Use Back or **More actions → Return to Sketchbook** after **Saved**. Home leaves the current screen in the Android task; opening the app again can resume it.
 
 To visit an earlier test sheet, choose **More actions → Open original test sheet** from Sketchbook. In the original, **More actions → Open test copy** opens the recovered sheet. Back from the copy returns to the original, then Back returns to Sketchbook. Launching Sketchbook does not open, write, or migrate either test sheet.
 
@@ -27,7 +27,9 @@ Use the sketch row’s **⋯ → Duplicate…** to open an independent copy of t
 
 Use Sketchbook’s **⋯ → New folder…** to create a folder at the current location. Open a folder by tapping its name; use the Up arrow or Back to return to its parent. New drawings and restored backups go in the current folder. To move a drawing, use its **⋯ → Move to folder…** and select a destination. Folder names and drawing locations are local to this installation, not part of a portable drawing backup.
 
-Use Sketchbook’s **⋯ → Show drawing previews** to see thumbnails of saved ink, fitted independently of the last editor view. **Show names only** switches back. Sketchbook remembers the display mode.
+Use **Folders** to show or hide the sidebar of top-level folders. Inside a folder, open subfolders in the main list. **Previews** shows thumbnails fitted independently of the last editor view; **Index** switches to names only. Sketchbook remembers both the sidebar and display preferences.
+
+The UI uses [Geist Sans v1.800](https://github.com/google/fonts/tree/87a44ad3d4535f7b3a5a715a08e8944f144afd06/ofl/geist), bundled with its [SIL Open Font License](src/main/assets/licenses/geist-OFL.txt). The typography uses 400 for names and supporting text, 600 for emphasis and controls, and 700 for the main title.
 
 Wait for **Saved** and return from the editor before renaming. If a picker is open, finish or cancel it; if a transfer is still running, wait for it to finish. The sketchbook worker atomically replaces only the title in the same UUID directory. The ink, Saved revision, remembered view and backup bytes do not change. If the title cannot be saved, the old name stays. Reopen Sketchbook and try Rename again.
 
@@ -78,7 +80,7 @@ Pressure pen and Fineliner use the BOOX fast-ink path in every selected color wh
 To back up a named sketch as editable test data:
 
 1. Open the sketch, wait for **Saved**, then choose **More actions → Export Saved r…**. In the system picker, choose a new file. Wait for **Verified backup**.
-2. Return to Sketchbook and choose **Restore as new…**. Enter a distinct sketch name, choose **Choose backup…**, then select the file. After **Restored r…** the new title appears in the list. Tap it to edit the copy. The source sketch and backup stay unchanged.
+2. Return to Sketchbook and choose **⋯ → Import backup…**. Enter a distinct sketch name, choose **Choose backup…**, then select the file. After **Restored r…** the new title appears in the list. Tap it to edit the copy. The source sketch and backup stay unchanged.
 
 New and Restore use incremental SQLite in a fresh private `no_backup/sketchbook-preview/<UUID>/` slot. The UUID, not the title, selects the slot. The worker first commits and closes `sheet.db`, then atomically publishes the validated display name in `title.sqlite-v1`. That file also identifies the backend. A missing or unreadable database for that entry fails to open; it is not a new blank checkpoint. Older named entries with `title` stay on their checkpoints, as do the original and recovered slots. There is no automatic migration. Rename preserves the publication's backend.
 

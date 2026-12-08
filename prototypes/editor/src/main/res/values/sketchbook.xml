@@ -1,8 +1,7 @@
 <resources>
     <string name="sketchbook">Sketchbook</string>
-    <string name="sketchbook_note">Preview · Test marks only</string>
     <string name="sketchbook_open_original">Open original test sheet</string>
-    <string name="sketchbook_new">New</string>
+    <string name="sketchbook_new">New sketch</string>
     <string name="sketchbook_new_title">New sketch</string>
     <string name="sketchbook_name">Sketch name</string>
     <string name="sketchbook_name_required">Enter a sketch name</string>
@@ -36,7 +35,6 @@
     <string name="sketchbook_up">Up to parent folder</string>
     <string name="sketchbook_new_folder">New folder…</string>
     <string name="sketchbook_folder_name">New folder</string>
-    <string name="sketchbook_folder_row">▸ %1$s</string>
     <string name="sketchbook_open_folder">Open folder %1$s</string>
     <string name="sketchbook_rename_folder">Rename folder</string>
     <string name="sketchbook_folder_actions">Actions for folder %1$s</string>
@@ -46,10 +44,16 @@
     <string name="sketchbook_move">Move to folder…</string>
     <string name="sketchbook_moving">Moving sketch…</string>
     <string name="sketchbook_move_failed">Could not move the sketch. Try again.</string>
-    <string name="sketchbook_names_view">Show names only</string>
-    <string name="sketchbook_previews_view">Show drawing previews</string>
-    <string name="sketchbook_restore">Restore as new…</string>
-    <string name="sketchbook_restore_title">Restore as new sketch</string>
+    <string name="sketchbook_folders">Folders</string>
+    <string name="sketchbook_show_folders">Show folders</string>
+    <string name="sketchbook_active_folder">%1$s, current section</string>
+    <string name="sketchbook_hide_folders">Hide folders</string>
+    <string name="sketchbook_add_folder">+ New folder</string>
+    <string name="sketchbook_index">Index</string>
+    <string name="sketchbook_previews">Previews</string>
+    <string name="sketchbook_restore">Import backup…</string>
+    <string name="sketchbook_restore_title">Import a Sketchfield backup</string>
+    <string name="sketchbook_import_note">The backup becomes a separate editable drawing in this folder. Nothing is overwritten.</string>
     <string name="sketchbook_choose_file">Choose backup…</string>
     <string name="sketchbook_restoring">Restoring new sketch…</string>
     <string name="sketchbook_restore_ok">Restored r%1$d as %2$s.</string>

@@ -7,6 +7,10 @@
     <style name="SketchfieldTheme" parent="android:style/Theme.Material.Light.NoActionBar">
         <item name="android:statusBarColor">@color/editor_paper</item>
         <item name="android:windowLightStatusBar">true</item>
+        <item name="android:fontFamily">@font/geist</item>
+        <item name="android:colorAccent">@color/editor_ink</item>
+        <item name="android:textAppearanceLargePopupMenu">@style/SketchfieldMenuText</item>
+        <item name="android:textAppearanceSmallPopupMenu">@style/SketchfieldMenuText</item>
     </style>
 
     <style name="EditorAction" parent="@android:style/Widget.Material.ImageButton">

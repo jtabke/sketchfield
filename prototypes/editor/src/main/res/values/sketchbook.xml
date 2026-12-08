@@ -32,6 +32,14 @@
     <string name="sketchbook_pin_failed">Could not update the pin. Try again.</string>
     <string name="sketchbook_row_busy">Return from any open sketch and wait for transfers to finish.</string>
     <string name="sketchbook_root">Top level</string>
+    <string name="sketchbook_all_drawings">All drawings</string>
+    <string name="sketchbook_sort">Sort drawings</string>
+    <string name="sketchbook_current_sort">Sort drawings: %1$s</string>
+    <string name="sketchbook_sort_name_asc">Name A–Z</string>
+    <string name="sketchbook_sort_name_desc">Name Z–A</string>
+    <string name="sketchbook_sort_recent">Recent edits</string>
+    <string name="sketchbook_group_project">Group by project</string>
+    <string name="sketchbook_open_in">%1$s, in %2$s</string>
     <string name="sketchbook_up">Up to parent folder</string>
     <string name="sketchbook_new_folder">New folder…</string>
     <string name="sketchbook_folder_name">New folder</string>

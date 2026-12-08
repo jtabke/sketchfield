@@ -485,7 +485,7 @@ class SketchbookCheck : RedrawCheck() {
         }
 
         var list = openBook()
-        awaitTarget(text(R.string.sketchbook_new))
+        awaitTarget(text(R.string.sketchbook_new), description = true)
         checkTestFiles()
         sendStatus(0, message("The only launcher opens Sketchbook as the task root; test checkpoints untouched"))
         fun openNamed(title: String) = open(NamedEditorActivity::class.java) { selectTarget(title) }
@@ -615,7 +615,7 @@ class SketchbookCheck : RedrawCheck() {
             pickRestore(COPY)
             ui.cancelPicker(list)
             ui.awaitBackupNotice(text(R.string.picker_canceled))
-            awaitTarget(text(R.string.sketchbook_new))
+            awaitTarget(text(R.string.sketchbook_new), description = true)
             check(slots() == beforeRestore && !hasText(uiAutomation.rootInActiveWindow, COPY))
 
             pickRestore(COPY)
@@ -701,7 +701,7 @@ class SketchbookCheck : RedrawCheck() {
     private fun checkViewPng(): String {
         val app = targetContext.applicationContext as UiCheckApplication
         val list = openBook()
-        awaitTarget(text(R.string.sketchbook_new))
+        awaitTarget(text(R.string.sketchbook_new), description = true)
         fun directory(editor: NamedEditorActivity) = app.sketchbook.publishedDirectory(main { checkNotNull(editor.namedSketch) })
         fun bytes(dir: Path) = Files.readAllBytes(dir.resolve(Sketchbook.Storage.SQLITE.dataFile))
         fun page(editor: NamedEditorActivity) = editor.findViewById<EditorSheet>(R.id.sheet).page
@@ -1226,7 +1226,8 @@ class SketchbookCheck : RedrawCheck() {
     }
 
     private fun create(title: String): NamedEditorActivity {
-        enterName(R.string.sketchbook_new, title)
+        check(awaitTarget(text(R.string.sketchbook_new), description = true).performAction(Node.ACTION_CLICK))
+        setName(nameField(), title)
         return open(NamedEditorActivity::class.java) { selectTarget(text(R.string.sketchbook_create)) }
     }
 

@@ -27,11 +27,12 @@ class SketchbookActivity : Activity() {
     private val app get() = application as EditorApplication
     private val book get() = app.sketchbook
     private val backups get() = app.backups
-    private lateinit var newSketch: Button
+    private lateinit var newSketch: View
     private lateinit var shelf: ListView
-    private lateinit var shelfToggle: Button
-    private lateinit var indexMode: Button
-    private lateinit var previewsMode: Button
+    private lateinit var showFolders: View
+    private lateinit var sort: View
+    private lateinit var indexMode: View
+    private lateinit var previewsMode: View
     private lateinit var list: ListView
     private lateinit var status: TextView
     private lateinit var location: TextView
@@ -40,9 +41,13 @@ class SketchbookActivity : Activity() {
     private val previews by lazy { SketchPreviews(book) }
     private var previewMode = false
     private var shelfVisible = false
+    private val wide get() = resources.configuration.screenWidthDp >= 600
     private val regular by lazy { Typeface.create(resources.getFont(R.font.geist), 400, false) }
     private val semibold by lazy { Typeface.create(resources.getFont(R.font.geist), 600, false) }
     private var folder: UUID? = null
+    private var allDrawings = false
+    private var order = Sketchbook.Order.NAME_ASC
+    private var groupByProject = false
     private var listing: Sketchbook.Listing? = null
     private var moving: AlertDialog? = null
     private var naming: AlertDialog? = null
@@ -55,24 +60,28 @@ class SketchbookActivity : Activity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         setContentView(R.layout.sketchbook)
+        title = getText(R.string.sketchbook)
         newSketch = findViewById(R.id.sketchbook_new)
         shelf = findViewById<ListView>(R.id.sketchbook_folders).apply { itemsCanFocus = true }
-        shelfToggle = findViewById<Button>(R.id.sketchbook_folders_toggle).apply {
-            setOnClickListener {
-                shelfVisible = !shelfVisible
-                viewPrefs.edit().putBoolean("folders", shelfVisible).apply()
-                updateShelfVisibility()
-            }
+        showFolders = findViewById<View>(R.id.sketchbook_show_folders).apply {
+            setOnClickListener { if (wide) setShelfVisible(true) else showFolderMenu(it) }
         }
-        indexMode = findViewById<Button>(R.id.sketchbook_index).apply { setOnClickListener { setPreviews(false) } }
-        previewsMode = findViewById<Button>(R.id.sketchbook_previews).apply { setOnClickListener { setPreviews(true) } }
+        findViewById<View>(R.id.sketchbook_hide_folders).setOnClickListener { setShelfVisible(false) }
+        sort = findViewById<View>(R.id.sketchbook_sort).apply { setOnClickListener(::showSort) }
+        indexMode = findViewById<View>(R.id.sketchbook_index).apply { setOnClickListener { setPreviews(false) } }
+        previewsMode = findViewById<View>(R.id.sketchbook_previews).apply { setOnClickListener { setPreviews(true) } }
         list = findViewById(R.id.sketchbook_list)
         status = findViewById(R.id.sketchbook_status)
         location = findViewById(R.id.sketchbook_location)
         up = findViewById<View>(R.id.sketchbook_up).apply { setOnClickListener { goUp() } }
         folder = savedInstanceState?.getString("folder")?.let(Sketchbook::parseId)
+        allDrawings = savedInstanceState?.getBoolean("allDrawings") ?: false
+        val savedOrder = viewPrefs.getString("order", null)
+        order = Sketchbook.Order.entries.firstOrNull { it.name == savedOrder } ?: Sketchbook.Order.NAME_ASC
+        groupByProject = viewPrefs.getBoolean("groupByProject", false)
+        updateSortDescription()
         previewMode = viewPrefs.getBoolean("previews", false)
-        shelfVisible = viewPrefs.getBoolean("folders", resources.configuration.screenWidthDp >= 600)
+        shelfVisible = wide && viewPrefs.getBoolean("folders", true)
         updateShelfVisibility()
         updateModes()
         pendingRestoreTitle = savedInstanceState?.getString("restoreTitle")?.let(Sketchbook::validTitle)
@@ -115,6 +124,47 @@ class SketchbookActivity : Activity() {
         }
     }
 
+    private fun orderLabel(order: Sketchbook.Order): Int = when (order) {
+        Sketchbook.Order.NAME_ASC -> R.string.sketchbook_sort_name_asc
+        Sketchbook.Order.NAME_DESC -> R.string.sketchbook_sort_name_desc
+        Sketchbook.Order.RECENT -> R.string.sketchbook_sort_recent
+    }
+
+    private fun updateSortDescription() {
+        sort.contentDescription = getString(R.string.sketchbook_current_sort, getString(orderLabel(order)))
+    }
+
+    private fun showSort(anchor: View) {
+        if (!ready) return
+        PopupMenu(this, anchor).apply {
+            val options = listOf(Sketchbook.Order.RECENT, Sketchbook.Order.NAME_ASC, Sketchbook.Order.NAME_DESC)
+            for ((index, choice) in options.withIndex()) {
+                menu.add(1, index + 1, index, orderLabel(choice)).setOnMenuItemClickListener {
+                    if (choice != order) {
+                        order = choice
+                        viewPrefs.edit().putString("order", order.name).apply()
+                        updateSortDescription()
+                        reload()
+                    }
+                    true
+                }
+            }
+            menu.setGroupCheckable(1, true, true)
+            menu.findItem(options.indexOf(order) + 1).isChecked = true
+            if (allDrawings) menu.add(2, 4, 3, R.string.sketchbook_group_project).apply {
+                isCheckable = true
+                isChecked = groupByProject
+                setOnMenuItemClickListener {
+                    groupByProject = !groupByProject
+                    viewPrefs.edit().putBoolean("groupByProject", groupByProject).apply()
+                    reload()
+                    true
+                }
+            }
+            show()
+        }
+    }
+
     private fun newFolder(parent: UUID?) {
         if (!ready || naming != null || pendingRestoreTitle != null) return
         nameSketch(R.string.sketchbook_folder_name, R.string.sketchbook_create,
@@ -124,15 +174,33 @@ class SketchbookActivity : Activity() {
         }
     }
 
+    private fun setShelfVisible(visible: Boolean) {
+        shelfVisible = visible
+        viewPrefs.edit().putBoolean("folders", visible).apply()
+        updateShelfVisibility()
+    }
+
     private fun updateShelfVisibility() {
         val visibility = if (shelfVisible) View.VISIBLE else View.GONE
-        shelf.visibility = visibility
+        findViewById<View>(R.id.sketchbook_folder_panel).visibility = visibility
         findViewById<View>(R.id.sketchbook_folder_rule).visibility = visibility
+        showFolders.visibility = if (shelfVisible) View.GONE else View.VISIBLE
         val pixels = if (shelfVisible) (12 * resources.displayMetrics.density).roundToInt() else 0
         findViewById<View>(R.id.sketchbook_content).setPaddingRelative(pixels, 0, 0, 0)
-        shelfToggle.isSelected = shelfVisible
-        shelfToggle.contentDescription = getString(
-            if (shelfVisible) R.string.sketchbook_hide_folders else R.string.sketchbook_show_folders)
+    }
+
+    private fun showFolderMenu(anchor: View) {
+        val data = listing ?: return
+        if (!ready || pendingRestoreTitle != null) return
+        PopupMenu(this, anchor).apply {
+            for (destination in destinations(data)) {
+                menu.add(destination.title).setOnMenuItemClickListener {
+                    chooseDestination(destination)
+                    true
+                }
+            }
+            show()
+        }
     }
 
     private fun updateModes() {
@@ -167,7 +235,7 @@ class SketchbookActivity : Activity() {
             return
         }
         showStatus(R.string.sketchbook_loading)
-        book.list(folder) { result ->
+        book.list(folder, allDrawings, order, groupByProject) { result ->
             if (current != visit || isFinishing) return@list
             result.onSuccess(::showListing).onFailure { showStatus(R.string.sketchbook_list_failed) }
         }
@@ -176,14 +244,14 @@ class SketchbookActivity : Activity() {
     private fun showListing(value: Sketchbook.Listing) {
         listing = value
         folder = value.folder
+        allDrawings = value.allDrawings
         up.visibility = if (folder == null) View.GONE else View.VISIBLE
-        location.text = if (folder == null) getText(R.string.sketchbook_root) else value.path(folder)
-        val destinations = value.folders.values.filter { it.parent == null }.sortedBy { it.title }
-        val selected = generateSequence(folder) { value.folders[it]?.parent }
-            .take(value.folders.size).lastOrNull()
-        val railRows = listOf(Destination(null, getString(R.string.sketchbook_root), selected == null)) +
-            destinations.map { Destination(it.id, it.title, selected == it.id) } +
-            Destination(null, getString(R.string.sketchbook_add_folder), addFolder = true)
+        location.text = when {
+            allDrawings -> getText(R.string.sketchbook_all_drawings)
+            folder == null -> getText(R.string.sketchbook_root)
+            else -> value.path(folder)
+        }
+        val railRows = destinations(value)
         val shelfFirst = shelf.firstVisiblePosition
         val shelfTop = shelf.getChildAt(0)?.top ?: 0
         shelf.adapter = ShelfRows(railRows)
@@ -203,8 +271,15 @@ class SketchbookActivity : Activity() {
 
     @Suppress("DEPRECATION", "OVERRIDE_DEPRECATION") // Sketchbook opts out of predictive back.
     override fun onBackPressed() {
-        if (folder == null || pendingRestoreTitle != null) super.onBackPressed()
-        else if (ready) goUp()
+        when {
+            pendingRestoreTitle != null || (!allDrawings && folder == null) -> super.onBackPressed()
+            !ready -> Unit
+            allDrawings -> {
+                allDrawings = false
+                reload()
+            }
+            else -> goUp()
+        }
     }
 
     override fun onPause() {
@@ -224,6 +299,7 @@ class SketchbookActivity : Activity() {
         outState.putString("restoreTitle", pendingRestoreTitle)
         outState.putString("restoreFolder", pendingRestoreFolder?.toString())
         outState.putString("folder", folder?.toString())
+        outState.putBoolean("allDrawings", allDrawings)
     }
 
     private fun showStatus(label: Int?) {
@@ -236,6 +312,8 @@ class SketchbookActivity : Activity() {
         newSketch.isEnabled = enabled
         indexMode.isEnabled = enabled
         previewsMode.isEnabled = enabled
+        sort.isEnabled = enabled
+        showFolders.isEnabled = enabled && pendingRestoreTitle == null
         shelf.isEnabled = enabled
         for (i in 0 until shelf.childCount) shelf.getChildAt(i).isEnabled = enabled && pendingRestoreTitle == null
         up.isEnabled = enabled && pendingRestoreTitle == null
@@ -244,13 +322,36 @@ class SketchbookActivity : Activity() {
     }
 
     private fun updateRowActions(row: View) {
-        row.findViewById<Button>(R.id.sketchbook_open).isEnabled = ready
+        val open = row.findViewById<Button>(R.id.sketchbook_open) ?: return
+        open.isEnabled = ready
         row.findViewById<View>(R.id.sketchbook_row_more).isEnabled = ready && pendingRestoreTitle == null
         row.findViewById<View>(R.id.sketchbook_preview).isEnabled = ready
+        row.findViewById<View>(R.id.sketchbook_row_path).isEnabled = ready
     }
 
     private data class Destination(val id: UUID?, val title: String, val selected: Boolean = false,
-        val addFolder: Boolean = false)
+        val addFolder: Boolean = false, val allDrawings: Boolean = false)
+
+    private fun destinations(value: Sketchbook.Listing): List<Destination> {
+        val topLevel = value.folders.values.filter { it.parent == null }.sortedBy { it.title }
+        val selected = value.project(value.folder)
+        return listOf(
+            Destination(null, getString(R.string.sketchbook_all_drawings), value.allDrawings, allDrawings = true),
+            Destination(null, getString(R.string.sketchbook_root), !value.allDrawings && selected == null),
+        ) +
+            topLevel.map { Destination(it.id, it.title, selected == it.id) } +
+            Destination(null, getString(R.string.sketchbook_add_folder), addFolder = true)
+    }
+
+    private fun chooseDestination(item: Destination) {
+        if (!ready || pendingRestoreTitle != null || naming != null) return
+        if (item.addFolder) newFolder(null)
+        else if (item.id != folder || item.allDrawings != allDrawings) {
+            folder = item.id
+            allDrawings = item.allDrawings
+            reload()
+        }
+    }
 
     private inner class ShelfRows(destinations: List<Destination>) :
         ArrayAdapter<Destination>(this@SketchbookActivity, R.layout.sketchbook_folder, destinations) {
@@ -262,30 +363,39 @@ class SketchbookActivity : Activity() {
             button.isActivated = item.selected
             button.contentDescription = if (item.selected) getString(R.string.sketchbook_active_folder, item.title) else null
             button.isEnabled = ready && pendingRestoreTitle == null
-            button.setOnClickListener {
-                if (!ready || pendingRestoreTitle != null || naming != null) return@setOnClickListener
-                if (item.addFolder) newFolder(null)
-                else if (item.id != folder) {
-                    folder = item.id
-                    reload()
-                }
-            }
+            button.setOnClickListener { chooseDestination(item) }
             return button
         }
     }
 
     private inner class SketchRows(entries: List<Sketchbook.Item>) :
         ArrayAdapter<Sketchbook.Item>(this@SketchbookActivity, R.layout.sketchbook_item, entries) {
+        override fun getViewTypeCount() = 2
+        override fun getItemViewType(position: Int) = if (getItem(position) is Sketchbook.ProjectHeading) 1 else 0
+        override fun areAllItemsEnabled() = false
+        override fun isEnabled(position: Int) = getItem(position) !is Sketchbook.ProjectHeading
+
         override fun getView(position: Int, convertView: View?, parent: ViewGroup): View {
+            val item = checkNotNull(getItem(position))
+            if (item is Sketchbook.ProjectHeading) {
+                val heading = (convertView ?: layoutInflater.inflate(R.layout.sketchbook_project, parent, false)) as TextView
+                heading.text = listing?.folders?.get(item.folder)?.title ?: getText(R.string.sketchbook_root)
+                return heading
+            }
             val row = convertView ?: layoutInflater.inflate(R.layout.sketchbook_item, parent, false)
             val image = row.findViewById<ImageView>(R.id.sketchbook_preview)
             image.tag = null
             image.setImageDrawable(null)
             image.setOnClickListener(null)
             image.visibility = View.GONE
-            when (val item = checkNotNull(getItem(position))) {
+            row.findViewById<TextView>(R.id.sketchbook_row_path).apply {
+                setOnClickListener(null)
+                visibility = View.GONE
+            }
+            when (item) {
                 is SketchFolders.Folder -> bindFolder(row, item)
                 is Sketchbook.Row -> bindSketch(row, image, item)
+                is Sketchbook.ProjectHeading -> error("Project heading already bound")
             }
             updateRowActions(row)
             return row
@@ -319,12 +429,19 @@ class SketchbookActivity : Activity() {
                     if (image.tag == entry && previewMode) image.setImageBitmap(bitmap)
                 }
             }
+            val place = if (allDrawings) item.folder?.let { listing?.path(it) }
+                ?: getString(R.string.sketchbook_root) else null
+            if (place != null) row.findViewById<TextView>(R.id.sketchbook_row_path).apply {
+                text = place
+                visibility = View.VISIBLE
+                setOnClickListener { openIfReady() }
+            }
             row.findViewById<Button>(R.id.sketchbook_open).apply {
                 text = if (item.pinned) getString(R.string.sketchbook_pinned_title, entry.title) else entry.title
                 setCompoundDrawablesRelativeWithIntrinsicBounds(0, 0, 0, 0)
-                contentDescription = getString(
+                val openLabel = getString(
                     if (item.pinned) R.string.sketchbook_open_pinned_action else R.string.sketchbook_open_action, entry.title)
-
+                contentDescription = if (place == null) openLabel else getString(R.string.sketchbook_open_in, openLabel, place)
                 setOnClickListener { openIfReady() }
             }
             bindActions(row, getString(R.string.sketchbook_row_actions, entry.title)) {
@@ -375,8 +492,8 @@ class SketchbookActivity : Activity() {
                 true
             }
             menu.add(R.string.sketchbook_move).apply {
-                isEnabled = listing?.folders?.isNotEmpty() == true || folder != null
-                setOnMenuItemClickListener { chooseFolder(item.entry); true }
+                isEnabled = listing?.folders?.isNotEmpty() == true || item.folder != null
+                setOnMenuItemClickListener { chooseFolder(item); true }
             }
             menu.add(if (item.pinned) R.string.sketchbook_unpin else R.string.sketchbook_pin).setOnMenuItemClickListener {
                 changeRow(R.string.sketchbook_updating_pin, R.string.sketchbook_pin_failed,
@@ -387,15 +504,15 @@ class SketchbookActivity : Activity() {
         }
     }
 
-    private fun chooseFolder(entry: Sketchbook.Entry) {
+    private fun chooseFolder(item: Sketchbook.Row) {
         val current = listing ?: return
         val paths = current.folders.keys.map { it to current.path(it) }.sortedBy { it.second }
-        val targets = (listOf(null to getString(R.string.sketchbook_root)) + paths).filter { it.first != folder }
+        val targets = (listOf(null to getString(R.string.sketchbook_root)) + paths).filter { it.first != item.folder }
         if (targets.isEmpty()) return
         val dialog = AlertDialog.Builder(this).setTitle(R.string.sketchbook_move)
             .setItems(targets.map { it.second }.toTypedArray()) { _, which ->
                 changeRow(R.string.sketchbook_moving, R.string.sketchbook_move_failed,
-                    start = { book.move(entry, targets[which].first, it) }) { reload() }
+                    start = { book.move(item.entry, targets[which].first, it) }) { reload() }
             }.setNegativeButton(android.R.string.cancel, null).create()
         moving = dialog
         dialog.setOnDismissListener { if (moving === dialog) moving = null }

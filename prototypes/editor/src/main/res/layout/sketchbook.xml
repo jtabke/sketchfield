@@ -10,22 +10,35 @@
         android:layout_height="wrap_content"
         android:gravity="center_vertical"
         android:orientation="horizontal"
-        android:paddingBottom="8dp">
+        android:paddingBottom="6dp">
 
-        <TextView
-            style="@style/SketchbookTitle"
+        <ImageView
+            android:layout_width="48dp"
+            android:layout_height="48dp"
+            android:importantForAccessibility="no"
+            android:scaleType="fitCenter"
+            android:scaleX="1.35"
+            android:scaleY="1.35"
+            android:src="@drawable/sketchfield_ink" />
+
+        <Space
             android:layout_width="0dp"
-            android:layout_height="wrap_content"
-            android:layout_weight="1"
-            android:accessibilityHeading="true"
-            android:text="@string/sketchbook" />
+            android:layout_height="1dp"
+            android:layout_weight="1" />
 
-        <Button
+        <ImageButton
+            android:id="@+id/sketchbook_sort"
+            style="@style/EditorAction"
+            android:contentDescription="@string/sketchbook_sort"
+            android:tooltipText="@string/sketchbook_sort"
+            android:src="@drawable/ic_sort" />
+
+        <ImageButton
             android:id="@+id/sketchbook_new"
-            style="@style/SketchbookPrimary"
-            android:layout_width="wrap_content"
-            android:layout_height="wrap_content"
-            android:text="@string/sketchbook_new" />
+            style="@style/EditorAction"
+            android:contentDescription="@string/sketchbook_new"
+            android:tooltipText="@string/sketchbook_new"
+            android:src="@drawable/ic_add" />
 
         <ImageButton
             android:id="@id/more"
@@ -42,52 +55,48 @@
 
     <LinearLayout
         android:layout_width="match_parent"
-        android:layout_height="wrap_content"
-        android:baselineAligned="false"
-        android:gravity="center_vertical"
-        android:orientation="horizontal"
-        android:paddingVertical="6dp">
-
-        <Button
-            android:id="@+id/sketchbook_folders_toggle"
-            style="@style/SketchbookControl"
-            android:layout_width="wrap_content"
-            android:layout_height="wrap_content"
-            android:text="@string/sketchbook_folders" />
-
-        <Space
-            android:layout_width="0dp"
-            android:layout_height="1dp"
-            android:layout_weight="1" />
-
-        <Button
-            android:id="@+id/sketchbook_index"
-            style="@style/SketchbookControl"
-            android:layout_width="wrap_content"
-            android:layout_height="wrap_content"
-            android:text="@string/sketchbook_index" />
-
-        <Button
-            android:id="@+id/sketchbook_previews"
-            style="@style/SketchbookControl"
-            android:layout_width="wrap_content"
-            android:layout_height="wrap_content"
-            android:text="@string/sketchbook_previews" />
-    </LinearLayout>
-
-    <LinearLayout
-        android:layout_width="match_parent"
         android:layout_height="0dp"
         android:layout_weight="1"
         android:baselineAligned="false"
         android:orientation="horizontal">
 
-        <ListView
-            android:id="@+id/sketchbook_folders"
+        <LinearLayout
+            android:id="@+id/sketchbook_folder_panel"
             android:layout_width="@dimen/sketchbook_folder_width"
             android:layout_height="match_parent"
-            android:divider="@null"
-            android:scrollbars="none" />
+            android:orientation="vertical">
+
+            <LinearLayout
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:gravity="center_vertical"
+                android:orientation="horizontal">
+
+                <TextView
+                    style="@style/SketchbookShelfHeading"
+                    android:layout_width="0dp"
+                    android:layout_height="wrap_content"
+                    android:layout_weight="1"
+                    android:accessibilityHeading="true"
+                    android:paddingStart="10dp"
+                    android:text="@string/sketchbook_folders" />
+
+                <ImageButton
+                    android:id="@+id/sketchbook_hide_folders"
+                    style="@style/EditorAction"
+                    android:contentDescription="@string/sketchbook_hide_folders"
+                    android:src="@drawable/ic_folder_panel"
+                    android:tooltipText="@string/sketchbook_hide_folders" />
+            </LinearLayout>
+
+            <ListView
+                android:id="@+id/sketchbook_folders"
+                android:layout_width="match_parent"
+                android:layout_height="0dp"
+                android:layout_weight="1"
+                android:divider="@null"
+                android:scrollbars="none" />
+        </LinearLayout>
 
         <View
             android:id="@+id/sketchbook_folder_rule"
@@ -97,10 +106,10 @@
             android:background="@color/editor_ink" />
 
         <LinearLayout
+            android:id="@+id/sketchbook_content"
             android:layout_width="0dp"
             android:layout_height="match_parent"
             android:layout_weight="1"
-            android:id="@+id/sketchbook_content"
             android:orientation="vertical">
 
             <LinearLayout
@@ -110,11 +119,19 @@
                 android:orientation="horizontal">
 
                 <ImageButton
+                    android:id="@+id/sketchbook_show_folders"
+                    style="@style/EditorAction"
+                    android:contentDescription="@string/sketchbook_show_folders"
+                    android:src="@drawable/ic_folder_panel"
+                    android:tooltipText="@string/sketchbook_show_folders"
+                    android:visibility="gone" />
+
+                <ImageButton
                     android:id="@+id/sketchbook_up"
                     style="@style/EditorAction"
                     android:contentDescription="@string/sketchbook_up"
-                    android:src="@drawable/ic_folder_up"
                     android:tooltipText="@string/sketchbook_up"
+                    android:src="@drawable/ic_folder_up"
                     android:visibility="gone" />
 
                 <TextView
@@ -129,6 +146,22 @@
                     android:ellipsize="start"
                     android:maxLines="2"
                     android:text="@string/sketchbook_root" />
+
+                <ImageButton
+                    android:id="@+id/sketchbook_index"
+                    style="@style/EditorAction"
+                    android:background="@drawable/sketchbook_mode"
+                    android:contentDescription="@string/sketchbook_index"
+                    android:src="@drawable/ic_index"
+                    android:tooltipText="@string/sketchbook_index" />
+
+                <ImageButton
+                    android:id="@+id/sketchbook_previews"
+                    style="@style/EditorAction"
+                    android:background="@drawable/sketchbook_mode"
+                    android:contentDescription="@string/sketchbook_previews"
+                    android:src="@drawable/ic_previews"
+                    android:tooltipText="@string/sketchbook_previews" />
             </LinearLayout>
 
             <View

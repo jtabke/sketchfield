@@ -15,7 +15,7 @@ Open **Sketchfield** (the black ink S on white), not **Sketchfield Probe** or **
 
 ### Sketchbook: named test sketches
 
-A cold launch of the generic app opens Sketchbook with **New sketch** and the named entries. **Import backup…** is in the top **⋯** menu. The editor shows the title and **Test only** in its existing control strip. Use Back or **More actions → Return to Sketchbook** after **Saved**. Home leaves the current screen in the Android task; opening the app again can resume it.
+A cold launch of the generic app opens Sketchbook with the ink mark and a **+** button for **New sketch**. **Import backup…** is in the top **⋯** menu. The editor shows the title and **Test only** in its existing control strip. Use Back or **More actions → Return to Sketchbook** after **Saved**. Home leaves the current screen in the Android task; opening the app again can resume it.
 
 To visit an earlier test sheet, choose **More actions → Open original test sheet** from Sketchbook. In the original, **More actions → Open test copy** opens the recovered sheet. Back from the copy returns to the original, then Back returns to Sketchbook. Launching Sketchbook does not open, write, or migrate either test sheet.
 
@@ -27,9 +27,11 @@ Use the sketch row’s **⋯ → Duplicate…** to open an independent copy of t
 
 Use Sketchbook’s **⋯ → New folder…** to create a folder at the current location. Open a folder by tapping its name; use the Up arrow or Back to return to its parent. New drawings and restored backups go in the current folder. To move a drawing, use its **⋯ → Move to folder…** and select a destination. Folder names and drawing locations are local to this installation, not part of a portable drawing backup.
 
-Use **Folders** to show or hide the sidebar of top-level folders. Inside a folder, open subfolders in the main list. **Previews** shows thumbnails fitted independently of the last editor view; **Index** switches to names only. Sketchbook remembers both the sidebar and display preferences.
+Use the folder-panel icon to show or hide the sidebar of top-level folders. On a narrow screen it opens a folder menu instead. Inside a folder, open subfolders in the main list. The **Previews** and **Index** icons sit beside the folder name: Previews shows thumbnails fitted independently of the last editor view, and Index shows names only. Sketchbook remembers both preferences.
 
-The UI uses [Geist Sans v1.800](https://github.com/google/fonts/tree/87a44ad3d4535f7b3a5a715a08e8944f144afd06/ofl/geist), bundled with its [SIL Open Font License](src/main/assets/licenses/geist-OFL.txt). The typography uses 400 for names and supporting text, 600 for emphasis and controls, and 700 for the main title.
+Choose **All drawings** to include drawings from every folder, with their folder paths below their names. Use the sort icon for **Recent edits**, **Name A–Z**, or **Name Z–A**. Recent edits uses the modification time of the saved ink file, not the title or last view. In All drawings, **Group by project** groups by top-level folder and keeps the selected sort within each group. Pins stay first in their current list or group.
+
+The UI uses [Geist Sans v1.800](https://github.com/google/fonts/tree/87a44ad3d4535f7b3a5a715a08e8944f144afd06/ofl/geist), bundled with its [SIL Open Font License](src/main/assets/licenses/geist-OFL.txt). The typography uses 400 for names and supporting text, and 600 for folder headings, the active folder, and text controls.
 
 Wait for **Saved** and return from the editor before renaming. If a picker is open, finish or cancel it; if a transfer is still running, wait for it to finish. The sketchbook worker atomically replaces only the title in the same UUID directory. The ink, Saved revision, remembered view and backup bytes do not change. If the title cannot be saved, the old name stays. Reopen Sketchbook and try Rename again.
 

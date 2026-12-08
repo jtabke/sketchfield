@@ -13,6 +13,7 @@ import java.nio.file.StandardCopyOption.ATOMIC_MOVE
 import java.nio.file.StandardCopyOption.REPLACE_EXISTING
 import java.nio.file.StandardOpenOption.CREATE_NEW
 import java.nio.file.StandardOpenOption.WRITE
+import java.text.Collator
 import java.util.UUID
 import java.util.concurrent.Executor
 import java.util.concurrent.Executors
@@ -31,10 +32,16 @@ internal class Sketchbook(private val app: EditorApplication) {
         SQLITE("title.sqlite-v1", "sheet.db"),
     }
 
+    enum class Order { NAME_ASC, NAME_DESC, RECENT }
     sealed interface Item
     data class Entry(val id: UUID, val title: String, val storage: Storage)
-    data class Row(val entry: Entry, val pinned: Boolean) : Item
-    data class Listing(val folder: UUID?, val folders: Map<UUID, SketchFolders.Folder>, val rows: List<Item>) {
+    data class Row(val entry: Entry, val pinned: Boolean, val folder: UUID?, val inkModifiedAt: Long) : Item
+    data class ProjectHeading(val folder: UUID?) : Item
+    data class Listing(val folder: UUID?, val allDrawings: Boolean, val folders: Map<UUID, SketchFolders.Folder>,
+        val rows: List<Item>) {
+        fun project(id: UUID?): UUID? = generateSequence(id) { folders[it]?.parent }
+            .take(folders.size).lastOrNull()
+
         fun path(id: UUID?): String {
             val parts = mutableListOf<String>()
             var parent = id
@@ -119,26 +126,52 @@ internal class Sketchbook(private val app: EditorApplication) {
 
     private fun folders() = SketchFolders(root())
 
-    fun list(requested: UUID?, done: (Result<Listing>) -> Unit) = io(done) {
+    fun list(requested: UUID?, allDrawings: Boolean, order: Order, groupByProject: Boolean,
+        done: (Result<Listing>) -> Unit) = io(done) {
         val index = folders()
         val folders = index.all().let { all ->
             all.mapValues { (_, folder) -> if (folder.parent in all) folder else folder.copy(parent = null) }
         }
-        val current = requested?.takeIf { it in folders }
+        val current = if (allDrawings) null else requested?.takeIf { it in folders }
+        val names = Collator.getInstance()
+        val byName = compareBy<Row, String>(names) { it.entry.title }
+        val ordering = when (order) {
+            Order.NAME_ASC -> byName
+            Order.NAME_DESC -> byName.reversed()
+            Order.RECENT -> compareByDescending<Row> { it.inkModifiedAt }.then(byName)
+        }
         val sketches = Files.newDirectoryStream(Files.createDirectories(root())).use { slots ->
             slots.mapNotNull { directory ->
                 val id = parseId(directory.fileName.toString()) ?: return@mapNotNull null
                 try {
                     val folder = index.membership(directory)?.takeIf { it in folders }
-                    if (current == folder) Row(readEntry(directory, id), Files.isRegularFile(directory.resolve(PINNED))) else null
+                    if (!allDrawings && current != folder) return@mapNotNull null
+                    val entry = readEntry(directory, id)
+                    val stamp = if (order == Order.RECENT) inkModifiedAt(directory.resolve(entry.storage.dataFile))
+                        else Long.MIN_VALUE
+                    Row(entry, Files.isRegularFile(directory.resolve(PINNED)), folder, stamp)
                 } catch (_: NoSuchFileException) {
                     null // An interrupted New or Restore never published a title.
                 }
-            }.sortedWith(compareByDescending<Row> { it.pinned }.thenBy { it.entry.title }.thenBy { it.entry.id })
+            }.sortedWith(compareByDescending<Row> { it.pinned }.then(ordering).thenBy { it.entry.id })
         }
-        val children = folders.values.filter { it.parent == current }.sortedBy { it.title }
-        Listing(current, folders, children + sketches)
+        val children = if (allDrawings) emptyList() else folders.values.filter { it.parent == current }
+            .sortedWith(compareBy(names) { it.title })
+        val listing = Listing(current, allDrawings, folders, children + sketches)
+        if (!allDrawings || !groupByProject) listing else {
+            // groupBy preserves the selected order inside each project, including its pins.
+            val groups = sketches.groupBy { listing.project(it.folder) }
+            val projects = groups.keys.sortedWith(compareBy<UUID?> { it == null }
+                .then(compareBy(names) { folders[it]?.title.orEmpty() }))
+            listing.copy(rows = projects.flatMap { listOf(ProjectHeading(it)) + groups.getValue(it) })
+        }
     }
+
+    // Use the ink file, not the title, folder marker or remembered view. No database is
+    // opened for sorting and no extra work is added to the stroke save path.
+    private fun inkModifiedAt(file: Path): Long = try {
+        Files.getLastModifiedTime(file).toMillis()
+    } catch (_: IOException) { Long.MIN_VALUE }
 
     fun create(title: String, folder: UUID?, done: (Result<Entry>) -> Unit) = io(done) {
         publish(title, StrokeDocument().snapshot(), folder = folder)

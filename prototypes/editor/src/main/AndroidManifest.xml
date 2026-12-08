@@ -11,7 +11,8 @@
         <activity android:name=".EditorActivity" android:exported="false" />
         <activity android:name=".NamedEditorActivity" android:exported="false"
             android:enableOnBackInvokedCallback="false" />
-        <activity android:name=".SketchbookActivity" android:exported="true">
+        <activity android:name=".SketchbookActivity" android:exported="true"
+            android:enableOnBackInvokedCallback="false">
             <intent-filter>
                 <action android:name="android.intent.action.MAIN" />
                 <category android:name="android.intent.category.LAUNCHER" />

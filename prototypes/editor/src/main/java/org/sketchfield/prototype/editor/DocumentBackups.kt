@@ -69,7 +69,7 @@ internal class DocumentBackups(private val app: EditorApplication) {
         }
     }
 
-    fun restoreNamed(title: String, uri: Uri) {
+    fun restoreNamed(title: String, uri: Uri, folder: java.util.UUID? = null) {
         if (!begin(uri)) return
         restoringNamed = true
         fun complete(result: Result<String>) {
@@ -79,7 +79,7 @@ internal class DocumentBackups(private val app: EditorApplication) {
         }
         onWorker({ PortableBackup.readForRestore { read(uri) } }) { loaded ->
             loaded.onSuccess { snapshot ->
-                app.sketchbook.publishRestored(title, snapshot) { published ->
+                app.sketchbook.publishRestored(title, snapshot, folder) { published ->
                     complete(published.map { app.getString(R.string.sketchbook_restore_ok, snapshot.revision, it.title) })
                 }
             }.onFailure { complete(Result.failure(it)) }

@@ -1,5 +1,6 @@
 package org.sketchfield.prototype.editor
 
+import android.graphics.Bitmap
 import android.os.Handler
 import android.os.Looper
 import java.io.DataInputStream
@@ -30,8 +31,22 @@ internal class Sketchbook(private val app: EditorApplication) {
         SQLITE("title.sqlite-v1", "sheet.db"),
     }
 
+    sealed interface Item
     data class Entry(val id: UUID, val title: String, val storage: Storage)
-    data class Row(val entry: Entry, val pinned: Boolean)
+    data class Row(val entry: Entry, val pinned: Boolean) : Item
+    data class Listing(val folder: UUID?, val folders: Map<UUID, SketchFolders.Folder>, val rows: List<Item>) {
+        fun path(id: UUID?): String {
+            val parts = mutableListOf<String>()
+            var parent = id
+            val seen = hashSetOf<UUID>()
+            while (parent != null && seen.add(parent)) {
+                val folder = folders[parent] ?: break
+                parts.add(folder.title)
+                parent = folder.parent
+            }
+            return parts.asReversed().joinToString(" / ")
+        }
+    }
 
     private inner class Active(val entry: Entry) {
         // Only the immutable ID selects the directory. Even resolving noBackupFilesDir can
@@ -102,21 +117,43 @@ internal class Sketchbook(private val app: EditorApplication) {
 
     private fun root() = app.noBackupFilesDir.toPath().resolve("sketchbook-preview")
 
-    fun list(done: (Result<List<Row>>) -> Unit) = io(done) {
-        Files.newDirectoryStream(Files.createDirectories(root())).use { slots ->
+    private fun folders() = SketchFolders(root())
+
+    fun list(requested: UUID?, done: (Result<Listing>) -> Unit) = io(done) {
+        val index = folders()
+        val folders = index.all().let { all ->
+            all.mapValues { (_, folder) -> if (folder.parent in all) folder else folder.copy(parent = null) }
+        }
+        val current = requested?.takeIf { it in folders }
+        val sketches = Files.newDirectoryStream(Files.createDirectories(root())).use { slots ->
             slots.mapNotNull { directory ->
                 val id = parseId(directory.fileName.toString()) ?: return@mapNotNull null
                 try {
-                    Row(readEntry(directory, id), Files.isRegularFile(directory.resolve(PINNED)))
+                    val folder = index.membership(directory)?.takeIf { it in folders }
+                    if (current == folder) Row(readEntry(directory, id), Files.isRegularFile(directory.resolve(PINNED))) else null
                 } catch (_: NoSuchFileException) {
                     null // An interrupted New or Restore never published a title.
                 }
             }.sortedWith(compareByDescending<Row> { it.pinned }.thenBy { it.entry.title }.thenBy { it.entry.id })
         }
+        val children = folders.values.filter { it.parent == current }.sortedBy { it.title }
+        Listing(current, folders, children + sketches)
     }
 
-    fun create(title: String, done: (Result<Entry>) -> Unit) = io(done) {
-        publish(title, StrokeDocument().snapshot())
+    fun create(title: String, folder: UUID?, done: (Result<Entry>) -> Unit) = io(done) {
+        publish(title, StrokeDocument().snapshot(), folder = folder)
+    }
+
+    fun createFolder(title: String, parent: UUID?, done: (Result<Unit>) -> Unit) = changeEntry(done) {
+        folders().create(title, parent)
+    }
+
+    fun renameFolder(folder: SketchFolders.Folder, title: String, done: (Result<Unit>) -> Unit) = changeEntry(done) {
+        folders().rename(folder.id, title)
+    }
+
+    fun move(entry: Entry, target: UUID?, done: (Result<Unit>) -> Unit) = changeEntry(done) {
+        folders().assign(publishedDirectory(entry), target)
     }
 
     // A paused editor can still own a picker, and a transfer can outlive its editor.
@@ -141,11 +178,8 @@ internal class Sketchbook(private val app: EditorApplication) {
         require(validTitle(title) == title)
         val directory = publishedDirectory(entry)
         // Read a committed snapshot via the source backend. Never clone a live DB or its WAL files.
-        val snapshot = when (entry.storage) {
-            Storage.CHECKPOINT -> checkNotNull(PrototypeCheckpoint.recover(directory)).snapshot()
-            Storage.SQLITE -> SqliteStrokeStore.openSketch(sqliteFile(directory)).use { it.readOnWriter().first.snapshot() }
-        }
-        publish(title, snapshot, readLastView(directory))
+        val folder = folders().let { index -> index.membership(directory)?.takeIf { it in index.all() } }
+        publish(title, readCommitted(directory, entry).snapshot(), readLastView(directory), folder)
     }
 
     fun setPinned(entry: Entry, pinned: Boolean, done: (Result<Unit>) -> Unit): Boolean = changeEntry(done) {
@@ -166,17 +200,29 @@ internal class Sketchbook(private val app: EditorApplication) {
     }
 
     // Called only with the owned snapshot from a validated, closed provider stream.
-    fun publishRestored(title: String, snapshot: StrokeDocument.Snapshot, done: (Result<Entry>) -> Unit) =
-        io(done) { publish(title, snapshot) }
+    fun publishRestored(title: String, snapshot: StrokeDocument.Snapshot, folder: UUID?, done: (Result<Entry>) -> Unit) =
+        io(done) { publish(title, snapshot, folder = folder) }
 
-    private fun publish(title: String, snapshot: StrokeDocument.Snapshot, view: Viewport.Center? = null): Entry {
+    fun preview(entry: Entry, done: (Result<Bitmap>) -> Unit) = io(done) {
+        try { SketchPreview.render(readCommitted(publishedDirectory(entry), entry)) }
+        catch (e: OutOfMemoryError) { throw IOException("Could not allocate sketch preview", e) }
+    }
+
+    private fun readCommitted(directory: Path, entry: Entry) = when (entry.storage) {
+        Storage.CHECKPOINT -> checkNotNull(PrototypeCheckpoint.recover(directory))
+        Storage.SQLITE -> SqliteStrokeStore.openSketch(sqliteFile(directory)).use { it.readOnWriter().first }
+    }
+
+    private fun publish(title: String, snapshot: StrokeDocument.Snapshot, view: Viewport.Center? = null,
+        folder: UUID? = null): Entry {
         require(validTitle(title) == title)
         val entry = Entry(UUID.randomUUID(), title, Storage.SQLITE)
         val directory = Files.createDirectory(Files.createDirectories(root()).resolve(entry.id.toString()))
         try {
             SqliteStrokeStore.seedSketch(sqliteFile(directory), snapshot)
             if (view != null) writeLastView(directory, view)
-            // Publish only after the new DB and its optional view record are complete.
+            if (folder != null) folders().assign(directory, folder)
+            // Publish only after the new DB and its metadata are complete.
             val name = entry.storage.titleFile
             val stage = Files.write(directory.resolve("$name.pending"), title.toByteArray(Charsets.UTF_8), CREATE_NEW, WRITE)
             Files.move(stage, directory.resolve(name), ATOMIC_MOVE)

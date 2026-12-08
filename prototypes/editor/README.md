@@ -23,6 +23,12 @@ To visit an earlier test sheet, choose **More actions → Open original test she
 
 In Sketchbook, tap **Rename** beside the title. The dialog starts with the current name. Edit it and tap **Rename**, or tap **Cancel** to keep the old name. Tap the title itself to open the sketch. Rename uses the same title rules as New: a trimmed, nonempty name of up to 32 UTF-16 code units.
 
+Use the sketch row’s **⋯ → Duplicate…** to open an independent copy of the saved ink and last view in the same folder. **Pin to top** keeps a sketch above unpinned sketches within that folder.
+
+Use Sketchbook’s **⋯ → New folder…** to create a folder at the current location. Open a folder by tapping its name; use the Up arrow or Back to return to its parent. New drawings and restored backups go in the current folder. To move a drawing, use its **⋯ → Move to folder…** and select a destination. Folder names and drawing locations are local to this installation, not part of a portable drawing backup.
+
+Use Sketchbook’s **⋯ → Show drawing previews** to see thumbnails of saved ink, fitted independently of the last editor view. **Show names only** switches back. Sketchbook remembers the display mode.
+
 Wait for **Saved** and return from the editor before renaming. If a picker is open, finish or cancel it; if a transfer is still running, wait for it to finish. The sketchbook worker atomically replaces only the title in the same UUID directory. The ink, Saved revision, remembered view and backup bytes do not change. If the title cannot be saved, the old name stays. Reopen Sketchbook and try Rename again.
 
 #### Return to the same part of a sketch
@@ -93,7 +99,7 @@ The PNG is the drawing area at the moment you choose the action: white paper and
 
 The selection keeps the sketch ID, exact Saved revision, area size and camera through picker recreation. The transfer worker uses only the saved snapshot for that selection and refuses an unusable area before opening provider streams. It checks the destination is empty before opening for write. **PNG written** means encoding and stream close succeeded, not that the app verified read-back or that the provider made the data durable. The emptiness check and write are not an atomic provider operation. A failed write may leave a partial file; retry with a new file. Export does not wait for a submitted frame or imply panel visibility.
 
-**Limits:** use test marks only. The editable backup is a prototype format, not interchange v1. The app still reads and writes Draft 0 for medium-width, uncut black Pressure pen ink. Thickness presets and cut contours alone use Draft 1. Other stroke styles or colors use Draft 2. Builds that predate those extensions cannot open affected ink or restore those backups; don't downgrade sketches that use the new tools. There are no thumbnails, delete, organization or migration. Duplicate titles are possible; use distinct names to tell the rows apart. A process kill can still lose unacknowledged ink. This is not evidence of power-loss survival, a tablet trial, or a change to the [Phase 0b gate](../../docs/roadmap.md#increments-and-exit-evidence). The BOOX build has no Sketchbook entry.
+**Limits:** use test marks only. The editable backup is a prototype format, not interchange v1. The app still reads and writes Draft 0 for medium-width, uncut black Pressure pen ink. Thickness presets and cut contours alone use Draft 1. Other stroke styles or colors use Draft 2. Builds that predate those extensions cannot open affected ink or restore those backups; don't downgrade sketches that use the new tools. There is no delete or bulk move. Folders can be created and renamed, but not moved. Duplicate titles are possible; use distinct names to tell the rows apart. A process kill can still lose unacknowledged ink. This is not evidence of power-loss survival, a tablet trial, or a change to the [Phase 0b gate](../../docs/roadmap.md#increments-and-exit-evidence). The separate BOOX editor lab has no Sketchbook entry; the direct BOOX pen build does.
 
 #### Repeat the Sketchbook check
 

@@ -57,6 +57,33 @@
             android:tooltipText="@string/more_actions" />
     </LinearLayout>
 
+    <LinearLayout
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:orientation="horizontal"
+        android:gravity="center_vertical">
+
+        <ImageButton
+            android:id="@+id/sketchbook_up"
+            style="@style/EditorAction"
+            android:contentDescription="@string/sketchbook_up"
+            android:tooltipText="@string/sketchbook_up"
+            android:src="@drawable/ic_folder_up"
+            android:visibility="gone" />
+
+        <TextView
+            android:id="@+id/sketchbook_location"
+            android:layout_width="0dp"
+            android:layout_height="wrap_content"
+            android:layout_weight="1"
+            android:accessibilityHeading="true"
+            android:ellipsize="start"
+            android:maxLines="1"
+            android:text="@string/sketchbook_root"
+            android:textAppearance="?android:attr/textAppearanceMedium"
+            android:textColor="@color/editor_ink" />
+    </LinearLayout>
+
     <TextView
         android:id="@+id/sketchbook_status"
         android:layout_width="match_parent"

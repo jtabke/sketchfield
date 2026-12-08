@@ -42,13 +42,14 @@ private class DirectPen(private val sheet: EditorSheet, private val selection: D
     private var lastSentX = 0f
     private var lastSentY = 0f
     private var needsUp = false
-    private data class Brush(val width: Float, val argb: Int, val fixedPressure: Boolean)
+    private data class Brush(val width: Float, val argb: Int, val style: InkStyle)
     private var sessionBrush: Brush? = null
     private var capInset = 0f
     private val visible = Rect()
     private val origin = IntArray(2)
     private val current = IntArray(2)
     private var repaintAfterPost = false
+    private var preferRegionalRepaint = false
     private val scene = edge?.let {
         BooxSceneSurface(sheet, { resumed && !active && !androidOnly }, { !menu && stream == -1L },
             { release("surface-lost") }, ::surfaceFailed, ::scenePosted)
@@ -85,10 +86,11 @@ private class DirectPen(private val sheet: EditorSheet, private val selection: D
         if (!value) interrupt() else scene?.let { it.schedule(); it.schedulePreparation() }
     }
 
-    private fun scenePosted() {
+    private fun scenePosted(damage: Rect?) {
         if (!repaintAfterPost) return
         repaintAfterPost = false
-        if (!request("repaint") { checkNotNull(edge).repaint(checkNotNull(scene)) }) enableFallback()
+        val region = damage?.takeIf { preferRegionalRepaint && !it.isEmpty }
+        if (!request("repaint") { checkNotNull(edge).repaint(checkNotNull(scene), region) }) enableFallback()
     }
 
     private fun surfaceFailed(error: Exception) {
@@ -105,7 +107,14 @@ private class DirectPen(private val sheet: EditorSheet, private val selection: D
 
     override fun menuVisible(value: Boolean) {
         menu = value
-        if (menu) sheet.cancelGesture() else scene?.schedulePreparation()
+        if (menu) sheet.cancelGesture() else windowFocusRestored()
+    }
+
+    override fun windowFocusRestored() {
+        // Popup focus does not invalidate a submitted buffer. Geometry, surface replacement,
+        // and canceled drafts already mark their own damage; resubmit only if they did.
+        if (androidOnly) sheet.invalidate()
+        else scene?.let { it.schedule(); it.schedulePreparation() }
     }
 
     override fun interrupt() {
@@ -120,7 +129,7 @@ private class DirectPen(private val sheet: EditorSheet, private val selection: D
             host.windowVisibility != View.VISIBLE || !host.isLaidOut || sheet.isLayoutRequested ||
             host.width != sheet.width || host.height != sheet.height ||
             sheet.page.document == null || sheet.page.eraseWithNib || sheet.page.partialErase || sheet.page.needsShapePreview ||
-            sheet.page.penStyle.isTranslucent) return false
+            (sheet.page.penStyle.isTranslucent && edge?.supportsDryMediaPreview != true)) return false
         if (!host.getLocalVisibleRect(visible) || visible.left != 0 || visible.top != 0 ||
             visible.right != host.width || visible.bottom != host.height) return false
         host.getLocationOnScreen(current)
@@ -157,22 +166,26 @@ private class DirectPen(private val sheet: EditorSheet, private val selection: D
             val size = sheet.page.penSize
             val style = sheet.page.penStyle
             val width = (BasicPen.width(0.5f, size, style) * scale).toFloat()
-            val color = 0xff000000.toInt() or sheet.page.inkColor.rgb
-            val fixed = style == InkStyle.FINELINER
+            val color = firmwarePreviewColor(sheet.page.inkColor.rgb, style)
+            val brush = Brush(width, color, style)
             capInset = (BasicPen.width(1f, size, style) * scale / 2).toFloat()
-            val compatible = sessionBrush?.let { it.width == width && it.argb == color && it.fixedPressure == fixed } == true
-            if (active && !compatible) release("brush-changed")
-            if (!androidOnly && (active || scene?.ready == true) && eligibleHost() && prepareForFirmware(event)) {
-                start(event, width, color, fixed)
+            if (active && sessionBrush != brush) release("brush-changed")
+            val rejection = when {
+                androidOnly -> "android-only"
+                sheet.page.eraseWithNib || sheet.page.partialErase || sheet.page.needsShapePreview -> "editing-tool"
+                !canForward(event) -> "pointer-or-button"
+                !eligibleHost() -> "host-unavailable"
+                !active && scene?.ready != true -> "pending-scene"
+                !batch.capture(event, capInset, sheet.width, sheet.height) -> "sample-outside-host-or-invalid"
+                else -> null
+            }
+            if (rejection == null) {
+                start(event, brush)
             } else {
-                release("handoff-for-input") // Pan, eraser, or an ineligible stylus.
+                release("handoff-for-input")
                 if (event.getToolType(0) == MotionEvent.TOOL_TYPE_STYLUS) {
                     fallbackTips++
-                    reason = when {
-                        androidOnly -> "android-only"
-                        scene?.ready != true -> "pending-scene"
-                        else -> "ineligible-tip"
-                    }
+                    reason = rejection
                 }
             }
         } else if (contact) {
@@ -188,8 +201,8 @@ private class DirectPen(private val sheet: EditorSheet, private val selection: D
         val doc = page.document
         val count = doc?.strokeCount
         val timings = scene?.timings?.takeIf {
-            page.hasTranslucentDraft || (down && event.getToolType(0) == MotionEvent.TOOL_TYPE_STYLUS &&
-                page.penStyle.isTranslucent && !page.needsShapePreview && !page.partialErase && !page.eraseWithNib)
+            !active && (page.hasTranslucentDraft || (down && event.getToolType(0) == MotionEvent.TOOL_TYPE_STYLUS &&
+                page.penStyle.isTranslucent && !page.needsShapePreview && !page.partialErase && !page.eraseWithNib))
         }
         if (timings != null) {
             val now = SystemClock.uptimeMillis()
@@ -216,7 +229,8 @@ private class DirectPen(private val sheet: EditorSheet, private val selection: D
         return consumed
     }
 
-    private fun start(e: MotionEvent, width: Float, color: Int, fixedPressure: Boolean) {
+    private fun start(e: MotionEvent, brush: Brush) {
+        val width = brush.width
         val pen = edge ?: return
         val host = checkNotNull(scene)
         sheet.requestUnbufferedDispatch(e)
@@ -224,9 +238,9 @@ private class DirectPen(private val sheet: EditorSheet, private val selection: D
         if (!active) {
             current.copyInto(origin)
             active = true // Own cleanup even if START partially succeeds.
-            sessionBrush = Brush(width, color, fixedPressure)
+            sessionBrush = brush
             starts++
-            if (!request("start") { pen.start(host, width, color) }) { release("start-error"); return }
+            if (!request("start") { pen.start(host, width, brush.argb) }) { release("start-error"); return }
         }
         val x = batch.x(0)
         val y = batch.y(0)
@@ -244,7 +258,7 @@ private class DirectPen(private val sheet: EditorSheet, private val selection: D
     }
 
     private fun previewPressure(input: Float) =
-        if (sessionBrush?.fixedPressure == true) .5f else input.coerceIn(0f, 1f)
+        if (sessionBrush?.style == InkStyle.PEN) input.coerceIn(0f, 1f) else .5f
 
     private fun sendBatch(lift: Boolean, start: Int = 0) {
         val pen = edge ?: return
@@ -280,6 +294,9 @@ private class DirectPen(private val sheet: EditorSheet, private val selection: D
         if (!active) return
         val pen = checkNotNull(edge)
         val interruptedTrack = contact || why == "lift-not-committed"
+        // A normal highlighter handoff repairs only the committed stroke. Layout changes and
+        // interrupted contacts still require the whole-sheet recovery path.
+        preferRegionalRepaint = !interruptedTrack && why == "idle" && sessionBrush?.style == InkStyle.HIGHLIGHTER
         // Attempt every cleanup step after failure. Never send another point or penUp on cancel.
         endTrack()
         request("pause") { pen.pause() }
@@ -296,7 +313,7 @@ private class DirectPen(private val sheet: EditorSheet, private val selection: D
                 // buffer post. Until this frame begins, a new DOWN can still cancel the handoff.
                 if (submitNow) scene?.submitPending() else scene?.schedule()
                 // A completely clipped mark has no pending buffer damage but still needs a handoff.
-                if (repaintAfterPost && scene?.ready == true) scenePosted()
+                if (repaintAfterPost && scene?.ready == true) scenePosted(null)
             }
         }
         if (why != "idle") Log.i(TAG, diagnostics())
@@ -330,6 +347,19 @@ private class DirectPen(private val sheet: EditorSheet, private val selection: D
 
     private companion object {
         const val TAG = "SketchfieldDirectPen"
+
+        // The firmware brush is opaque. Approximate the live tint on white paper; the document
+        // still saves the requested color, opacity behavior and raw samples for exact replay.
+        fun firmwarePreviewColor(rgb: Int, style: InkStyle): Int {
+            val alpha = when (style) {
+                InkStyle.HIGHLIGHTER -> HIGHLIGHTER_ALPHA
+                InkStyle.PENCIL -> pencilAlpha(.5f)
+                else -> 255
+            }
+            fun paper(channel: Int) = (channel * alpha + 255 * (255 - alpha) + 127) / 255
+            return 0xff000000.toInt() or (paper(rgb shr 16 and 255) shl 16) or
+                (paper(rgb shr 8 and 255) shl 8) or paper(rgb and 255)
+        }
         // Keep firmware ownership through short pauses in handwriting. This is a tuning
         // candidate, not a measured pen or panel latency.
         const val IDLE_HANDOFF_MS = 350L

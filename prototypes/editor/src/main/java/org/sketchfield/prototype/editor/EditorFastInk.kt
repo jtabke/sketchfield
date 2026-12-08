@@ -10,6 +10,7 @@ internal interface EditorFastInk {
     fun resumed(value: Boolean)
     fun attached(value: Boolean)
     fun menuVisible(value: Boolean)
+    fun windowFocusRestored()
     fun interrupt()
     fun sceneChanged(bounds: InkBounds? = null)
     fun geometryChanged()

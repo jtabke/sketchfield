@@ -44,7 +44,7 @@ internal class TranslucentDraft(private val pen: CanvasPen, private val timings:
     fun draw(canvas: Canvas, width: Int, height: Int, samples: List<StrokeSample>, size: PenSize,
         style: InkStyle, color: InkColor): Boolean {
         val bitmap = update(width, height, samples, size, style, color) ?: return false
-        opacity.alpha = if (style == InkStyle.HIGHLIGHTER) 80 else 255
+        opacity.alpha = if (style == InkStyle.HIGHLIGHTER) HIGHLIGHTER_ALPHA else 255
         canvas.drawBitmap(bitmap, 0f, 0f, opacity)
         return true
     }

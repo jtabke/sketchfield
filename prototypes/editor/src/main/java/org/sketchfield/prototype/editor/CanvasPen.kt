@@ -14,6 +14,9 @@ import org.sketchfield.core.ink.InkStyle
 import org.sketchfield.core.ink.PenSize
 import org.sketchfield.core.ink.StrokeSample
 
+internal const val HIGHLIGHTER_ALPHA = 80
+internal fun pencilAlpha(pressure: Float) = 36 + (169 * pressure.coerceIn(0f, 1f)).roundToInt()
+
 /** Sheet-local preview, final replay and export share these brush rules. */
 internal class CanvasPen(private val camera: Viewport) {
     private val paint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
@@ -43,7 +46,7 @@ internal class CanvasPen(private val camera: Viewport) {
             val r = minOf(clip.right.toFloat(), x.max() + 2f)
             val bottom = minOf(clip.bottom.toFloat(), y.max() + 2f)
             if (!(l < r && t < bottom)) return
-            canvas.saveLayerAlpha(l, t, r, bottom, if (style == InkStyle.HIGHLIGHTER) 80 else 255)
+            canvas.saveLayerAlpha(l, t, r, bottom, if (style == InkStyle.HIGHLIGHTER) HIGHLIGHTER_ALPHA else 255)
         } else null
         try {
             drawMarks(canvas, samples, 0, size, breaks, style, color)
@@ -68,7 +71,7 @@ internal class CanvasPen(private val camera: Viewport) {
         fun x(p: StrokeSample) = camera.viewX(p.x, p.y)
         fun y(p: StrokeSample) = camera.viewY(p.y, p.x)
         fun pressure(p: StrokeSample) {
-            if (pencil) paint.alpha = 36 + (169 * p.pressure.coerceIn(0f, 1f)).roundToInt()
+            if (pencil) paint.alpha = pencilAlpha(p.pressure)
         }
         try {
             BasicPen.replay(samples, size, breaks, style, start, dot = { p, width ->

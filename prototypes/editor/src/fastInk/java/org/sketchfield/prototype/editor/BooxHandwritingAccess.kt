@@ -21,6 +21,16 @@ internal object BooxHandwritingAccess {
     )
     private val modes = listOf("UI_DU_MODE", "HAND_WRITING_REPAINT_MODE")
 
+    // A missing regional method must not disable fast drawing or the full-sheet fallback.
+    val supportsRegionalRepaint: Boolean by lazy {
+        unavailable == null && listOf("invalidate", "invalidateWithUpdateMode").any { name ->
+            try {
+                val method = View::class.java.getMethod(name, *Array(5) { Int::class.javaPrimitiveType!! })
+                method.returnType == Void.TYPE
+            } catch (_: NoSuchMethodException) { false }
+        }
+    }
+
     /** Null means the required symbols resolve, not that ink is visible on the panel. */
     val unavailable: String? by lazy {
         val helper = try { Class.forName(HELPER, false, View::class.java.classLoader) }
@@ -29,6 +39,8 @@ internal object BooxHandwritingAccess {
         val allowed = methods.map { OWNER + it } + modes.map { "$OWNER$it:I" } + listOf(
             "Landroid/view/View;->invalidate(I)V",
             "Landroid/view/View;->invalidateWithUpdateMode(I)V",
+            "Landroid/view/View;->invalidate(IIIII)V",
+            "Landroid/view/View;->invalidateWithUpdateMode(IIIII)V",
         )
         if (!HiddenApiBypass.addHiddenApiExemptions(*allowed.toTypedArray())) {
             return@lazy "handwriting-access-denied"

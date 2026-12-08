@@ -6,6 +6,7 @@ import android.content.Intent
 import android.graphics.Bitmap
 import android.graphics.Canvas
 import android.graphics.Color
+import android.graphics.Rect
 import android.os.Bundle
 import android.os.Handler
 import android.os.HandlerThread
@@ -51,7 +52,7 @@ class FastInkCheck : Instrumentation() {
                     checkBatchCapture()
                     checkFlow()
                     if (BuildConfig.BOOX_RETAINED_INK) checkRetainedInk()
-                    "PASS: SDK linkage; pressure history; color patch buffers; recontact on isolated ink surface; colored native requests; incremental translucent preview; Saved during ownership; partial replay; lifecycle/error cleanup; SQLite reopen; retained=${BuildConfig.BOOX_RETAINED_INK} (no panel)"
+                    "PASS: SDK linkage; pressure history; color patch buffers; recontact on isolated ink surface; all native brush requests; incremental fallback preview; Saved during ownership; partial replay; lifecycle/error cleanup; SQLite reopen; retained=${BuildConfig.BOOX_RETAINED_INK} (no panel)"
                 }
                 "sheet", "overlay" -> {
                     checkPanelPatch(separate = panel == "overlay")
@@ -92,7 +93,7 @@ class FastInkCheck : Instrumentation() {
         } finally { event.recycle() }
     }
 
-    private class Edge : DirectEdge {
+    private class Edge(override var supportsDryMediaPreview: Boolean = true) : DirectEdge {
         val calls = mutableListOf<String>()
         var failPoint = false
         var started = false
@@ -120,7 +121,12 @@ class FastInkCheck : Instrumentation() {
         override fun up() { check(started); calls.add("up"); check(!failPoint) }
         override fun pause() { check(started); calls.add("pause") }
         override fun stop() { check(started); started = false; calls.add("stop") }
-        override fun repaint(host: View) { check(!started && calls.last() == "stop"); repaints++ }
+        var lastRepaint: Rect? = null
+        override fun repaint(host: View, region: Rect?) {
+            check(!started && calls.last() == "stop")
+            lastRepaint = region?.let(::Rect)
+            repaints++
+        }
         var repaints = 0
     }
 
@@ -344,9 +350,42 @@ class FastInkCheck : Instrumentation() {
             main { editor.findViewById<View>(R.id.undo).performClick() }
             waitSaved(editor)
             ready(sheet)
+            for ((style, width, preview) in listOf(
+                Triple(InkStyle.HIGHLIGHTER, 14f, 0xffebbabe.toInt()),
+                Triple(InkStyle.PENCIL, 2.2f, 0xffe0979d.toInt()),
+            )) {
+                main {
+                    edge.calls.clear()
+                    sheet.page.penStyle = style
+                    val at = SystemClock.uptimeMillis()
+                    tip(sheet, at, MotionEvent.ACTION_DOWN, 90f, 140f, pressure = .1f)
+                    tip(sheet, at, MotionEvent.ACTION_MOVE, 140f, 140f, pressure = .7f)
+                    tip(sheet, at, MotionEvent.ACTION_UP, 140f, 140f, pressure = .9f)
+                    check(edge.calls == listOf("start", "first:90.0", "point:140.0", "up"))
+                    check(edge.width == width && edge.colors.last() == preview)
+                    check(edge.pressures.takeLast(2) == listOf(.5f, .5f))
+                    val saved = sheet.page.document!![0]
+                    check(saved.style == style && saved.color == InkColor.RED)
+                    check(saved.samples.map { it.pressure } == listOf(.1f, .7f, .9f))
+                }
+                waitSaved(editor)
+                ready(sheet)
+                main {
+                    if (style == InkStyle.HIGHLIGHTER) {
+                        val region = checkNotNull(edge.lastRepaint)
+                        check(region.contains(90, 140) && region.contains(140, 140) && region.width() < sheet.width)
+                    } else check(edge.lastRepaint == null)
+                }
+                val replayed = surfacePixel(sheet, 115, 140)
+                check(Color.red(replayed) > Color.blue(replayed) + 25)
+                main { editor.findViewById<View>(R.id.undo).performClick() }
+                waitSaved(editor)
+                ready(sheet)
+            }
             val draft = main {
+                edge.supportsDryMediaPreview = false
                 edge.calls.clear()
-                sheet.page.penStyle = org.sketchfield.core.ink.InkStyle.HIGHLIGHTER
+                sheet.page.penStyle = InkStyle.HIGHLIGHTER
                 val repairs = scene(sheet).partialRequests
                 val at = SystemClock.uptimeMillis()
                 tip(sheet, at, MotionEvent.ACTION_DOWN, 90f, 140f)
@@ -366,7 +405,8 @@ class FastInkCheck : Instrumentation() {
             check(main { sheet.page.translucentPreviewSamples == 3L }) // Only the new sample was rasterized.
             main {
                 tip(sheet, draft.first, MotionEvent.ACTION_UP, 165f, 140f)
-                check(edge.calls.isEmpty()) { "Native brush must not approximate translucent ink" }
+                check(edge.calls.isEmpty()) { "This edge opted out of dry-media preview" }
+                edge.supportsDryMediaPreview = true
             }
             waitSaved(editor)
             ready(sheet)
@@ -489,7 +529,7 @@ class FastInkCheck : Instrumentation() {
             else -> error("Use -e timing highlighter or -e timing pencil")
         }
         val factory = selectDirectPen
-        val edge = Edge()
+        val edge = Edge(supportsDryMediaPreview = false)
         main { selectDirectPen = { DirectSelection("timing-injected", edge) } }
         try {
             val editor = openDisposable("Dense $brush timing ${System.currentTimeMillis()}")
@@ -601,7 +641,7 @@ class FastInkCheck : Instrumentation() {
         // The preceding check demonstrates reopening the real sketch. Return to the launcher.
         sendKeyDownUpSync(KeyEvent.KEYCODE_BACK)
         val factory = selectDirectPen
-        val edge = Edge()
+        val edge = Edge(supportsDryMediaPreview = false)
         main { selectDirectPen = { DirectSelection("injected", edge) } }
         try {
             val title = "Retained pixels check"

@@ -1,5 +1,6 @@
 package org.sketchfield.prototype.editor
 
+import android.graphics.Rect
 import android.os.Build
 import android.view.View
 import com.onyx.android.sdk.api.device.epd.EpdController
@@ -9,13 +10,15 @@ import com.onyx.android.sdk.device.SDMDevice
 import com.onyx.android.sdk.pen.EpdPenManager
 
 internal interface DirectEdge {
+    // An edge may opt out if it cannot display an opaque paper-tinted preview.
+    val supportsDryMediaPreview: Boolean get() = true
     fun start(host: View, width: Float, argb: Int)
     fun first(host: View, x: Float, y: Float, width: Float, pressure: Float)
     fun point(host: View, x: Float, y: Float, pressure: Float)
     fun up()
     fun pause()
     fun stop()
-    fun repaint(host: View)
+    fun repaint(host: View, region: Rect?)
 }
 
 internal data class DirectSelection(val capability: String, val edge: DirectEdge? = null)
@@ -56,5 +59,10 @@ internal class BooxDirectEdge : DirectEdge {
     override fun up() = pen.penUp()
     override fun pause() = pen.pauseDrawing()
     override fun stop() = pen.quitDrawing()
-    override fun repaint(host: View) = EpdController.invalidate(host, UpdateMode.HAND_WRITING_REPAINT_MODE)
+    override fun repaint(host: View, region: Rect?) {
+        val mode = UpdateMode.HAND_WRITING_REPAINT_MODE
+        if (region != null && BooxHandwritingAccess.supportsRegionalRepaint) {
+            EpdController.invalidate(host, region.left, region.top, region.right, region.bottom, mode)
+        } else EpdController.invalidate(host, mode)
+    }
 }

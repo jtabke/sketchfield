@@ -20,11 +20,13 @@ internal class BooxSceneSurface(
     private val preparationAllowed: () -> Boolean,
     private val lost: () -> Unit,
     private val failed: (Exception) -> Unit,
-    private val posted: () -> Unit,
+    private val posted: (Rect?) -> Unit,
 ) : SurfaceView(sheet.context), SurfaceHolder.Callback {
     private var available = false
     private var full = true
     private val dirty = Rect()
+    private val submittedDamage = Rect()
+    private val lockArea = Rect()
     private var queued = false
     private var disabled = false
     val timings = if (BuildConfig.BOOX_INK_TIMINGS) InkStageTimings() else null
@@ -161,10 +163,11 @@ internal class BooxSceneSurface(
 
     private fun submit() {
         if (disabled || !available || !allowed() || (!full && dirty.isEmpty)) return
-        val request = if (full) null else Rect(dirty)
+        val request = if (full) null else submittedDamage.apply { set(dirty) }
         try {
             val canvas = timings.measure(HOLDER_LOCK) {
-                checkNotNull(holder.lockCanvas(request)) { "No ink surface canvas" }
+                // SurfaceHolder may expand its input rect. Preserve the actual ink damage for E Ink.
+                checkNotNull(holder.lockCanvas(request?.let { lockArea.apply { set(it) } })) { "No ink surface canvas" }
             }
             try {
                 timings.measure(FRAME_DRAW) {
@@ -178,7 +181,7 @@ internal class BooxSceneSurface(
             full = false
             dirty.setEmpty()
             posts++
-            posted()
+            posted(request)
             schedulePreparation()
         } catch (e: Exception) { failed(e) }
     }

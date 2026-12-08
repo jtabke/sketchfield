@@ -16,6 +16,7 @@ internal interface EditorPane {
     fun cancelGesture() = page.cancelGesture()
     fun overview() = page.overview()
     fun menuVisible(visible: Boolean) = Unit
+    fun inkSettingsChanged() = Unit
     fun penDiagnostics(): String? = null
     fun inkTimingDiagnostics(): String? = null
 }
@@ -54,6 +55,7 @@ internal class EditorSheet(context: Context, attrs: AttributeSet) : FrameLayout(
         fastInk?.menuVisible(visible)
         if (visible && page.front != null) cancelGesture()
     }
+    override fun inkSettingsChanged() { fastInk?.windowFocusRestored() }
     override fun display(document: StrokeDocument?) {
         if (page.document !== document) fastInk?.interrupt()
         page.display(document)
@@ -78,7 +80,7 @@ internal class EditorSheet(context: Context, attrs: AttributeSet) : FrameLayout(
 
     override fun onWindowFocusChanged(hasWindowFocus: Boolean) {
         super.onWindowFocusChanged(hasWindowFocus)
-        if (!hasWindowFocus) cancelGesture() else if (fastInk != null) redrawScene(null)
+        if (!hasWindowFocus) cancelGesture() else fastInk?.windowFocusRestored()
     }
 
     override fun onVisibilityAggregated(isVisible: Boolean) {

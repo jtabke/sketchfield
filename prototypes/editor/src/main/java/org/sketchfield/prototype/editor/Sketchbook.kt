@@ -31,6 +31,7 @@ internal class Sketchbook(private val app: EditorApplication) {
     }
 
     data class Entry(val id: UUID, val title: String, val storage: Storage)
+    data class Row(val entry: Entry, val pinned: Boolean)
 
     private inner class Active(val entry: Entry) {
         // Only the immutable ID selects the directory. Even resolving noBackupFilesDir can
@@ -86,11 +87,7 @@ internal class Sketchbook(private val app: EditorApplication) {
             if (view == lastView) return
             worker.execute {
                 try {
-                    val stage = directory.resolve("$LAST_VIEW.pending")
-                    val bytes = ByteBuffer.allocate(4 * Double.SIZE_BYTES)
-                        .putDouble(view.x).putDouble(view.y).putDouble(view.scale).putDouble(view.angle).array()
-                    Files.write(stage, bytes)
-                    Files.move(stage, directory.resolve(LAST_VIEW), ATOMIC_MOVE, REPLACE_EXISTING)
+                    writeLastView(directory, view)
                 } catch (_: Exception) {
                     // Best effort. A failed view write does not affect ink or the previous view.
                 }
@@ -101,20 +98,20 @@ internal class Sketchbook(private val app: EditorApplication) {
     private val main = Handler(Looper.getMainLooper())
     private val worker = Executors.newSingleThreadExecutor { Thread(it, "sketchbook-preview") }
     private var active: Active? = null
-    private var renaming = false
+    private var changingEntry = false
 
     private fun root() = app.noBackupFilesDir.toPath().resolve("sketchbook-preview")
 
-    fun list(done: (Result<List<Entry>>) -> Unit) = io(done) {
+    fun list(done: (Result<List<Row>>) -> Unit) = io(done) {
         Files.newDirectoryStream(Files.createDirectories(root())).use { slots ->
             slots.mapNotNull { directory ->
                 val id = parseId(directory.fileName.toString()) ?: return@mapNotNull null
                 try {
-                    readEntry(directory, id)
+                    Row(readEntry(directory, id), Files.isRegularFile(directory.resolve(PINNED)))
                 } catch (_: NoSuchFileException) {
                     null // An interrupted New or Restore never published a title.
                 }
-            }.sortedWith(compareBy(Entry::title, Entry::id))
+            }.sortedWith(compareByDescending<Row> { it.pinned }.thenBy { it.entry.title }.thenBy { it.entry.id })
         }
     }
 
@@ -124,27 +121,47 @@ internal class Sketchbook(private val app: EditorApplication) {
 
     // A paused editor can still own a picker, and a transfer can outlive its editor.
     // Keep their fixed Entry valid until release and transfer completion.
-    fun rename(entry: Entry, title: String, done: (Result<Unit>) -> Unit): Boolean {
-        if (active != null || app.backups.busy || renaming) return false
-        renaming = true
-        io({ result ->
-            renaming = false
-            done(result)
-        }) {
-            require(validTitle(title) == title)
-            val directory = publishedDirectory(entry)
-            if (title == entry.title) return@io
-            // A previous interrupted write may have left a stage. Only the title is published.
-            val target = directory.resolve(entry.storage.titleFile)
-            val stage = directory.resolve("${entry.storage.titleFile}.pending")
-            try {
-                Files.write(stage, title.toByteArray(Charsets.UTF_8))
-                Files.move(stage, target, ATOMIC_MOVE, REPLACE_EXISTING)
-            } catch (e: Exception) {
-                runCatching { Files.deleteIfExists(stage) }
-                throw e
-            }
+    fun rename(entry: Entry, title: String, done: (Result<Unit>) -> Unit): Boolean = changeEntry(done) {
+        require(validTitle(title) == title)
+        val directory = publishedDirectory(entry)
+        if (title == entry.title) return@changeEntry
+        // A previous interrupted write may have left a stage. Only the title is published.
+        val target = directory.resolve(entry.storage.titleFile)
+        val stage = directory.resolve("${entry.storage.titleFile}.pending")
+        try {
+            Files.write(stage, title.toByteArray(Charsets.UTF_8))
+            Files.move(stage, target, ATOMIC_MOVE, REPLACE_EXISTING)
+        } catch (e: Exception) {
+            runCatching { Files.deleteIfExists(stage) }
+            throw e
         }
+    }
+
+    fun duplicate(entry: Entry, title: String, done: (Result<Entry>) -> Unit): Boolean = changeEntry(done) {
+        require(validTitle(title) == title)
+        val directory = publishedDirectory(entry)
+        // Read a committed snapshot via the source backend. Never clone a live DB or its WAL files.
+        val snapshot = when (entry.storage) {
+            Storage.CHECKPOINT -> checkNotNull(PrototypeCheckpoint.recover(directory)).snapshot()
+            Storage.SQLITE -> SqliteStrokeStore.openSketch(sqliteFile(directory)).use { it.readOnWriter().first.snapshot() }
+        }
+        publish(title, snapshot, readLastView(directory))
+    }
+
+    fun setPinned(entry: Entry, pinned: Boolean, done: (Result<Unit>) -> Unit): Boolean = changeEntry(done) {
+        val marker = publishedDirectory(entry).resolve(PINNED)
+        if (pinned) {
+            if (!Files.isRegularFile(marker)) Files.createFile(marker)
+        } else Files.deleteIfExists(marker)
+    }
+
+    private fun <T> changeEntry(done: (Result<T>) -> Unit, work: () -> T): Boolean {
+        if (active != null || app.backups.busy || changingEntry) return false
+        changingEntry = true
+        io({ result ->
+            changingEntry = false
+            done(result)
+        }, work)
         return true
     }
 
@@ -152,16 +169,23 @@ internal class Sketchbook(private val app: EditorApplication) {
     fun publishRestored(title: String, snapshot: StrokeDocument.Snapshot, done: (Result<Entry>) -> Unit) =
         io(done) { publish(title, snapshot) }
 
-    private fun publish(title: String, snapshot: StrokeDocument.Snapshot): Entry {
+    private fun publish(title: String, snapshot: StrokeDocument.Snapshot, view: Viewport.Center? = null): Entry {
         require(validTitle(title) == title)
         val entry = Entry(UUID.randomUUID(), title, Storage.SQLITE)
         val directory = Files.createDirectory(Files.createDirectories(root()).resolve(entry.id.toString()))
-        SqliteStrokeStore.seedSketch(sqliteFile(directory), snapshot)
-        // Seed commits and closes first. Publish the already-typed title in one move.
-        val name = entry.storage.titleFile
-        val stage = Files.write(directory.resolve("$name.pending"), title.toByteArray(Charsets.UTF_8), CREATE_NEW, WRITE)
-        Files.move(stage, directory.resolve(name), ATOMIC_MOVE)
-        return entry
+        try {
+            SqliteStrokeStore.seedSketch(sqliteFile(directory), snapshot)
+            if (view != null) writeLastView(directory, view)
+            // Publish only after the new DB and its optional view record are complete.
+            val name = entry.storage.titleFile
+            val stage = Files.write(directory.resolve("$name.pending"), title.toByteArray(Charsets.UTF_8), CREATE_NEW, WRITE)
+            Files.move(stage, directory.resolve(name), ATOMIC_MOVE)
+            return entry
+        } catch (e: Exception) {
+            // This invocation owns the fresh UUID directory. Never clean up the source sketch.
+            runCatching { directory.toFile().deleteRecursively() }
+            throw e
+        }
     }
 
     fun captureSaved(entry: Entry, revision: Long, done: (Result<StrokeDocument.Snapshot>) -> Unit) {
@@ -195,7 +219,7 @@ internal class Sketchbook(private val app: EditorApplication) {
     }
 
     fun open(entry: Entry): EditorSession? {
-        if (renaming) return null
+        if (changingEntry) return null
         // Only a deliberate return releases ownership. Detach also happens for pickers.
         active?.let { return if (it.entry == entry) it.session else null }
         return Active(entry).also { active = it }.session
@@ -210,6 +234,14 @@ internal class Sketchbook(private val app: EditorApplication) {
             current.close() // Queue before the list can submit another open.
             active = null
         }
+    }
+
+    private fun writeLastView(directory: Path, view: Viewport.Center) {
+        val stage = directory.resolve("$LAST_VIEW.pending")
+        val bytes = ByteBuffer.allocate(4 * Double.SIZE_BYTES)
+            .putDouble(view.x).putDouble(view.y).putDouble(view.scale).putDouble(view.angle).array()
+        Files.write(stage, bytes)
+        Files.move(stage, directory.resolve(LAST_VIEW), ATOMIC_MOVE, REPLACE_EXISTING)
     }
 
     // Optional local state, never part of the checkpoint or a portable backup.
@@ -243,6 +275,7 @@ internal class Sketchbook(private val app: EditorApplication) {
     companion object {
         const val TITLE_LIMIT = 32
         private const val LAST_VIEW = "last-view"
+        private const val PINNED = "pinned"
 
         fun validTitle(input: String): String? = input.trim().takeIf {
             it.isNotEmpty() && it.length <= TITLE_LIMIT && it.none { c ->

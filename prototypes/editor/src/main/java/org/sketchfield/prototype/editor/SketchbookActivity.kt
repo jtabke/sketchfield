@@ -125,16 +125,20 @@ class SketchbookActivity : Activity() {
     private fun updateRowActions(row: View) {
         row.findViewById<Button>(R.id.sketchbook_open).isEnabled = ready
         row.findViewById<Button>(R.id.sketchbook_rename).isEnabled = ready && pendingRestoreTitle == null
+        row.findViewById<View>(R.id.sketchbook_row_more).isEnabled = ready && pendingRestoreTitle == null
     }
 
-    private inner class SketchRows(entries: List<Sketchbook.Entry>) :
-        ArrayAdapter<Sketchbook.Entry>(this@SketchbookActivity, R.layout.sketchbook_item, entries) {
+    private inner class SketchRows(entries: List<Sketchbook.Row>) :
+        ArrayAdapter<Sketchbook.Row>(this@SketchbookActivity, R.layout.sketchbook_item, entries) {
         override fun getView(position: Int, convertView: View?, parent: ViewGroup): View {
             val row = convertView ?: layoutInflater.inflate(R.layout.sketchbook_item, parent, false)
-            val entry = checkNotNull(getItem(position))
+            val item = checkNotNull(getItem(position))
+            val entry = item.entry
             row.findViewById<Button>(R.id.sketchbook_open).apply {
-                text = entry.title
-                contentDescription = getString(R.string.sketchbook_open_action, entry.title)
+                text = if (item.pinned) getString(R.string.sketchbook_pinned_title, entry.title) else entry.title
+                contentDescription = getString(
+                    if (item.pinned) R.string.sketchbook_open_pinned_action else R.string.sketchbook_open_action, entry.title)
+
                 setOnClickListener { if (ready && naming == null) open(entry) }
             }
             row.findViewById<Button>(R.id.sketchbook_rename).apply {
@@ -147,9 +151,53 @@ class SketchbookActivity : Activity() {
                     }
                 }
             }
+            row.findViewById<View>(R.id.sketchbook_row_more).apply {
+                contentDescription = getString(R.string.sketchbook_row_actions, entry.title)
+                tooltipText = contentDescription
+                setOnClickListener {
+                    if (ready && naming == null && pendingRestoreTitle == null) showRowActions(this, item)
+                }
+            }
             updateRowActions(row)
             return row
         }
+    }
+
+    private fun showRowActions(anchor: View, item: Sketchbook.Row) {
+        PopupMenu(this, anchor).apply {
+            menu.add(R.string.sketchbook_duplicate).setOnMenuItemClickListener {
+                val title = getString(R.string.sketchbook_copy_name, item.entry.title)
+                    .take(Sketchbook.TITLE_LIMIT).trimEnd { it.isHighSurrogate() || it.isWhitespace() }
+                nameSketch(R.string.sketchbook_duplicate_title, R.string.sketchbook_make_copy, title) { name ->
+                    changeRow(R.string.sketchbook_duplicating, R.string.sketchbook_duplicate_failed,
+                        start = { book.duplicate(item.entry, name, it) }, complete = ::open)
+                }
+                true
+            }
+            menu.add(if (item.pinned) R.string.sketchbook_unpin else R.string.sketchbook_pin).setOnMenuItemClickListener {
+                changeRow(R.string.sketchbook_updating_pin, R.string.sketchbook_pin_failed,
+                    start = { book.setPinned(item.entry, !item.pinned, it) }) { reload() }
+                true
+            }
+            show()
+        }
+    }
+
+    private fun <T> changeRow(progress: Int, failure: Int, start: ((Result<T>) -> Unit) -> Boolean,
+        complete: (T) -> Unit) {
+        if (!ready || pendingRestoreTitle != null) return
+        val current = visit
+        if (!start { result ->
+            if (current == visit && !isFinishing) result.onSuccess(complete).onFailure {
+                showStatus(failure)
+                allowActions(true)
+            }
+        }) {
+            showStatus(R.string.sketchbook_row_busy)
+            return
+        }
+        allowActions(false)
+        showStatus(progress)
     }
 
     private fun open(entry: Sketchbook.Entry) {

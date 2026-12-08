@@ -29,4 +29,10 @@
         android:text="@string/sketchbook_rename"
         android:textAllCaps="false" />
 
+    <ImageButton
+        android:id="@+id/sketchbook_row_more"
+        style="@style/EditorAction"
+        android:layout_gravity="center_vertical"
+        android:src="@drawable/ic_more" />
+
 </LinearLayout>

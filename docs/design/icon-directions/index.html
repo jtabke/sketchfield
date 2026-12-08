@@ -1,0 +1,115 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Sketchfield — Ten icon directions</title>
+<style>
+@font-face{font-family:Geist;src:url(../../../prototypes/editor/src/main/res/font/geist_variable.ttf) format("truetype");font-style:normal;font-weight:100 900;font-display:swap}
+*{box-sizing:border-box}
+body{margin:0;font-family:Geist,"Geist Sans",var(--font-sans,system-ui),sans-serif;color:var(--foreground,#181a18);line-height:1.35}
+main{max-width:880px;margin:0 auto}
+h1{font-size:clamp(24px,5.5vw,38px);font-weight:670;letter-spacing:-.052em;line-height:1.1;margin:5px 0 8px}
+.intro{margin:0 0 13px;font-size:13px;max-width:64ch}
+.eyebrow,.meta{font-size:10px;letter-spacing:.095em;text-transform:uppercase;font-weight:650;color:var(--muted-foreground,var(--foreground,#313631))}
+.eyebrow{margin:0}
+.control{display:grid;align-items:center;grid-template-columns:minmax(0,1fr) minmax(150px,210px);gap:9px;margin-bottom:10px;padding:10px 12px;border:1px dashed var(--border,#b6bcb4);border-radius:var(--radius,10px)}
+.control p{margin:3px 0 0;font-size:11px}
+.grid{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:8px}
+article{border:1px solid var(--border,#d0d4cb);border-radius:var(--radius,10px);background:var(--card,#f7f8f5);padding:10px 12px}
+.meta{display:flex;justify-content:space-between;align-items:baseline;flex-wrap:wrap;column-gap:4px}
+.pick{padding:1px 5px;border:1px solid currentColor;border-radius:4px;letter-spacing:.04em;white-space:nowrap}
+h2{font-size:18px;font-weight:680;letter-spacing:-.038em;margin:3px 0 5px;line-height:1.15}
+article p{font-size:12px;margin:7px 0 0;max-width:43ch}
+.samples{height:72px;display:grid;grid-template-columns:66px minmax(0,1fr);gap:8px;align-items:center;background:#e9ebe6;color:#121310;border-radius:7px;padding:4px 6px}
+.launch{display:grid;place-items:center;width:64px;height:64px;background:#fff;border-radius:24%;outline:1px solid #d2d6ce}
+.launch .mark{width:64px;height:64px}
+.head{display:flex;align-items:center;justify-content:space-between;height:46px;background:white;border-bottom:1px solid #cfd3ca;border-radius:2px;padding:0 6px 0 1px;overflow:hidden}
+.head .mark{width:42px;height:42px;flex:none}
+.mark{display:block;fill:currentColor}
+.controls{display:flex;gap:7px}
+.controls svg{display:block;width:13px;height:13px;fill:none;stroke:currentColor;stroke-width:1.85;stroke-linecap:round;stroke-linejoin:round}
+footer{font-size:11px;margin-top:10px;padding-bottom:4px}
+@media(max-width:520px){
+  article{padding:8px 7px}
+  .grid{gap:6px}
+  .samples{gap:5px;padding-inline:4px;grid-template-columns:64px minmax(0,1fr)}
+  .head{padding:0}
+  .controls{gap:2px}
+}
+@media(max-width:410px){.controls svg:first-child{display:none}.control{grid-template-columns:minmax(0,1fr) minmax(130px,156px)}}
+@media(max-width:335px){.controls{display:none}.control{grid-template-columns:minmax(0,1fr) minmax(108px,142px)}}
+</style>
+</head>
+<body>
+<main>
+<p class="eyebrow">Sketchfield / Identity study</p>
+<h1>Ten marks for Sketchfield</h1>
+<p class="intro"><strong>Left:</strong> 64 px launcher tile. <strong>Right:</strong> the same mark as bare ink, about 28 px across, in a Sketchbook header strip. All drawn in one color so the shape does the work.</p>
+<div class="control"><div><span class="eyebrow">Control / Editor branch</span><p><strong>Original ink S.</strong> A tapered brush letter used in both the launcher and header.</p></div><div class="samples"><div class="launch" role="img" aria-label="Launcher, 64 pixel tile"><svg class="mark" viewBox="18 18 72 72" aria-hidden="true"><path d="M75 38C71 31 65 28 57 29C45 30 33 37 33 46C33 54 42 57 52 59C60 60.5 66 62 65 66C64 70 54 73 44 72C39 72 34 71 30 68C33 76 41 79 50 79C64 79 75 72 76 64C77 54 66 51 54 49C46 47.5 42 46 43 43C44 39 51 36 59 35.5C65 35 70 36 75 38Z"/></svg></div><div class="head" role="img" aria-label="Bare one-color mark in a Sketchbook header"><svg class="mark" viewBox="18 18 72 72" aria-hidden="true"><path d="M75 38C71 31 65 28 57 29C45 30 33 37 33 46C33 54 42 57 52 59C60 60.5 66 62 65 66C64 70 54 73 44 72C39 72 34 71 30 68C33 76 41 79 50 79C64 79 75 72 76 64C77 54 66 51 54 49C46 47.5 42 46 43 43C44 39 51 36 59 35.5C65 35 70 36 75 38Z"/></svg><div class="controls"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6 4V20M3 17L6 20L9 17M11 5H21M11 10H18M11 15H15"/></svg><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 5V19M5 12H19"/></svg></div></div></div></div>
+<section class="grid" aria-label="Ten original icon directions">
+  <article>
+    <div class="meta"><span>01 / Gesture</span></div>
+    <h2>Inkwake</h2>
+    <div class="samples"><div class="launch" role="img" aria-label="Launcher, 64 pixel tile"><svg class="mark" viewBox="0 0 64 64" aria-hidden="true"><path d="M10 42C17 44 25 39 32 30C40 20 47 14 53 14L51 26C46 26 42 31 37 38C29 49 20 53 10 49Z"/></svg></div><div class="head" role="img" aria-label="Bare one-color mark in a Sketchbook header"><svg class="mark" viewBox="0 0 64 64" aria-hidden="true"><path d="M10 42C17 44 25 39 32 30C40 20 47 14 53 14L51 26C46 26 42 31 37 38C29 49 20 53 10 49Z"/></svg><div class="controls"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6 4V20M3 17L6 20L9 17M11 5H21M11 10H18M11 15H15"/></svg><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 5V19M5 12H19"/></svg></div></div></div>
+    <p>One broad, rising sweep. The squared tail and hooked tip make it a drawn gesture, not a letter.</p>
+  </article>
+  <article>
+    <div class="meta"><span>02 / Landscape</span></div>
+    <h2>Furrow</h2>
+    <div class="samples"><div class="launch" role="img" aria-label="Launcher, 64 pixel tile"><svg class="mark" viewBox="0 0 64 64" aria-hidden="true"><path d="M12 25C23 25 30 16 45 14L46 21C32 22 26 32 12 32ZM12 37C26 37 33 26 51 25L52 32C36 32 30 44 12 44ZM17 48C32 46 39 38 52 37L53 44C39 45 36 52 19 55Z"/></svg></div><div class="head" role="img" aria-label="Bare one-color mark in a Sketchbook header"><svg class="mark" viewBox="0 0 64 64" aria-hidden="true"><path d="M12 25C23 25 30 16 45 14L46 21C32 22 26 32 12 32ZM12 37C26 37 33 26 51 25L52 32C36 32 30 44 12 44ZM17 48C32 46 39 38 52 37L53 44C39 45 36 52 19 55Z"/></svg><div class="controls"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6 4V20M3 17L6 20L9 17M11 5H21M11 10H18M11 15H15"/></svg><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 5V19M5 12H19"/></svg></div></div></div>
+    <p>Three offset contours make “field” literal without a frame or a pen.</p>
+  </article>
+  <article>
+    <div class="meta"><span>03 / Paper object</span></div>
+    <h2>Folio</h2>
+    <div class="samples"><div class="launch" role="img" aria-label="Launcher, 64 pixel tile"><svg class="mark" viewBox="0 0 64 64" aria-hidden="true"><path d="M11 16C18 13 24 14 29 19V51C23 46 17 45 11 47ZM35 19C41 15 47 13 53 15V47C46 46 40 47 35 51Z"/></svg></div><div class="head" role="img" aria-label="Bare one-color mark in a Sketchbook header"><svg class="mark" viewBox="0 0 64 64" aria-hidden="true"><path d="M11 16C18 13 24 14 29 19V51C23 46 17 45 11 47ZM35 19C41 15 47 13 53 15V47C46 46 40 47 35 51Z"/></svg><div class="controls"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6 4V20M3 17L6 20L9 17M11 5H21M11 10H18M11 15H15"/></svg><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 5V19M5 12H19"/></svg></div></div></div>
+    <p>Two solid leaves meet at a bright gutter. The open top reads as a sketchbook.</p>
+  </article>
+  <article>
+    <div class="meta"><span>04 / Tool pictogram</span></div>
+    <h2>Cut Nib</h2>
+    <div class="samples"><div class="launch" role="img" aria-label="Launcher, 64 pixel tile"><svg class="mark" viewBox="0 0 64 64" aria-hidden="true"><path fill-rule="evenodd" d="M34 12L52 30L43 45L13 52L19 22ZM13 52L32 40A5 5 0 1 0 25 33Z"/></svg></div><div class="head" role="img" aria-label="Bare one-color mark in a Sketchbook header"><svg class="mark" viewBox="0 0 64 64" aria-hidden="true"><path fill-rule="evenodd" d="M34 12L52 30L43 45L13 52L19 22ZM13 52L32 40A5 5 0 1 0 25 33Z"/></svg><div class="controls"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6 4V20M3 17L6 20L9 17M11 5H21M11 10H18M11 15H15"/></svg><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 5V19M5 12H19"/></svg></div></div></div>
+    <p>A hollow slit cuts into a broad, diagonal nib. The shortest route to “drawing app.”</p>
+  </article>
+  <article>
+    <div class="meta"><span>05 / Space + gesture</span><span class="pick">Selected</span></div>
+    <h2>Open Field</h2>
+    <div class="samples"><div class="launch" role="img" aria-label="Launcher, 64 pixel tile"><svg class="mark" viewBox="0 0 64 64" aria-hidden="true"><path d="M11 35V13H39V20H18V35ZM36 52V45H46V34H53V52ZM12 45C24 43 30 38 35 31C40 24 45 18 53 16V24C48 25 45 29 41 35C34 45 25 51 12 53Z"/></svg></div><div class="head" role="img" aria-label="Bare one-color mark in a Sketchbook header"><svg class="mark" viewBox="0 0 64 64" aria-hidden="true"><path d="M11 35V13H39V20H18V35ZM36 52V45H46V34H53V52ZM12 45C24 43 30 38 35 31C40 24 45 18 53 16V24C48 25 45 29 41 35C34 45 25 51 12 53Z"/></svg><div class="controls"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6 4V20M3 17L6 20L9 17M11 5H21M11 10H18M11 15H15"/></svg><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 5V19M5 12H19"/></svg></div></div></div>
+    <p>A sweep breaks out of an open frame: a sketch that can grow beyond the page.</p>
+  </article>
+  <article>
+    <div class="meta"><span>06 / Modular grid</span></div>
+    <h2>Plot</h2>
+    <div class="samples"><div class="launch" role="img" aria-label="Launcher, 64 pixel tile"><svg class="mark" viewBox="0 0 64 64" aria-hidden="true"><path d="M27 12H52V36H42V22H27ZM12 27H22V37H12ZM27 27H37V41H52V51H27Z"/></svg></div><div class="head" role="img" aria-label="Bare one-color mark in a Sketchbook header"><svg class="mark" viewBox="0 0 64 64" aria-hidden="true"><path d="M27 12H52V36H42V22H27ZM12 27H22V37H12ZM27 27H37V41H52V51H27Z"/></svg><div class="controls"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6 4V20M3 17L6 20L9 17M11 5H21M11 10H18M11 15H15"/></svg><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 5V19M5 12H19"/></svg></div></div></div>
+    <p>A stepped cluster grows across a grid, like pieces placed on a canvas.</p>
+  </article>
+  <article>
+    <div class="meta"><span>07 / Maker’s stamp</span></div>
+    <h2>Blockprint</h2>
+    <div class="samples"><div class="launch" role="img" aria-label="Launcher, 64 pixel tile"><svg class="mark" viewBox="0 0 64 64" aria-hidden="true"><path fill-rule="evenodd" d="M16 14L45 11Q50 11 51 17L54 42Q55 49 48 50L20 53Q14 53 13 47L10 23Q9 16 16 14ZM17 29L29 42L35 37L23 24ZM35 19L43 18L45 26L37 27Z"/></svg></div><div class="head" role="img" aria-label="Bare one-color mark in a Sketchbook header"><svg class="mark" viewBox="0 0 64 64" aria-hidden="true"><path fill-rule="evenodd" d="M16 14L45 11Q50 11 51 17L54 42Q55 49 48 50L20 53Q14 53 13 47L10 23Q9 16 16 14ZM17 29L29 42L35 37L23 24ZM35 19L43 18L45 26L37 27Z"/></svg><div class="controls"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6 4V20M3 17L6 20L9 17M11 5H21M11 10H18M11 15H15"/></svg><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 5V19M5 12H19"/></svg></div></div></div>
+    <p>A carved slash and square punch give an irregular stamp the feel of a print block.</p>
+  </article>
+  <article>
+    <div class="meta"><span>08 / Object sketch</span></div>
+    <h2>Wireform</h2>
+    <div class="samples"><div class="launch" role="img" aria-label="Launcher, 64 pixel tile"><svg class="mark" viewBox="0 0 64 64" aria-hidden="true"><path d="M32 10L53 22V43L32 55L11 43V22ZM18 26V39L28 45V32ZM36 32V45L46 39V26ZM21 20L32 26L43 20L32 17Z"/></svg></div><div class="head" role="img" aria-label="Bare one-color mark in a Sketchbook header"><svg class="mark" viewBox="0 0 64 64" aria-hidden="true"><path d="M32 10L53 22V43L32 55L11 43V22ZM18 26V39L28 45V32ZM36 32V45L46 39V26ZM21 20L32 26L43 20L32 17Z"/></svg><div class="controls"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6 4V20M3 17L6 20L9 17M11 5H21M11 10H18M11 15H15"/></svg><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 5V19M5 12H19"/></svg></div></div></div>
+    <p>An open axonometric corner reads as a quick study of a 3D object.</p>
+  </article>
+  <article>
+    <div class="meta"><span>09 / Pen movement</span></div>
+    <h2>Pivot</h2>
+    <div class="samples"><div class="launch" role="img" aria-label="Launcher, 64 pixel tile"><svg class="mark" viewBox="0 0 64 64" aria-hidden="true"><circle cx="16" cy="44" r="7"/><path d="M12 28L29 13H43L31 34L48 25L54 30L31 44L23 37L31 22L19 32Z"/></svg></div><div class="head" role="img" aria-label="Bare one-color mark in a Sketchbook header"><svg class="mark" viewBox="0 0 64 64" aria-hidden="true"><circle cx="16" cy="44" r="7"/><path d="M12 28L29 13H43L31 34L48 25L54 30L31 44L23 37L31 22L19 32Z"/></svg><div class="controls"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6 4V20M3 17L6 20L9 17M11 5H21M11 10H18M11 15H15"/></svg><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 5V19M5 12H19"/></svg></div></div></div>
+    <p>A dot marks first contact. An angular trail turns sharply and leaves the field.</p>
+  </article>
+  <article>
+    <div class="meta"><span>10 / Lettermark</span></div>
+    <h2>SF Ligature</h2>
+    <div class="samples"><div class="launch" role="img" aria-label="Launcher, 64 pixel tile"><svg class="mark" viewBox="0 0 64 64" aria-hidden="true"><path d="M11 16H53V23H36V29H49V36H36V48H29V23H18V29H25V48H11V41H18V36H11Z"/></svg></div><div class="head" role="img" aria-label="Bare one-color mark in a Sketchbook header"><svg class="mark" viewBox="0 0 64 64" aria-hidden="true"><path d="M11 16H53V23H36V29H49V36H36V48H29V23H18V29H25V48H11V41H18V36H11Z"/></svg><div class="controls"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6 4V20M3 17L6 20L9 17M11 5H21M11 10H18M11 15H15"/></svg><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 5V19M5 12H19"/></svg></div></div></div>
+    <p>A block S and F meet at one strong top bar.</p>
+  </article>
+</section>
+<footer>Static scale study, not an Android mask or E Ink panel test. Sort and add are context only.</footer>
+</main>
+</body>
+</html>

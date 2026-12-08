@@ -53,8 +53,11 @@ internal class EditorUi(val runner: RedrawCheck) {
     fun more(activity: Activity) = runner.tap(runner.bounds(activity, R.id.more))
 
     fun redo(activity: Activity) {
-        more(activity)
-        select(runner.targetContext.getString(R.string.redo))
+        if (activity is NamedEditorActivity) runner.tap(runner.bounds(activity, R.id.redo))
+        else {
+            more(activity)
+            select(runner.targetContext.getString(R.string.redo))
+        }
         awaitEditor(activity)
     }
 
@@ -70,8 +73,12 @@ internal class EditorUi(val runner: RedrawCheck) {
         error("Editor did not regain focus after More (expected view ID $focusId)")
     }
 
-    fun checkRedo(activity: Activity, enabled: Boolean) =
-        checkMenuItem(activity, runner.targetContext.getString(R.string.redo), enabled)
+    fun checkRedo(activity: Activity, enabled: Boolean) {
+        if (activity is NamedEditorActivity) runner.runOnMainSync {
+            val redo = activity.findViewById<View>(R.id.redo)
+            check(redo.isShown && redo.isEnabled == enabled)
+        } else checkMenuItem(activity, runner.targetContext.getString(R.string.redo), enabled)
+    }
 
     fun checkMenuItem(activity: Activity, label: String, enabled: Boolean) {
         more(activity)

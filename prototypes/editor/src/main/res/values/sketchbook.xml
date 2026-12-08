@@ -81,7 +81,12 @@
     <string name="pen_thin">Thin ink</string>
     <string name="pen_medium">Medium ink</string>
     <string name="pen_thick">Thick ink</string>
-    <string name="editor_pick_style">Stroke style</string>
+    <string name="editor_ink_settings">Ink settings</string>
+    <item type="id" name="ink_width_slider" />
+    <item type="id" name="ink_stroke_preview" />
+    <string name="editor_pick_width">Stroke width</string>
+    <string name="editor_width_value">Stroke width: %1$s</string>
+    <string name="editor_color_value">Ink color: %1$s</string>
     <string name="editor_pick_color">Ink color</string>
     <string name="brush_pressure">Pressure pen</string>
     <string name="brush_fineliner">Fineliner</string>

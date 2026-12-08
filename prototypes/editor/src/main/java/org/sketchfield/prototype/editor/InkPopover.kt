@@ -1,0 +1,241 @@
+package org.sketchfield.prototype.editor
+
+import android.content.Context
+import android.content.res.ColorStateList
+import android.graphics.Color
+import android.graphics.drawable.GradientDrawable
+import android.os.Build
+import android.view.Gravity
+import android.view.View
+import android.view.ViewGroup
+import android.widget.FrameLayout
+import android.widget.ImageButton
+import android.widget.ImageView
+import android.widget.LinearLayout
+import android.widget.ScrollView
+import android.widget.SeekBar
+import android.widget.TextView
+import org.sketchfield.core.ink.BasicPen
+import org.sketchfield.core.ink.InkColor
+import org.sketchfield.core.ink.InkStyle
+import org.sketchfield.core.ink.PenSize
+import kotlin.math.roundToInt
+
+/** Ink settings in the drawing window, with a shield against accidental marks. */
+internal class InkPopover(private val content: FrameLayout, private val visible: (Boolean) -> Unit) {
+    private var overlay: FrameLayout? = null
+    private var anchor: View? = null
+    private val background get() = content.getChildAt(0)
+    private var previousAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_AUTO
+    private var previousFocusability = ViewGroup.FOCUS_BEFORE_DESCENDANTS
+
+    fun show(
+        from: View,
+        widths: Map<PenSize, Int>,
+        selectedWidth: PenSize,
+        colors: Map<InkColor, Int>,
+        selectedColor: InkColor,
+        style: InkStyle,
+        changeWidth: (PenSize) -> Unit,
+        changeColor: (InkColor) -> Unit,
+    ) {
+        if (content.width == 0 || content.height == 0) return
+        dismiss()
+        val context = content.context
+        val edge = context.dp(8)
+        val width = minOf(context.dp(528), content.width - 2 * edge)
+        val inWindow = IntArray(2).also(from::getLocationInWindow)
+        val root = IntArray(2).also(content::getLocationInWindow)
+        val left = if (from.layoutDirection == View.LAYOUT_DIRECTION_RTL) inWindow[0] - root[0] + from.width - width
+            else inWindow[0] - root[0]
+        val top = inWindow[1] - root[1] + from.height + context.dp(2)
+        if (width <= 0 || content.height - top - edge < context.dp(48)) return
+
+        val target = context.dp(48)
+        val innerWidth = width - 2 * edge
+        val gap = context.dp(12)
+        val paletteWidth = target * colors.size
+        val inline = innerWidth >= paletteWidth + gap + context.dp(172)
+        val body = LinearLayout(context).apply {
+            orientation = if (inline) LinearLayout.HORIZONTAL else LinearLayout.VERTICAL
+            setPadding(edge, context.dp(6), edge, context.dp(2))
+        }
+        val widthControls = LinearLayout(context).apply { orientation = LinearLayout.VERTICAL }
+        body.addView(widthControls, if (inline) LinearLayout.LayoutParams(0, -2, 1f)
+            else LinearLayout.LayoutParams(-1, -2))
+        val slider = addWidthControl(widthControls, widths, selectedWidth, style, selectedColor, changeWidth)
+
+        val palette = LinearLayout(context).apply {
+            orientation = LinearLayout.VERTICAL
+            addView(context.inkHeading(R.string.editor_pick_color).apply {
+                text = context.getString(R.string.editor_color_value, context.getText(colors.getValue(selectedColor)))
+            })
+        }
+        body.addView(palette, LinearLayout.LayoutParams(if (inline) paletteWidth else -1, -2).apply {
+            if (inline) marginStart = gap
+        })
+        var selected: ImageButton? = null
+        val columns = minOf(colors.size, (innerWidth / target).coerceAtLeast(1))
+        for (swatches in colors.entries.chunked(columns)) {
+            val row = LinearLayout(context)
+            for ((color, label) in swatches) {
+                row.addView(ImageButton(context).apply {
+                    contentDescription = context.getText(label)
+                    tooltipText = contentDescription
+                    isSelected = color == selectedColor
+                    isActivated = isSelected
+                    if (isSelected) selected = this
+                    setBackgroundResource(R.drawable.editor_action_background)
+                    setPadding(0, 0, 0, 0)
+                    stateListAnimator = null
+                    scaleType = ImageView.ScaleType.CENTER
+                    setImageDrawable(context.inkSwatch(color))
+                    setOnClickListener { changeColor(color); dismiss() }
+                }, LinearLayout.LayoutParams(target, target))
+            }
+            palette.addView(row, LinearLayout.LayoutParams(-1, -2))
+        }
+        val panel = ScrollView(context).apply {
+            isClickable = true // Space inside the panel is not an outside tap.
+            background = GradientDrawable().apply {
+                setColor(Color.WHITE)
+                setStroke(context.dp(1), context.getColor(R.color.editor_ink))
+                cornerRadius = context.dp(8).toFloat()
+            }
+            addView(body)
+        }
+        panel.measure(View.MeasureSpec.makeMeasureSpec(width, View.MeasureSpec.EXACTLY),
+            View.MeasureSpec.makeMeasureSpec(content.height - top - edge, View.MeasureSpec.AT_MOST))
+        val shield = FrameLayout(context).apply {
+            isMotionEventSplittingEnabled = false
+            setOnClickListener { dismiss() }
+            importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO
+            accessibilityPaneTitle = context.getText(R.string.editor_ink_settings)
+            addView(panel, FrameLayout.LayoutParams(width, panel.measuredHeight, Gravity.TOP or Gravity.LEFT).apply {
+                leftMargin = left.coerceIn(edge, content.width - width - edge)
+                topMargin = top
+            })
+        }
+        anchor = from
+        previousAccessibility = background.importantForAccessibility
+        previousFocusability = (background as ViewGroup).descendantFocusability
+        visible(true)
+        background.importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO_HIDE_DESCENDANTS
+        (background as ViewGroup).descendantFocusability = ViewGroup.FOCUS_BLOCK_DESCENDANTS
+        overlay = shield
+        content.addView(shield, FrameLayout.LayoutParams(-1, -1))
+        (if (from.id == R.id.ink_width) slider else selected)?.requestFocus()
+    }
+
+    private fun addWidthControl(
+        body: LinearLayout,
+        widths: Map<PenSize, Int>,
+        selected: PenSize,
+        style: InkStyle,
+        color: InkColor,
+        apply: (PenSize) -> Unit,
+    ): SeekBar {
+        val context = body.context
+        val choices = widths.keys.toList()
+        val ink = context.getColor(R.color.editor_ink)
+        val sample = ImageView(context).apply {
+            id = R.id.ink_stroke_preview
+            scaleType = ImageView.ScaleType.CENTER
+            importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO
+        }
+        val heading = context.inkHeading(R.string.editor_pick_width)
+        body.addView(heading, LinearLayout.LayoutParams(-1, -2))
+        val slider = SeekBar(context).apply {
+            id = R.id.ink_width_slider
+            max = choices.lastIndex
+            progress = choices.indexOf(selected)
+            progressTintList = ColorStateList.valueOf(ink)
+            thumbTintList = ColorStateList.valueOf(ink)
+            tickMark = GradientDrawable().apply {
+                shape = GradientDrawable.OVAL
+                setSize(context.dp(4), context.dp(4))
+                setColor(ink)
+            }
+        }
+        body.addView(LinearLayout(context).apply {
+            gravity = Gravity.CENTER_VERTICAL
+            addView(slider, LinearLayout.LayoutParams(0, context.dp(48), 1f))
+            addView(sample, LinearLayout.LayoutParams(context.dp(76), context.dp(48)))
+        }, LinearLayout.LayoutParams(-1, -2))
+
+        fun showProgress(index: Int) {
+            val size = choices[index]
+            sample.setImageDrawable(context.strokePreview(size, style, color))
+            val name = context.getText(widths.getValue(size))
+            heading.text = context.getString(R.string.editor_width_value, name)
+            if (Build.VERSION.SDK_INT >= 30) {
+                slider.contentDescription = context.getText(R.string.editor_pick_width)
+                slider.stateDescription = name
+            } else slider.contentDescription = context.getString(R.string.editor_width_value, name)
+        }
+        showProgress(slider.progress)
+        slider.setOnSeekBarChangeListener(object : SeekBar.OnSeekBarChangeListener {
+            private var dragging = false
+            override fun onStartTrackingTouch(view: SeekBar) { dragging = true }
+            override fun onProgressChanged(view: SeekBar, progress: Int, fromUser: Boolean) {
+                showProgress(progress)
+                if (fromUser && !dragging) apply(choices[progress])
+            }
+            override fun onStopTrackingTouch(view: SeekBar) {
+                dragging = false
+                apply(choices[view.progress])
+            }
+        })
+        return slider
+    }
+
+    private fun Context.inkHeading(label: Int) = TextView(this).apply {
+        setText(label)
+        textSize = 14f
+        includeFontPadding = false
+        setTextColor(context.getColor(R.color.editor_ink))
+        paint.isFakeBoldText = true
+        setAccessibilityHeading(true)
+    }
+
+    fun dismiss(): Boolean {
+        val shield = overlay ?: return false
+        overlay = null
+        content.removeView(shield)
+        background.importantForAccessibility = previousAccessibility
+        (background as ViewGroup).descendantFocusability = previousFocusability
+        anchor?.requestFocus()
+        anchor = null
+        visible(false)
+        return true
+    }
+}
+
+internal fun Context.dp(value: Int) = (resources.displayMetrics.density * value).roundToInt()
+
+internal fun Context.inkSwatch(color: InkColor) = GradientDrawable().apply {
+    shape = GradientDrawable.OVAL
+    setSize(dp(19), dp(19))
+    setColor(Color.BLACK or color.rgb)
+    setStroke(dp(1), getColor(R.color.editor_ink))
+}
+
+// A stable reference independent of viewport zoom. Use the same brush rules as the saved ink.
+private fun Context.strokePreview(size: PenSize, style: InkStyle, color: InkColor) = GradientDrawable().apply {
+    val pressure = .5f
+    val width = BasicPen.width(pressure, size, style) * resources.displayMetrics.density
+    val alpha = when (style) {
+        InkStyle.HIGHLIGHTER -> HIGHLIGHTER_ALPHA
+        InkStyle.PENCIL -> pencilAlpha(pressure)
+        else -> 255
+    }
+    setSize(dp(64), width.roundToInt().coerceAtLeast(1))
+    setColor((alpha shl 24) or color.rgb)
+    cornerRadius = width / 2
+}
+
+internal fun Context.widthSample(size: PenSize) = GradientDrawable().apply {
+    setSize(dp(24), dp(when (size) { PenSize.THIN -> 1; PenSize.MEDIUM -> 3; PenSize.THICK -> 6 }))
+    cornerRadius = dp(3).toFloat()
+    setColor(getColor(R.color.editor_ink))
+}

@@ -1,7 +1,6 @@
 package org.sketchfield.prototype.editor
 
 import android.app.Activity
-import android.app.AlertDialog
 import android.content.ActivityNotFoundException
 import android.content.Intent
 import android.os.Bundle
@@ -10,6 +9,8 @@ import android.view.Menu
 import android.view.View
 import android.view.ViewTreeObserver
 import android.view.WindowInsetsController
+import android.widget.FrameLayout
+import android.widget.ImageButton
 import android.widget.PopupMenu
 import android.widget.Toast
 import java.io.FileDescriptor
@@ -36,7 +37,13 @@ open class EditorActivity : Activity() {
     private lateinit var toolbar: EditorToolbar
     private lateinit var overview: View
     private lateinit var undo: View
+    private lateinit var redo: View
     private lateinit var drawingTool: View
+    private lateinit var inkWidth: ImageButton
+    private lateinit var inkColor: ImageButton
+    private lateinit var inkEraser: ImageButton
+    private lateinit var inkPopover: InkPopover
+    private lateinit var brushes: Map<InkStyle, ImageButton>
     private var attachment: Attachment? = null
     private var namedViewPending = true
 
@@ -53,6 +60,8 @@ open class EditorActivity : Activity() {
         overview = findViewById(R.id.overview)
         overview.setOnClickListener { sheet.overview() }
         undo = findViewById(R.id.undo)
+        redo = findViewById(R.id.redo)
+        redo.setOnClickListener { history(StrokeDocument::redo) }
         drawingTool = findViewById(R.id.drawing_tool)
         drawingTool.setOnClickListener(::showToolMenu)
         if (slot == Sheet.RECOVERED) toolbar.showRecoveredTitle()
@@ -69,7 +78,9 @@ open class EditorActivity : Activity() {
             sheet.page.recognizeShapes = savedInstanceState?.getBoolean(SHAPE_HOLD) == true
             sheet.page.undoGesture = { history(StrokeDocument::undo) }
             toolbar.showNamedTitle(it.title, sheet.page.eraseWithNib)
-            toolbar.showNibTool(sheet.page.eraseWithNib, sheet.page.lineTool, sheet.page.partialErase)
+            redo.visibility = View.VISIBLE
+            overview.visibility = View.GONE
+            setupInkStrip()
             // Recovery can finish before the first layout. If so, finish opening at the
             // first usable sheet size, before its drawing or input is enabled.
             sheetView.viewTreeObserver.addOnPreDrawListener(object : ViewTreeObserver.OnPreDrawListener {
@@ -106,11 +117,16 @@ open class EditorActivity : Activity() {
         val popup = PopupMenu(this, anchor)
         with(popup.menu) {
             val sketch = namedSketch
-            add(R.string.redo).apply {
-                isEnabled = editor.document?.canRedo == true
-                setOnMenuItemClickListener { history(StrokeDocument::redo); true }
-            }
-            if (sketch != null) {
+            if (sketch == null) {
+                add(R.string.redo).apply {
+                    isEnabled = editor.document?.canRedo == true
+                    setOnMenuItemClickListener { history(StrokeDocument::redo); true }
+                }
+            } else {
+                add(R.string.overview).apply {
+                    isEnabled = overview.isEnabled
+                    setOnMenuItemClickListener { sheet.overview(); true }
+                }
                 add(R.string.sketchbook_return).setOnMenuItemClickListener { returnToSketchbook(); true }
             }
             if (trial == null) {
@@ -173,47 +189,12 @@ open class EditorActivity : Activity() {
                     page.eraseWithNib = label == R.string.sketchbook_eraser
                     page.lineTool = label == R.string.sketchbook_line
                     page.partialErase = label == R.string.sketchbook_partial_erase
-                    toolbar.showNibTool(page.eraseWithNib, page.lineTool, page.partialErase)
+                    updateInkStrip()
                     true
                 }
             }
         }
         menu.setGroupCheckable(NIB_TOOLS, true, true)
-        for ((size, label) in listOf(PenSize.THIN to R.string.pen_thin, PenSize.MEDIUM to R.string.pen_medium,
-            PenSize.THICK to R.string.pen_thick)) {
-            menu.add(PEN_SIZES, Menu.NONE, Menu.NONE, label).apply {
-                isChecked = page.penSize == size
-                setOnMenuItemClickListener {
-                    page.penSize = size
-                    toolPreferences.edit().putInt(PEN_SIZE, size.wire).apply()
-                    true
-                }
-            }
-        }
-        menu.setGroupCheckable(PEN_SIZES, true, true)
-        menu.add(R.string.editor_pick_style).setOnMenuItemClickListener {
-            window.decorView.post {
-                val styles = listOf(InkStyle.PEN to R.string.brush_pressure, InkStyle.FINELINER to R.string.brush_fineliner,
-                    InkStyle.HIGHLIGHTER to R.string.brush_highlighter, InkStyle.PENCIL to R.string.brush_pencil)
-                chooseBrushOption(R.string.editor_pick_style, styles, page.penStyle) { chosen ->
-                    page.penStyle = chosen
-                    toolPreferences.edit().putInt(PEN_STYLE, chosen.wire).apply()
-                }
-            }
-            true
-        }
-        menu.add(R.string.editor_pick_color).setOnMenuItemClickListener {
-            window.decorView.post {
-                val colors = listOf(InkColor.BLACK to R.string.ink_black, InkColor.GRAY to R.string.ink_gray,
-                    InkColor.BLUE to R.string.ink_blue, InkColor.RED to R.string.ink_red,
-                    InkColor.GREEN to R.string.ink_green, InkColor.YELLOW to R.string.ink_yellow)
-                chooseBrushOption(R.string.editor_pick_color, colors, page.inkColor) { chosen ->
-                    page.inkColor = chosen
-                    toolPreferences.edit().putInt(INK_COLOR, chosen.wire).apply()
-                }
-            }
-            true
-        }
         menu.add(R.string.sketchbook_shape_hold).apply {
             isCheckable = true
             isChecked = page.recognizeShapes
@@ -224,20 +205,82 @@ open class EditorActivity : Activity() {
         }
     }
 
-    private fun <T> chooseBrushOption(title: Int, items: List<Pair<T, Int>>, selected: T, apply: (T) -> Unit) {
-        if (isFinishing || isDestroyed || attachment == null) return
-        val dialog = AlertDialog.Builder(this)
-            .setTitle(title)
-            .setSingleChoiceItems(items.map { getText(it.second) }.toTypedArray(),
-                items.indexOfFirst { it.first == selected }) { overlay, index ->
-                apply(items[index].first)
-                overlay.dismiss()
+    private fun setupInkStrip() {
+        val page = sheet.page
+        inkPopover = InkPopover(findViewById<FrameLayout>(android.R.id.content), sheet::menuVisible)
+        inkWidth = findViewById(R.id.ink_width)
+        inkColor = findViewById(R.id.ink_color)
+        inkEraser = findViewById(R.id.ink_eraser)
+        brushes = mapOf(
+            InkStyle.PEN to findViewById(R.id.brush_pen),
+            InkStyle.FINELINER to findViewById(R.id.brush_fineliner),
+            InkStyle.HIGHLIGHTER to findViewById(R.id.brush_highlighter),
+            InkStyle.PENCIL to findViewById(R.id.brush_pencil),
+        )
+        findViewById<View>(R.id.ink_strip).visibility = View.VISIBLE
+        inkEraser.visibility = View.VISIBLE
+        inkColor.imageTintList = null // The outline stays dark; the swatch retains its own color.
+        brushes.forEach { (style, button) ->
+            button.tooltipText = button.contentDescription
+            button.setOnClickListener {
+                if (page.penStyle != style || page.eraseWithNib || page.partialErase || page.lineTool) {
+                    sheet.cancelGesture()
+                    page.eraseWithNib = false
+                    page.partialErase = false
+                    page.lineTool = false
+                    page.penStyle = style
+                    toolPreferences.edit().putInt(PEN_STYLE, style.wire).apply()
+                    updateInkStrip()
+                    sheet.inkSettingsChanged()
+                }
             }
-            .setNegativeButton(android.R.string.cancel, null)
-            .create()
-        dialog.setOnDismissListener { sheet.menuVisible(false) }
-        sheet.menuVisible(true)
-        dialog.show()
+        }
+        inkEraser.tooltipText = inkEraser.contentDescription
+        inkEraser.setOnClickListener {
+            sheet.cancelGesture()
+            page.eraseWithNib = !page.eraseWithNib
+            page.partialErase = false
+            page.lineTool = false
+            updateInkStrip()
+        }
+        val showInkSettings = View.OnClickListener { anchor ->
+            inkPopover.show(anchor, widths, page.penSize, colors, page.inkColor, page.penStyle,
+                changeWidth = { size ->
+                    if (page.penSize != size) {
+                        page.penSize = size
+                        toolPreferences.edit().putInt(PEN_SIZE, size.wire).apply()
+                        updateInkStrip()
+                    }
+                },
+                changeColor = { color ->
+                    if (page.inkColor != color) {
+                        page.inkColor = color
+                        toolPreferences.edit().putInt(INK_COLOR, color.wire).apply()
+                        updateInkStrip()
+                    }
+                })
+        }
+        inkWidth.setOnClickListener(showInkSettings)
+        inkColor.setOnClickListener(showInkSettings)
+        updateInkStrip()
+    }
+
+    private fun updateInkStrip() {
+        val page = sheet.page
+        val freehand = !page.eraseWithNib && !page.partialErase && !page.lineTool
+        fun View.markActive(active: Boolean) {
+            isActivated = active // The monochrome toolbar background draws a selection outline.
+            isSelected = active
+        }
+        toolbar.showNibTool(page.eraseWithNib, page.lineTool, page.partialErase)
+        brushes.forEach { (style, button) -> button.markActive(freehand && page.penStyle == style) }
+        inkEraser.markActive(page.eraseWithNib)
+        inkWidth.setImageDrawable(widthSample(page.penSize))
+        inkWidth.contentDescription = getString(R.string.editor_width_value, getText(widths.getValue(page.penSize)))
+        inkWidth.tooltipText = inkWidth.contentDescription
+        inkColor.setImageDrawable(inkSwatch(page.inkColor))
+        inkColor.contentDescription = getString(R.string.editor_color_value, getText(colors.getValue(page.inkColor)))
+        inkColor.tooltipText = inkColor.contentDescription
     }
 
     @Suppress("DEPRECATION") // Framework-only Activity, no Activity Result library in this APK.
@@ -354,11 +397,20 @@ open class EditorActivity : Activity() {
         sheet.display(doc)
         overview.isEnabled = doc != null
         undo.isEnabled = doc?.canUndo == true
+        redo.isEnabled = doc?.canRedo == true
         drawingTool.isEnabled = doc != null && namedSketch != null
+        if (::inkPopover.isInitialized) {
+            if (doc == null) inkPopover.dismiss()
+            brushes.values.forEach { it.isEnabled = doc != null }
+            inkWidth.isEnabled = doc != null
+            inkColor.isEnabled = doc != null
+            inkEraser.isEnabled = doc != null
+        }
         toolbar.display(if (document != null && doc == null) Status.OPENING else editor.status)
     }
 
     internal fun returnToSketchbook() {
+        if (::inkPopover.isInitialized && inkPopover.dismiss()) return
         val sketch = namedSketch
         if (sketch != null && picker != 0) {
             Toast.makeText(this, R.string.sketchbook_wait_picker, Toast.LENGTH_SHORT).show()
@@ -405,6 +457,7 @@ open class EditorActivity : Activity() {
     }
 
     override fun onPause() {
+        if (::inkPopover.isInitialized) inkPopover.dismiss()
         (sheet as? EditorSheet)?.setEditorResumed(false)
         sheet.cancelGesture()
         attachment?.detach()
@@ -430,7 +483,11 @@ open class EditorActivity : Activity() {
         const val PEN_SIZE = "penSize"
         const val PEN_STYLE = "penStyle"
         const val INK_COLOR = "inkColor"
-        const val PEN_SIZES = 2
+        val widths = linkedMapOf(PenSize.THIN to R.string.pen_thin,
+            PenSize.MEDIUM to R.string.pen_medium, PenSize.THICK to R.string.pen_thick)
+        val colors = linkedMapOf(InkColor.BLACK to R.string.ink_black, InkColor.GRAY to R.string.ink_gray,
+            InkColor.BLUE to R.string.ink_blue, InkColor.RED to R.string.ink_red,
+            InkColor.GREEN to R.string.ink_green, InkColor.YELLOW to R.string.ink_yellow)
         const val SHAPE_HOLD = "recognizeShapes"
         const val EXPORT = 10
         const val RESTORE = 11

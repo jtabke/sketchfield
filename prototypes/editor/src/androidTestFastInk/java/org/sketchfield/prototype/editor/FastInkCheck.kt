@@ -480,7 +480,27 @@ class FastInkCheck : Instrumentation() {
             }
             waitSaved(editor)
             ready(sheet)
+            val postsBeforeColor = main {
+                scene(sheet).posts.also { check(editor.findViewById<View>(R.id.ink_color).performClick()) }
+            }
+            awaitNode { it.contentDescription == targetContext.getText(R.string.ink_yellow) }
+            main { check(sheet.hasWindowFocus() && scene(sheet).ready) }
+            val blackSwatch = awaitNode { it.contentDescription == targetContext.getText(R.string.ink_black) }
+            check(blackSwatch.performAction(AccessibilityNodeInfo.ACTION_CLICK))
             main {
+                check(sheet.hasWindowFocus() && scene(sheet).ready && scene(sheet).posts == postsBeforeColor)
+                check(sheet.page.inkColor == InkColor.BLACK)
+            }
+            val postsBeforePopup = main {
+                scene(sheet).posts.also { check(editor.findViewById<View>(R.id.drawing_tool).performClick()) }
+            }
+            awaitNode { it.text == targetContext.getText(R.string.sketchbook_eraser) }
+            sendKeyDownUpSync(KeyEvent.KEYCODE_BACK)
+            waitFor { main { sheet.hasWindowFocus() } }
+            main {
+                check(scene(sheet).ready && scene(sheet).posts == postsBeforePopup) {
+                    "Closing a tool popup must not invalidate an unchanged scene"
+                }
                 edge.calls.clear()
                 val at = SystemClock.uptimeMillis()
                 tip(sheet, at, MotionEvent.ACTION_DOWN, 100f, 250f)
@@ -660,9 +680,7 @@ class FastInkCheck : Instrumentation() {
             waitSaved(editor)
             ready(sheet)
             val crossing = surfacePixel(sheet, 130, 140)
-            main { check(editor.findViewById<View>(R.id.drawing_tool).performClick()) }
-            click(R.string.editor_pick_style)
-            click(R.string.brush_highlighter)
+            main { check(editor.findViewById<View>(R.id.brush_highlighter).performClick()) }
             waitFor { main { scene(sheet).retainedReady } }
             val contact = main {
                 check(sheet.page.penStyle == InkStyle.HIGHLIGHTER && cache().steps > 1L)

@@ -9,6 +9,7 @@ import android.util.AttributeSet
 import android.view.Gravity
 import android.view.View
 import android.widget.Button
+import android.widget.FrameLayout
 import android.widget.ImageButton
 import android.widget.LinearLayout
 import android.widget.TextView
@@ -17,7 +18,11 @@ import kotlin.math.ceil
 
 /** One action strip and one receipt. Reserve the title variants and the longest receipt so
  * a save, reload or pen-mode change cannot move the controls or the writable sheet. */
-internal class EditorToolbar(context: Context, attrs: AttributeSet) : LinearLayout(context, attrs) {
+internal class EditorToolbar(context: Context, attrs: AttributeSet) : FrameLayout(context, attrs) {
+    private val row by lazy { findViewById<LinearLayout>(R.id.toolbar_row) }
+    private val inkStrip by lazy { findViewById<LinearLayout>(R.id.ink_strip) }
+    private val inkSlot by lazy { findViewById<View>(R.id.ink_strip_slot) }
+    private val receiptGap by lazy { findViewById<View>(R.id.toolbar_receipt_gap) }
     private val title by lazy { findViewById<TextView>(R.id.sheet_title) }
     private val receipt by lazy { findViewById<EditorReceipt>(R.id.status) }
     private val start by lazy { findViewById<LinearLayout>(R.id.toolbar_start) }
@@ -44,6 +49,9 @@ internal class EditorToolbar(context: Context, attrs: AttributeSet) : LinearLayo
     private var compactReceipt = true
     private val receiptLabels get() = if (compactReceipt) compactLabels else labels
     private var lastWidthSpec = -1
+    private var lastInkWidth = -1
+    private var inlineInk = false
+    private val inlineGap get() = context.dp(8)
 
     var onRetry: () -> Unit = {}
 
@@ -52,6 +60,7 @@ internal class EditorToolbar(context: Context, attrs: AttributeSet) : LinearLayo
         receipt.setOnClickListener { onRetry() }
         receipt.isClickable = false
         receipt.isFocusable = false
+        inkStrip.accessibilityTraversalBefore = R.id.sheet_title
     }
 
     private fun label(state: Status) = when (state) {
@@ -96,11 +105,6 @@ internal class EditorToolbar(context: Context, attrs: AttributeSet) : LinearLayo
         }
         val label = resources.getString(R.string.editor_drawing_tool, resources.getText(tool))
         if (!TextUtils.equals(drawingTool.contentDescription, label)) {
-            drawingTool.setImageResource(when {
-                eraser || partial -> R.drawable.ic_eraser
-                line -> R.drawable.ic_line
-                else -> R.drawable.ic_pen
-            })
             drawingTool.contentDescription = label
             drawingTool.tooltipText = label
         }
@@ -123,7 +127,7 @@ internal class EditorToolbar(context: Context, attrs: AttributeSet) : LinearLayo
         this.state = state
         val limited = state == Status.STROKE_LIMIT
         val failed = state == Status.OPEN_FAILED || state == Status.SAVE_FAILED || limited
-        if (!failed && receipt.hasFocus()) (if (overview.isEnabled) overview else more).requestFocus()
+        if (!failed && receipt.hasFocus()) (if (overview.isShown && overview.isEnabled) overview else more).requestFocus()
         if (receipt.isClickable != failed) {
             receipt.isClickable = failed
             receipt.isFocusable = failed
@@ -160,37 +164,80 @@ internal class EditorToolbar(context: Context, attrs: AttributeSet) : LinearLayo
         layoutParams.height = maxOf(minHeight, height + compoundPaddingTop + compoundPaddingBottom)
     }
 
+    private fun LinearLayout.controlsWidth(): Int = (0 until childCount).sumOf {
+        val control = getChildAt(it)
+        if (control.visibility == View.GONE) 0 else control.layoutParams.width
+    }
+
     override fun onMeasure(widthMeasureSpec: Int, heightMeasureSpec: Int) {
-        if (lastWidthSpec != widthMeasureSpec) {
+        val actionWidth = actions.controlsWidth()
+        val inkWidth = if (inkStrip.visibility == View.GONE) 0 else inkStrip.controlsWidth()
+        val titleLabels = namedTitles?.let { listOf(it.pen, it.eraser) } ?: titles
+        val available = if (MeasureSpec.getMode(widthMeasureSpec) == MeasureSpec.UNSPECIFIED) {
+            actionWidth + title.preferredWidth(titleLabels) + receipt.preferredWidth(labels.values) +
+                (if (inkWidth == 0) 0 else inkWidth + inlineGap)
+        } else (MeasureSpec.getSize(widthMeasureSpec) - paddingLeft - paddingRight).coerceAtLeast(0)
+        if (lastWidthSpec != widthMeasureSpec || lastInkWidth != inkWidth) {
             lastWidthSpec = widthMeasureSpec
-            val actionWidth = (0 until actions.childCount).sumOf {
-                val action = actions.getChildAt(it)
-                if (action.visibility == View.GONE) 0 else action.layoutParams.width
-            }
-            val titleLabels = namedTitles?.let { listOf(it.pen, it.eraser) } ?: titles
+            lastInkWidth = inkWidth
             val titleWidth = title.preferredWidth(titleLabels)
             val fullReceiptWidth = receipt.preferredWidth(labels.values)
-            val available = if (MeasureSpec.getMode(widthMeasureSpec) == MeasureSpec.UNSPECIFIED) {
-                actionWidth + titleWidth + fullReceiptWidth
-            } else MeasureSpec.getSize(widthMeasureSpec) - paddingLeft - paddingRight
-
-            // Shorten the limit receipt before moving the identity or adding height. Choose once
-            // for this width, not when the receipt arrives, so neither controls nor ink move.
-            compactReceipt = actionWidth + titleWidth + fullReceiptWidth > available
-            val texts = receiptLabels.values
-            val receiptWidth = if (compactReceipt) receipt.preferredWidth(texts) else fullReceiptWidth
-
-            // Give the receipt the space for failure and Retry first. At large type the identity
-            // can wrap above the action strip, not into a second row of controls.
-            val beside = actionWidth + titleWidth + receiptWidth <= available
-            start.orientation = if (beside) HORIZONTAL else VERTICAL
-            val left = if (beside) titleWidth else maxOf(actionWidth, available - receiptWidth)
+            val compactReceiptWidth = receipt.preferredWidth(compactLabels.values)
+            val inkWithGap = inkWidth + inlineGap
+            val titleFloor = minOf(titleWidth, context.dp(96))
+            // Wrap the title if needed, but keep each control at 48 dp and keep Retry legible.
+            inlineInk = inkWidth > 0 &&
+                actionWidth + inkWithGap + compactReceiptWidth + titleFloor <= available
+            val inlineWidth = if (inlineInk) inkWithGap else 0
+            (inkSlot.layoutParams as LinearLayout.LayoutParams).apply {
+                width = inlineWidth
+                weight = if (inkWidth > 0) 1f else 0f
+            }
+            // Named sketches keep the title and actions together at the right. The temporary
+            // sheets retain their original title/actions placement at the left.
+            (receiptGap.layoutParams as LinearLayout.LayoutParams).weight = if (inkWidth > 0) 0f else 1f
+            val rowRoom = available - inlineWidth
+            compactReceipt = actionWidth + titleWidth + fullReceiptWidth > rowRoom
+            val receiptWidth = if (compactReceipt) compactReceiptWidth else fullReceiptWidth
+            val beside = inlineInk || actionWidth + titleWidth + receiptWidth <= rowRoom
+            start.orientation = if (beside) LinearLayout.HORIZONTAL else LinearLayout.VERTICAL
+            val identityGravity = if (!beside && inkWidth > 0) Gravity.END else Gravity.START
+            start.gravity = identityGravity or Gravity.CENTER_VERTICAL
+            title.gravity = identityGravity or Gravity.CENTER_VERTICAL
+            val left = if (inlineInk) minOf(titleWidth, rowRoom - actionWidth - receiptWidth)
+                else if (beside) titleWidth
+                else maxOf(actionWidth, rowRoom - receiptWidth)
             title.reserve(left, titleLabels)
-            val rest = available - left - (if (beside) actionWidth else 0)
-            receipt.reserve(minOf(receiptWidth, maxOf(receipt.minWidth, rest)), texts)
+            val rest = rowRoom - left - (if (beside) actionWidth else 0)
+            receipt.reserve(minOf(receiptWidth, maxOf(receipt.minWidth, rest)), receiptLabels.values)
             updateReceiptText()
         }
-        super.onMeasure(widthMeasureSpec, heightMeasureSpec)
+        row.measure(MeasureSpec.makeMeasureSpec(available, MeasureSpec.EXACTLY),
+            MeasureSpec.makeMeasureSpec(0, MeasureSpec.UNSPECIFIED))
+        if (inkWidth > 0) {
+            inkStrip.measure(MeasureSpec.makeMeasureSpec(inkWidth, MeasureSpec.EXACTLY),
+                MeasureSpec.makeMeasureSpec(inkStrip.layoutParams.height, MeasureSpec.EXACTLY))
+        }
+        val stripHeight = if (inkWidth == 0) 0 else inkStrip.measuredHeight
+        val chromeHeight = if (inlineInk) maxOf(row.measuredHeight, stripHeight) else row.measuredHeight + stripHeight
+        setMeasuredDimension(resolveSize(available + paddingLeft + paddingRight, widthMeasureSpec),
+            resolveSize(chromeHeight + paddingTop + paddingBottom, heightMeasureSpec))
+    }
+
+    override fun onLayout(changed: Boolean, l: Int, t: Int, r: Int, b: Int) {
+        val stripShown = inkStrip.visibility != View.GONE
+        val stripHeight = if (stripShown) inkStrip.measuredHeight else 0
+        val rowHeight = row.measuredHeight
+        val inlineHeight = maxOf(rowHeight, stripHeight)
+        val rowTop = paddingTop + if (inlineInk) (inlineHeight - rowHeight) / 2 else stripHeight
+        row.layout(paddingLeft, rowTop, paddingLeft + row.measuredWidth, rowTop + rowHeight)
+        if (!stripShown) return
+        val stripLeft = if (layoutDirection == View.LAYOUT_DIRECTION_RTL) row.right - inkStrip.measuredWidth
+            else row.left
+        // Match the measured action row rather than centering the two groups independently.
+        // A wrapped sketch name can make the chrome taller than the buttons.
+        val stripTop = if (inlineInk) row.top + start.top + actions.top else paddingTop
+        inkStrip.layout(stripLeft, stripTop, stripLeft + inkStrip.measuredWidth, stripTop + inkStrip.measuredHeight)
     }
 }
 

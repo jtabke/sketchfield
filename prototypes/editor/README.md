@@ -9,9 +9,9 @@ To install without a terminal, copy the editor debug APK to the tablet and open 
 Open **Sketchfield** (the black ink S on white), not **Sketchfield Probe** or **Sketchfield Pen Lab**. This is the prototype editor. **Use test marks only, not real notes.**
 
 1. In **Sketchbook**, tap **New**, enter a name, then tap **Create**. The top bar says **Use nib**. Draw two separate lines with the pen. A finger should leave no ink.
-2. Sweep across one line with the pen eraser, or hold the pen’s primary button **before contact** and sweep with the nib. If the pen reports neither signal, choose **Eraser** under **Drawing tool** (pen icon), then switch back to **Pen** after the sweep. The whole line should be gone at lift. Use **Undo** (curved arrow) to restore it.
-3. Pan away or pinch with two fingers. Tap **Overview** (four corners around a line) to fit the marks.
-4. Wait for **Saved**, press Back to return to Sketchbook, then tap the sketch's title to reopen it. The lines should still be there; tap **Overview** if they're out of view. If saving fails, tap **Save failed / Retry** and wait for **Saved** before leaving.
+2. Sweep across one line with the pen eraser, or hold the pen’s primary button **before contact** and sweep with the nib. If the pen reports neither signal, tap the dedicated **Eraser** button, then tap a brush after the sweep. The whole line should be gone at lift. Use **Undo** (curved arrow) to restore it.
+3. Pan away or pinch with two fingers. Choose **⋯ → Overview** to fit the marks.
+4. Wait for **Saved**, press Back to return to Sketchbook, then tap the sketch's title to reopen it. The lines should still be there; choose **⋯ → Overview** if they're out of view. If saving fails, tap **Save failed / Retry** and wait for **Saved** before leaving.
 
 ### Sketchbook: named test sketches
 
@@ -48,7 +48,7 @@ Pressing Home or leaving for a picker does not record a new view. If the Activit
 
 #### Erase with an ordinary nib
 
-1. In a named sketch, draw two separate strokes. Tap the pen icon and choose **Eraser**. The icon shows the current tool, and the Drawing tool menu shows it as checked. **Test only · Eraser** stays visible after the menu closes.
+1. In a named sketch, draw two separate strokes. Tap **Eraser** in the toolbar. Its outline marks it as active, and the Drawing tool menu shows it as checked. **Test only · Eraser** stays visible after the menu closes.
 2. Sweep across just one stroke with the nib, without pressing a button. The whole stroke is hidden during the sweep and removed at lift. The other stroke stays. Tap **Undo** once to restore the erased stroke and wait for **Saved**.
 3. Tap the eraser icon, choose **Pen**, and draw again. One finger on the sheet makes no edits in either tool.
 
@@ -65,7 +65,7 @@ Line and hold recognition use Android preview in this prototype, even on the opt
 
 #### Pen thickness and partial erase
 
-In **Drawing tool**, choose **Thin ink**, **Medium ink**, or **Thick ink**. This sets the width of future Pen and Line strokes and remembers your choice for the next visit. Earlier strokes keep their widths. All presets use pressure, and Medium keeps the earlier brush widths. The optional BOOX path requests the selected width; confirm that Thin and Thick match Android's final ink on the tablet.
+Tap the stroke sample or color swatch beside the brush strip. Drag the width slider to one of its three stops: **Thin ink**, **Medium ink**, or **Thick ink**. The sample beside it updates while you drag and uses the active brush and color at a fixed reference pressure, independent of canvas zoom. This sets the width of future Pen and Line strokes and remembers your choice for the next visit. Earlier strokes keep their widths. All presets use pressure, and Medium keeps the earlier brush widths. The optional BOOX path requests the selected width; confirm that Thin and Thick match Android's final ink on the tablet.
 
 Choose **Partial eraser** to cut only the ink under the sweep. **Eraser** still removes whole strokes. Lift to commit one cut; a cancel restores the preview, and one Undo restores all original marks from that sweep. The two sides of a cut keep their original painter order and reopen with the gap intact.
 
@@ -73,7 +73,7 @@ The `brush-cut` emulator check covers white editor and status bar chrome, dark s
 
 #### Stroke styles and colors
 
-Open **Drawing tool → Stroke style** to choose **Pressure pen**, **Fineliner**, **Highlighter**, or **Pencil (trial)**. Use **Drawing tool → Ink color** for black, gray, blue, red, green, or yellow. Style, color, and thickness are independent settings. They apply to the next Pen or Line stroke, and changing them does not restyle existing strokes.
+Tap **Pressure pen**, **Fineliner**, **Highlighter**, or **Pencil (trial)** directly in the brush strip. The brush strip is on the left. The sketch name, other actions, and save status are grouped on the right. At narrow widths the brush strip sits above those controls so touch targets stay 48 dp. The swatch opens the same popover as the width control. When there is room, the slider and horizontal palette sit side by side. Color choices are black, gray, blue, red, green, and yellow. Tap a color to apply it and close the popover, or tap outside to close without drawing. Style, color, and thickness are independent settings. They apply to the next Pen or Line stroke, and changing them does not restyle existing strokes.
 
 Fineliner keeps the selected width at all pressures. Highlighter is translucent: overlapping parts of one pass have the same opacity, but a second stroke can darken the overlap. Pencil uses a fixed width and gets darker with pressure; it has no texture. PNG export uses the same brush rules as the sheet.
 
@@ -181,7 +181,7 @@ The sheet recognizes Android `TOOL_TYPE_ERASER` on contact, or `TOOL_TYPE_STYLUS
 
 This APK (`org.sketchfield.prototype.editor`) depends on [the JVM core](../../core/), not on the control or the BOOX SDK. Navigation moves the camera, not the samples. The default scale is one view pixel per world unit. The world point under the fingers’ old midpoint moves to their new midpoint, even at the 0.125× and 16× zoom limits. Camera position and scale are not edits and do not change ink or its history.
 
-**Overview** centers the current ink in the writable rectangle below the toolbar, after insets and sheet padding. It uses the union of the committed strokes’ existing bounds (including round caps), not just the last viewport. It computes this union only on request; it does not copy samples, change history or write a checkpoint. Overview and Undo stay in the row, and Redo is always in **More actions**.
+**Overview** centers the current ink in the writable rectangle below the toolbar, after insets and sheet padding. It uses the union of the committed strokes’ existing bounds (including round caps), not just the last viewport. It computes this union only on request; it does not copy samples, change history or write a checkpoint. In named sketches, Undo and Redo sit together on the toolbar; Overview is in **More actions**. The unnamed test sheets retain the control layout with Redo in **More actions**.
 
 Overview leaves at least 5% of the shorter writable side clear at each edge when the zoom range permits. Small drawings, including a single dot, enlarge only up to 16×. If the full extent needs less than 0.125×, Overview centers it at 0.125×: outer marks can stay off-screen, even on both sides of an empty center. Empty sheet, no usable layout, or nib/eraser still down: leave the camera alone. Lift and tap again; there is no queued fit or animated flight.
 

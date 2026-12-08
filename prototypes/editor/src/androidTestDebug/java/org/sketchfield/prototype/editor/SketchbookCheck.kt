@@ -203,11 +203,13 @@ class SketchbookCheck : RedrawCheck() {
             listOf(Point(other.p.x + 7, other.p.y)))
         check(main { front.active })
         events.send(MotionEvent.ACTION_CANCEL, other)
+        ui.checkRedo(editor, enabled = false)
         editAndSave(editor) { tap(bounds(editor, R.id.undo)) }
         expect("Undo", emptyList(), listOf(moved))
-        ui.more(editor)
-        editAndSave(editor) { selectTarget(text(R.string.redo)) }
+        ui.checkRedo(editor, enabled = true)
+        editAndSave(editor) { ui.redo(editor) }
         expect("Redo", listOf(moved), listOf(a.p))
+        ui.checkRedo(editor, enabled = false)
         returnToList(editor, list)
         val reopen = open(NamedEditorActivity::class.java) { selectTarget(title) }
         check(verifyRevision(reopen, 3, 2, 1).strokes.single().samples == samples)
@@ -442,7 +444,9 @@ class SketchbookCheck : RedrawCheck() {
             expect("copy does not inherit the off-origin view", emptyList(), listOf(center))
             StatusChanges(this, copy).use {
                 it.await(R.string.saved)
-                tap(bounds(copy, R.id.overview))
+                ui.more(copy)
+                selectTarget(text(R.string.overview))
+                ui.awaitEditor(copy)
                 expect("Overview finds the copy's off-origin ink", listOf(center), emptyList())
                 it.expectQuiet()
             }
@@ -826,7 +830,7 @@ class SketchbookCheck : RedrawCheck() {
             val doc = checkNotNull(page.document)
             EditState(doc.revision, doc.canUndo, doc.canRedo, page.captureView())
         }
-        val ids = listOf(R.id.toolbar, R.id.sheet_title, R.id.drawing_tool, R.id.undo, R.id.overview, R.id.more, R.id.status, R.id.sheet)
+        val ids = listOf(R.id.toolbar, R.id.sheet_title, R.id.drawing_tool, R.id.undo, R.id.redo, R.id.more, R.id.status, R.id.sheet)
         fun geometry() = ids.map { bounds(editor, it) }
         val initial = geometry()
         fun stableGeometry() {
@@ -1018,7 +1022,7 @@ class SketchbookCheck : RedrawCheck() {
         fun openTools(activity: NamedEditorActivity, current: Int) {
             val nameOfTool = targetContext.getString(R.string.editor_drawing_tool, text(current))
             check(awaitTarget(nameOfTool, description = true).performAction(Node.ACTION_CLICK))
-            ui.await("drawing tools") { it.text == text(R.string.pen_thick) }
+            ui.await("drawing tools") { it.text == text(R.string.sketchbook_eraser) }
             check(activity.findViewById<View>(R.id.drawing_tool).isShown)
         }
         fun choose(current: Int, label: Int) {
@@ -1026,14 +1030,32 @@ class SketchbookCheck : RedrawCheck() {
             selectTarget(text(label))
             ui.awaitEditor(editor)
         }
-        for ((menu, label) in listOf(R.string.editor_pick_style to R.string.brush_pressure,
-            R.string.editor_pick_color to R.string.ink_black)) {
-            openTools(editor, R.string.sketchbook_pen)
-            selectTarget(text(menu))
-            selectTarget(text(label))
-            ui.awaitEditor(editor)
+        tap(bounds(editor, R.id.brush_pen))
+        tap(bounds(editor, R.id.ink_color))
+        selectSwatch(R.string.ink_black)
+        tap(bounds(editor, R.id.ink_color))
+        ui.await("width slider") { it.className == android.widget.SeekBar::class.java.name }
+        val slider = bounds(editor, R.id.ink_width_slider)
+        val thinPreview = main {
+            editor.findViewById<android.widget.SeekBar>(R.id.ink_width_slider).progress = 0
+            editor.findViewById<android.widget.ImageView>(R.id.ink_stroke_preview).drawable.intrinsicHeight
         }
-        choose(R.string.sketchbook_pen, R.string.pen_thick)
+        val start = android.os.SystemClock.uptimeMillis()
+        val end = slider.right - editor.dp(12)
+        for ((action, x) in listOf(MotionEvent.ACTION_DOWN to slider.centerX(),
+            MotionEvent.ACTION_MOVE to end, MotionEvent.ACTION_UP to end)) {
+            val event = MotionEvent.obtain(start, android.os.SystemClock.uptimeMillis(), action,
+                x.toFloat(), slider.centerY().toFloat(), 0)
+            try { sendPointerSync(event) } finally { event.recycle() }
+        }
+        main {
+            check(page(editor).penSize == org.sketchfield.core.ink.PenSize.THICK)
+            val sample = editor.findViewById<android.widget.ImageView>(R.id.ink_stroke_preview).drawable
+            check(sample.intrinsicHeight > thinPreview)
+            check((sample as android.graphics.drawable.GradientDrawable).color?.defaultColor == Color.BLACK)
+        }
+        selectSwatch(R.string.ink_black)
+        ui.awaitEditor(editor)
         val a = at(70, 130)
         val b = at(240, 130)
         val left = at(83, 130)
@@ -1070,9 +1092,12 @@ class SketchbookCheck : RedrawCheck() {
         val persisted = verifyRevision(reopened, 4, 2, 1).strokes.single()
         check(persisted.samples == cut.samples && persisted.breaks == cut.breaks && persisted.size == cut.size)
         expect("Gap and thick ends survive reopen", listOf(left, right, at(90, 134)), listOf(middle))
-        openTools(reopened, R.string.sketchbook_pen)
-        toolChoice(R.string.pen_thick, checked = true)
-        selectTarget(text(R.string.pen_medium)) // Leave the other workflows at their default.
+        tap(bounds(reopened, R.id.ink_width))
+        ui.await("width slider") { it.className == android.widget.SeekBar::class.java.name }
+        check(main { reopened.findViewById<android.widget.SeekBar>(R.id.ink_width_slider).progress == 2 })
+        tap(bounds(reopened, R.id.ink_width_slider)) // Leave the other workflows at Medium.
+        check(main { page(reopened).penSize == org.sketchfield.core.ink.PenSize.MEDIUM })
+        selectSwatch(R.string.ink_black)
         ui.awaitEditor(reopened)
         return "white chrome; thick ink retains raw pressure; partial erase preview, cancel, exact Undo/Redo and Saved reopen"
     }
@@ -1081,14 +1106,63 @@ class SketchbookCheck : RedrawCheck() {
         val list = openBook()
         val name = "Styles"
         var editor = create(name)
+        main {
+            val layout = editor.layoutInflater.inflate(R.layout.editor, null)
+            val chrome = layout.findViewById<EditorToolbar>(R.id.toolbar)
+            chrome.showNamedTitle("Layout check", false)
+            val strip = chrome.findViewById<View>(R.id.ink_strip).apply { visibility = View.VISIBLE }
+            chrome.findViewById<View>(R.id.ink_eraser).visibility = View.VISIBLE
+            chrome.findViewById<View>(R.id.redo).visibility = View.VISIBLE
+            chrome.findViewById<View>(R.id.overview).visibility = View.GONE
+            fun measure(widthDp: Int, direction: Int) {
+                chrome.layoutDirection = direction
+                chrome.measure(View.MeasureSpec.makeMeasureSpec(editor.dp(widthDp), View.MeasureSpec.EXACTLY),
+                    View.MeasureSpec.makeMeasureSpec(0, View.MeasureSpec.UNSPECIFIED))
+                chrome.layout(0, 0, chrome.measuredWidth, chrome.measuredHeight)
+            }
+            fun area(id: Int): android.graphics.Rect {
+                val view = chrome.findViewById<View>(id)
+                return android.graphics.Rect(0, 0, view.width, view.height).also {
+                    chrome.offsetDescendantRectToMyCoords(view, it)
+                }
+            }
+            for (direction in listOf(View.LAYOUT_DIRECTION_LTR, View.LAYOUT_DIRECTION_RTL)) {
+                measure(960, direction)
+                val brush = area(R.id.brush_highlighter)
+                val undo = area(R.id.undo)
+                val redo = area(R.id.redo)
+                check(undo.top == redo.top && if (direction == View.LAYOUT_DIRECTION_LTR) undo.right == redo.left
+                    else redo.right == undo.left)
+                val receipt = area(R.id.status)
+                for (id in listOf(R.id.brush_pen, R.id.brush_pencil, R.id.ink_width, R.id.ink_color,
+                    R.id.drawing_tool, R.id.ink_eraser, R.id.redo, R.id.more)) {
+                    val button = area(id)
+                    check(button.top == brush.top && button.bottom == brush.bottom)
+                }
+                check(brush.top == undo.top && brush.height() == editor.dp(48))
+                val stripArea = area(R.id.ink_strip)
+                val title = area(R.id.sheet_title)
+                check(if (direction == View.LAYOUT_DIRECTION_LTR) stripArea.right < title.left
+                    else title.right < stripArea.left)
+                check(!android.graphics.Rect.intersects(stripArea, area(R.id.toolbar_actions)))
+                check(!android.graphics.Rect.intersects(stripArea, receipt))
+                measure(320, direction)
+                check(strip.bottom <= area(R.id.toolbar_row).top && strip.right <= chrome.width)
+                check(area(R.id.ink_color).width() >= editor.dp(48))
+            }
+        }
         val box = bounds(editor, R.id.sheet)
         fun at(x: Int, y: Int) = Point(box.left + x, box.top + y)
-        fun pick(menu: Int, value: Int) {
-            val tool = targetContext.getString(R.string.editor_drawing_tool, text(R.string.sketchbook_pen))
-            check(awaitTarget(tool, description = true).performAction(Node.ACTION_CLICK))
-            selectTarget(text(menu))
-            selectTarget(text(value))
+        fun brush(id: Int) {
+            tap(bounds(editor, id))
+            check(main { editor.findViewById<View>(id).isSelected })
+        }
+        fun color(value: Int) {
+            tap(bounds(editor, R.id.ink_color))
+            selectSwatch(value)
             ui.awaitEditor(editor)
+            check(main { editor.findViewById<View>(R.id.ink_color).contentDescription ==
+                editor.getString(R.string.editor_color_value, text(value)) })
         }
         fun ink(vararg p: Pointer) {
             val events = SheetEvents(editor)
@@ -1110,8 +1184,8 @@ class SketchbookCheck : RedrawCheck() {
             error("Unexpected color samples: ${last.map { Integer.toHexString(it) }}")
         }
 
-        pick(R.string.editor_pick_style, R.string.brush_fineliner)
-        pick(R.string.editor_pick_color, R.string.ink_blue)
+        brush(R.id.brush_fineliner)
+        color(R.string.ink_blue)
         val deadline = android.os.SystemClock.uptimeMillis() + 3000
         while (!main { page(editor).front?.ready == true } && android.os.SystemClock.uptimeMillis() < deadline) {
             android.os.SystemClock.sleep(15)
@@ -1131,8 +1205,8 @@ class SketchbookCheck : RedrawCheck() {
                 it[2] == Color.WHITE && it[3] == Color.WHITE
         }
 
-        pick(R.string.editor_pick_style, R.string.brush_highlighter)
-        pick(R.string.editor_pick_color, R.string.ink_yellow)
+        brush(R.id.brush_highlighter)
+        color(R.string.ink_yellow)
         editAndSave(editor) { ink(nib(80, 150), nib(250, 150), nib(160, 150), nib(250, 150)) }
         val highlighter = verifyRevision(editor, 2, 3, 1, 2).strokes[1]
         check(highlighter.style == InkStyle.HIGHLIGHTER && highlighter.color == InkColor.YELLOW)
@@ -1144,8 +1218,8 @@ class SketchbookCheck : RedrawCheck() {
         editAndSave(editor) { ink(nib(170, 150), nib(245, 150)) }
         colors(points) { it[0] == highlight[0] && Color.blue(it[1]) + 30 < Color.blue(highlight[1]) }
 
-        pick(R.string.editor_pick_style, R.string.brush_pencil)
-        pick(R.string.editor_pick_color, R.string.ink_gray)
+        brush(R.id.brush_pencil)
+        color(R.string.ink_gray)
         editAndSave(editor) { ink(nib(80, 320, .1f), nib(150, 320, .1f), nib(220, 320, 1f)) }
         verifyRevision(editor, 4, 5, 1, 2, 3, 4)
         val pencilPoints = listOf(at(105, 320), at(188, 320), at(188, 324))
@@ -1159,8 +1233,8 @@ class SketchbookCheck : RedrawCheck() {
         check(restored.map { it.color } == listOf(InkColor.BLUE, InkColor.YELLOW, InkColor.YELLOW, InkColor.GRAY))
         colors(pencilPoints) { it == pencil }
         check(main { page(editor).penStyle == InkStyle.PENCIL && page(editor).inkColor == InkColor.GRAY })
-        pick(R.string.editor_pick_style, R.string.brush_pressure)
-        pick(R.string.editor_pick_color, R.string.ink_black)
+        brush(R.id.brush_pen)
+        color(R.string.ink_black)
         return "constant-width blue Fineliner; even yellow Highlighter seams with separate-pass buildup; pressure-opacity Pencil; exact saved styles and colors"
     }
 
@@ -1309,7 +1383,7 @@ class SketchbookCheck : RedrawCheck() {
             check(tool.isShown && tool.isEnabled && tool.isFocusable)
             check(tool.contentDescription == editor.getString(R.string.editor_drawing_tool,
                 text(if (eraser) R.string.sketchbook_eraser else R.string.sketchbook_pen)))
-            val targets = listOf(R.id.drawing_tool, R.id.undo, R.id.overview, R.id.more)
+            val targets = listOf(R.id.drawing_tool, R.id.undo, R.id.redo, R.id.more)
                 .map { editor.findViewById<View>(it) }
             check(targets.all { target ->
                 val box = Rect()
@@ -1337,6 +1411,7 @@ class SketchbookCheck : RedrawCheck() {
     }
 
     private fun selectTarget(label: String) = check(awaitTarget(label).performAction(Node.ACTION_CLICK))
+    private fun selectSwatch(label: Int) = check(awaitTarget(text(label), description = true).performAction(Node.ACTION_CLICK))
 
     private fun awaitTarget(label: String, description: Boolean = false): Node {
         // Opening a popup can expose a partially clipped accessibility node during its reveal.

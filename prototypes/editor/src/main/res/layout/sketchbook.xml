@@ -27,6 +27,14 @@
             android:layout_weight="1" />
 
         <ImageButton
+            android:id="@+id/sketchbook_search"
+            style="@style/EditorAction"
+            android:contentDescription="@string/sketchbook_search"
+            android:tooltipText="@string/sketchbook_search"
+            android:src="@drawable/ic_search"
+            android:visibility="gone" />
+
+        <ImageButton
             android:id="@+id/sketchbook_sort"
             style="@style/EditorAction"
             android:contentDescription="@string/sketchbook_sort"
@@ -168,6 +176,39 @@
                 android:layout_width="match_parent"
                 android:layout_height="1dp"
                 android:background="@color/editor_ink" />
+
+            <LinearLayout
+                android:id="@+id/sketchbook_search_bar"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:gravity="center_vertical"
+                android:orientation="horizontal"
+                android:visibility="gone">
+
+                <EditText
+                    android:id="@+id/sketchbook_query"
+                    android:layout_width="0dp"
+                    android:layout_height="wrap_content"
+                    android:layout_weight="1"
+                    android:minHeight="48dp"
+                    android:hint="@string/sketchbook_search_hint"
+                    android:imeOptions="actionSearch|flagNoExtractUi"
+                    android:inputType="text|textNoSuggestions"
+                    android:singleLine="true"
+                    android:maxLength="160"
+                    android:importantForAutofill="no"
+                    android:saveEnabled="false"
+                    android:fontFamily="@font/geist"
+                    android:textFontWeight="400"
+                    android:textSize="16sp" />
+
+                <ImageButton
+                    android:id="@+id/sketchbook_close_search"
+                    style="@style/EditorAction"
+                    android:contentDescription="@string/sketchbook_close_search"
+                    android:tooltipText="@string/sketchbook_close_search"
+                    android:src="@drawable/ic_close" />
+            </LinearLayout>
 
             <TextView
                 android:id="@+id/sketchbook_status"

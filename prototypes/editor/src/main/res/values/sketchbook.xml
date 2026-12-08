@@ -10,6 +10,7 @@
     <string name="sketchbook_empty">No named sketches yet.</string>
     <string name="sketchbook_list_failed">Could not load sketches. Reopen Sketchfield to try again.</string>
     <string name="sketchbook_creating">Creating sketch…</string>
+    <string name="sketchbook_create_destination">Save in: %1$s</string>
     <string name="sketchbook_create_failed">Could not create the sketch. Try New again.</string>
     <string name="sketchbook_open_action">Open sketch %1$s</string>
     <string name="sketchbook_rename">Rename</string>
@@ -33,6 +34,10 @@
     <string name="sketchbook_row_busy">Return from any open sketch and wait for transfers to finish.</string>
     <string name="sketchbook_root">Top level</string>
     <string name="sketchbook_all_drawings">All drawings</string>
+    <string name="sketchbook_search">Search drawings</string>
+    <string name="sketchbook_search_hint">Drawing name or folder path</string>
+    <string name="sketchbook_close_search">Close search</string>
+    <string name="sketchbook_no_matches">No drawings match your search.</string>
     <string name="sketchbook_sort">Sort drawings</string>
     <string name="sketchbook_current_sort">Sort drawings: %1$s</string>
     <string name="sketchbook_sort_name_asc">Name A–Z</string>

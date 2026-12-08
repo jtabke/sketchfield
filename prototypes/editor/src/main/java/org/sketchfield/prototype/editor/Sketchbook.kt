@@ -14,6 +14,7 @@ import java.nio.file.StandardCopyOption.REPLACE_EXISTING
 import java.nio.file.StandardOpenOption.CREATE_NEW
 import java.nio.file.StandardOpenOption.WRITE
 import java.text.Collator
+import java.util.Locale
 import java.util.UUID
 import java.util.concurrent.Executor
 import java.util.concurrent.Executors
@@ -42,11 +43,11 @@ internal class Sketchbook(private val app: EditorApplication) {
         fun project(id: UUID?): UUID? = generateSequence(id) { folders[it]?.parent }
             .take(folders.size).lastOrNull()
 
-        fun path(id: UUID?): String {
+        fun path(id: UUID?, excluding: UUID? = null): String {
             val parts = mutableListOf<String>()
             var parent = id
             val seen = hashSetOf<UUID>()
-            while (parent != null && seen.add(parent)) {
+            while (parent != null && parent != excluding && seen.add(parent)) {
                 val folder = folders[parent] ?: break
                 parts.add(folder.title)
                 parent = folder.parent
@@ -126,13 +127,17 @@ internal class Sketchbook(private val app: EditorApplication) {
 
     private fun folders() = SketchFolders(root())
 
-    fun list(requested: UUID?, allDrawings: Boolean, order: Order, groupByProject: Boolean,
+    fun list(requested: UUID?, allDrawings: Boolean, order: Order, groupByProject: Boolean, query: String,
         done: (Result<Listing>) -> Unit) = io(done) {
         val index = folders()
         val folders = index.all().let { all ->
             all.mapValues { (_, folder) -> if (folder.parent in all) folder else folder.copy(parent = null) }
         }
         val current = if (allDrawings) null else requested?.takeIf { it in folders }
+        val scope = Listing(current, allDrawings, folders, emptyList())
+        val terms = if (allDrawings) query.lowercase(Locale.ROOT).split(Regex("[/\\s]+")).filter { it.isNotEmpty() }
+            else emptyList()
+        val paths = hashMapOf<UUID?, String>()
         val names = Collator.getInstance()
         val byName = compareBy<Row, String>(names) { it.entry.title }
         val ordering = when (order) {
@@ -147,6 +152,14 @@ internal class Sketchbook(private val app: EditorApplication) {
                     val folder = index.membership(directory)?.takeIf { it in folders }
                     if (!allDrawings && current != folder) return@mapNotNull null
                     val entry = readEntry(directory, id)
+                    if (terms.isNotEmpty()) {
+                        val path = paths.getOrPut(folder) {
+                            (if (folder == null) app.getString(R.string.sketchbook_root) else scope.path(folder))
+                                .lowercase(Locale.ROOT)
+                        }
+                        val title = entry.title.lowercase(Locale.ROOT)
+                        if (!terms.all { it in title || it in path }) return@mapNotNull null
+                    }
                     val stamp = if (order == Order.RECENT) inkModifiedAt(directory.resolve(entry.storage.dataFile))
                         else Long.MIN_VALUE
                     Row(entry, Files.isRegularFile(directory.resolve(PINNED)), folder, stamp)
@@ -157,7 +170,7 @@ internal class Sketchbook(private val app: EditorApplication) {
         }
         val children = if (allDrawings) emptyList() else folders.values.filter { it.parent == current }
             .sortedWith(compareBy(names) { it.title })
-        val listing = Listing(current, allDrawings, folders, children + sketches)
+        val listing = scope.copy(rows = children + sketches)
         if (!allDrawings || !groupByProject) listing else {
             // groupBy preserves the selected order inside each project, including its pins.
             val groups = sketches.groupBy { listing.project(it.folder) }

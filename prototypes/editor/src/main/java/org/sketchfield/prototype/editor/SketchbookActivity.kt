@@ -7,11 +7,15 @@ import android.content.Context
 import android.content.Intent
 import android.graphics.Typeface
 import android.os.Bundle
+import android.text.Editable
 import android.text.InputFilter
 import android.text.InputType
+import android.text.TextWatcher
 import android.view.View
 import android.view.ViewGroup
 import android.view.WindowManager
+import android.view.inputmethod.EditorInfo
+import android.view.inputmethod.InputMethodManager
 import android.widget.ArrayAdapter
 import android.widget.Button
 import android.widget.EditText
@@ -31,6 +35,10 @@ class SketchbookActivity : Activity() {
     private lateinit var shelf: ListView
     private lateinit var showFolders: View
     private lateinit var sort: View
+    private lateinit var search: View
+    private lateinit var searchBar: View
+    private lateinit var closeSearchButton: View
+    private lateinit var searchInput: EditText
     private lateinit var indexMode: View
     private lateinit var previewsMode: View
     private lateinit var list: ListView
@@ -46,6 +54,10 @@ class SketchbookActivity : Activity() {
     private val semibold by lazy { Typeface.create(resources.getFont(R.font.geist), 600, false) }
     private var folder: UUID? = null
     private var allDrawings = false
+    private var searching = false
+    private var listAnchor: ListAnchor? = null
+    private var beforeSearch: ListAnchor? = null
+    private val applySearch = Runnable { reload(announceLoading = false) }
     private var order = Sketchbook.Order.NAME_ASC
     private var groupByProject = false
     private var listing: Sketchbook.Listing? = null
@@ -68,6 +80,10 @@ class SketchbookActivity : Activity() {
         }
         findViewById<View>(R.id.sketchbook_hide_folders).setOnClickListener { setShelfVisible(false) }
         sort = findViewById<View>(R.id.sketchbook_sort).apply { setOnClickListener(::showSort) }
+        search = findViewById<View>(R.id.sketchbook_search).apply { setOnClickListener { openSearch() } }
+        searchBar = findViewById(R.id.sketchbook_search_bar)
+        searchInput = findViewById(R.id.sketchbook_query)
+        closeSearchButton = findViewById<View>(R.id.sketchbook_close_search).apply { setOnClickListener { closeSearch() } }
         indexMode = findViewById<View>(R.id.sketchbook_index).apply { setOnClickListener { setPreviews(false) } }
         previewsMode = findViewById<View>(R.id.sketchbook_previews).apply { setOnClickListener { setPreviews(true) } }
         list = findViewById(R.id.sketchbook_list)
@@ -76,6 +92,31 @@ class SketchbookActivity : Activity() {
         up = findViewById<View>(R.id.sketchbook_up).apply { setOnClickListener { goUp() } }
         folder = savedInstanceState?.getString("folder")?.let(Sketchbook::parseId)
         allDrawings = savedInstanceState?.getBoolean("allDrawings") ?: false
+        searching = allDrawings && savedInstanceState?.getBoolean("searching") == true
+        listAnchor = ListAnchor.restore(savedInstanceState?.getBundle("listAnchor"))
+        beforeSearch = ListAnchor.restore(savedInstanceState?.getBundle("beforeSearch"))
+        if (searching) searchInput.setText(savedInstanceState?.getString("query").orEmpty())
+        searchInput.addTextChangedListener(object : TextWatcher {
+            override fun beforeTextChanged(s: CharSequence?, start: Int, count: Int, after: Int) = Unit
+            override fun onTextChanged(s: CharSequence?, start: Int, before: Int, count: Int) {
+                if (!searching || !searchInput.isEnabled) return
+                ++visit // An older result must not replace results for the new text.
+                listAnchor = null
+                allowActions(false, allowTyping = true)
+                searchInput.removeCallbacks(applySearch)
+                searchInput.postDelayed(applySearch, 180L)
+            }
+            override fun afterTextChanged(s: Editable?) = Unit
+        })
+        searchInput.setOnEditorActionListener { _, action, _ ->
+            if (action != EditorInfo.IME_ACTION_SEARCH) false else {
+                searchInput.removeCallbacks(applySearch)
+                dismissKeyboard()
+                reload(announceLoading = false)
+                true
+            }
+        }
+        updateSearchUi()
         val savedOrder = viewPrefs.getString("order", null)
         order = Sketchbook.Order.entries.firstOrNull { it.name == savedOrder } ?: Sketchbook.Order.NAME_ASC
         groupByProject = viewPrefs.getBoolean("groupByProject", false)
@@ -88,7 +129,12 @@ class SketchbookActivity : Activity() {
         pendingRestoreFolder = savedInstanceState?.getString("restoreFolder")?.let(Sketchbook::parseId)
         newSketch.setOnClickListener {
             if (ready && naming == null) {
-                nameSketch(R.string.sketchbook_new_title, R.string.sketchbook_create, done = ::create)
+                val destination = folder
+                val path = destination?.let { listing?.path(it) } ?: getString(R.string.sketchbook_root)
+                nameSketch(R.string.sketchbook_new_title, R.string.sketchbook_create,
+                    explanation = getString(R.string.sketchbook_create_destination, path)) { name ->
+                    create(name, destination)
+                }
             }
         }
         findViewById<View>(R.id.more).setOnClickListener(::showMenu)
@@ -109,7 +155,7 @@ class SketchbookActivity : Activity() {
                 setOnMenuItemClickListener {
                     if (backups.busy) backups.report(getString(R.string.backup_busy))
                     else nameSketch(R.string.sketchbook_restore_title, R.string.sketchbook_choose_file,
-                        explanation = R.string.sketchbook_import_note, done = ::pickBackup)
+                        explanation = getText(R.string.sketchbook_import_note), done = ::pickBackup)
                     true
                 }
             }
@@ -203,6 +249,46 @@ class SketchbookActivity : Activity() {
         }
     }
 
+    private fun updateSearchUi() {
+        search.visibility = if (allDrawings && !searching) View.VISIBLE else View.GONE
+        searchBar.visibility = if (allDrawings && searching) View.VISIBLE else View.GONE
+    }
+
+    private fun openSearch() {
+        if (!ready || !allDrawings || searching) return
+        beforeSearch = captureList()
+        searching = true
+        updateSearchUi()
+        searchInput.requestFocus()
+        searchInput.post {
+            if (searching && searchInput.hasFocus()) {
+                getSystemService(InputMethodManager::class.java).showSoftInput(searchInput, InputMethodManager.SHOW_IMPLICIT)
+            }
+        }
+    }
+
+    private fun dismissKeyboard() {
+        getSystemService(InputMethodManager::class.java).hideSoftInputFromWindow(searchInput.windowToken, 0)
+        searchInput.clearFocus()
+    }
+
+    private fun resetSearch() {
+        if (!searching) return
+        searching = false
+        searchInput.removeCallbacks(applySearch)
+        dismissKeyboard()
+        searchInput.text.clear()
+        beforeSearch = null
+        updateSearchUi()
+    }
+
+    private fun closeSearch() {
+        if (!searching || !searchInput.isEnabled) return
+        listAnchor = beforeSearch
+        resetSearch()
+        reload(announceLoading = false)
+    }
+
     private fun updateModes() {
         indexMode.isSelected = !previewMode
         previewsMode.isSelected = previewMode
@@ -214,10 +300,8 @@ class SketchbookActivity : Activity() {
         viewPrefs.edit().putBoolean("previews", enabled).apply()
         updateModes()
         previews.dropWaiting()
-        val first = list.firstVisiblePosition
-        val top = list.getChildAt(0)?.top ?: 0
-        listing?.let { list.adapter = SketchRows(it.rows) }
-        list.setSelectionFromTop(first, top)
+        val anchor = captureList()
+        listing?.let { bindList(it.rows, anchor) }
     }
 
     override fun onResume() {
@@ -226,25 +310,29 @@ class SketchbookActivity : Activity() {
         reload()
     }
 
-    private fun reload() {
+    private fun reload(announceLoading: Boolean = true) {
+        searchInput.removeCallbacks(applySearch)
         val current = ++visit
         previews.dropWaiting()
-        allowActions(false)
+        allowActions(false, allowTyping = true)
         if (backups.restoringNamed) {
             showStatus(R.string.sketchbook_restoring)
             return
         }
-        showStatus(R.string.sketchbook_loading)
-        book.list(folder, allDrawings, order, groupByProject) { result ->
+        if (announceLoading && !searching) showStatus(R.string.sketchbook_loading)
+        val query = if (searching) searchInput.text.toString() else ""
+        book.list(folder, allDrawings, order, groupByProject, query) { result ->
             if (current != visit || isFinishing) return@list
-            result.onSuccess(::showListing).onFailure { showStatus(R.string.sketchbook_list_failed) }
+            result.onSuccess { showListing(it, query.isNotBlank()) }
+                .onFailure { showStatus(R.string.sketchbook_list_failed) }
         }
     }
 
-    private fun showListing(value: Sketchbook.Listing) {
+    private fun showListing(value: Sketchbook.Listing, filtered: Boolean) {
         listing = value
         folder = value.folder
         allDrawings = value.allDrawings
+        updateSearchUi()
         up.visibility = if (folder == null) View.GONE else View.VISIBLE
         location.text = when {
             allDrawings -> getText(R.string.sketchbook_all_drawings)
@@ -256,15 +344,57 @@ class SketchbookActivity : Activity() {
         val shelfTop = shelf.getChildAt(0)?.top ?: 0
         shelf.adapter = ShelfRows(railRows)
         shelf.setSelectionFromTop(shelfFirst.coerceIn(0, railRows.lastIndex), shelfTop)
-        list.adapter = SketchRows(value.rows)
-        showStatus(if (value.rows.isEmpty()) {
-            if (folder == null) R.string.sketchbook_empty else R.string.sketchbook_folder_empty
-        } else null)
+        showStatus(if (value.rows.isNotEmpty()) null else when {
+            filtered -> R.string.sketchbook_no_matches
+            folder == null -> R.string.sketchbook_empty
+            else -> R.string.sketchbook_folder_empty
+        })
+        bindList(value.rows, listAnchor)
+        listAnchor = null
         allowActions(true)
+    }
+
+    private data class ListAnchor(val key: String?, val position: Int, val offset: Int) {
+        fun save() = Bundle().apply {
+            putString("key", key)
+            putInt("position", position)
+            putInt("offset", offset)
+        }
+
+        companion object {
+            fun restore(bundle: Bundle?) = bundle?.let { ListAnchor(it.getString("key"), it.getInt("position"), it.getInt("offset")) }
+        }
+    }
+
+    private fun Sketchbook.Item.anchorKey(): String = when (this) {
+        is Sketchbook.Row -> "drawing:${entry.id}"
+        is SketchFolders.Folder -> "folder:$id"
+        is Sketchbook.ProjectHeading -> "project:$folder"
+    }
+
+    private fun captureList(opened: UUID? = null): ListAnchor? {
+        val rows = listing?.rows ?: return null
+        val first = list.firstVisiblePosition
+        val key = opened?.let { "drawing:$it" }
+        if (key == null && list.childCount == 0) return null
+        val openedIndex = if (key == null) -1 else rows.indexOfFirst { it.anchorKey() == key }
+        val child = list.getChildAt(openedIndex - first)
+        val offset = (child ?: if (opened == null) list.getChildAt(0) else null)?.top?.minus(list.paddingTop) ?: 0
+        return ListAnchor(key ?: rows.getOrNull(first)?.anchorKey(),
+            if (child == null) first else openedIndex, offset)
+    }
+
+    private fun bindList(rows: List<Sketchbook.Item>, anchor: ListAnchor?) {
+        list.adapter = SketchRows(rows)
+        if (anchor == null || rows.isEmpty()) return
+        val match = anchor.key?.let { key -> rows.indexOfFirst { it.anchorKey() == key } } ?: -1
+        val position = if (match >= 0) match else anchor.position.coerceIn(0, rows.lastIndex)
+        list.setSelectionFromTop(position, anchor.offset)
     }
 
     private fun goUp() {
         val here = folder ?: return
+        listAnchor = null
         folder = listing?.folders?.get(here)?.parent
         reload()
     }
@@ -273,6 +403,7 @@ class SketchbookActivity : Activity() {
     override fun onBackPressed() {
         when {
             pendingRestoreTitle != null || (!allDrawings && folder == null) -> super.onBackPressed()
+            searching && searchInput.isEnabled -> closeSearch()
             !ready -> Unit
             allDrawings -> {
                 allDrawings = false
@@ -285,7 +416,9 @@ class SketchbookActivity : Activity() {
     override fun onPause() {
         // A completed New or Restore still appears on the next visit. Never launch an
         // editor in the background or from a destroyed Activity.
+        if (ready && listAnchor == null) listAnchor = captureList()
         ++visit
+        searchInput.removeCallbacks(applySearch)
         backups.namedRestoreFinished -= onRestoreFinished
         previews.dropWaiting()
         moving?.dismiss()
@@ -300,6 +433,10 @@ class SketchbookActivity : Activity() {
         outState.putString("restoreFolder", pendingRestoreFolder?.toString())
         outState.putString("folder", folder?.toString())
         outState.putBoolean("allDrawings", allDrawings)
+        outState.putBoolean("searching", searching)
+        if (searching) outState.putString("query", searchInput.text.toString())
+        outState.putBundle("listAnchor", (listAnchor ?: if (ready) captureList() else null)?.save())
+        outState.putBundle("beforeSearch", beforeSearch?.save())
     }
 
     private fun showStatus(label: Int?) {
@@ -307,12 +444,16 @@ class SketchbookActivity : Activity() {
         status.visibility = if (label == null) View.GONE else View.VISIBLE
     }
 
-    private fun allowActions(enabled: Boolean) {
+    private fun allowActions(enabled: Boolean, allowTyping: Boolean = false) {
         ready = enabled
+        searchInput.isEnabled = enabled || allowTyping
+        closeSearchButton.isEnabled = searchInput.isEnabled
+        if (!searchInput.isEnabled) searchInput.removeCallbacks(applySearch)
         newSketch.isEnabled = enabled
         indexMode.isEnabled = enabled
         previewsMode.isEnabled = enabled
         sort.isEnabled = enabled
+        search.isEnabled = enabled
         showFolders.isEnabled = enabled && pendingRestoreTitle == null
         shelf.isEnabled = enabled
         for (i in 0 until shelf.childCount) shelf.getChildAt(i).isEnabled = enabled && pendingRestoreTitle == null
@@ -347,8 +488,11 @@ class SketchbookActivity : Activity() {
         if (!ready || pendingRestoreTitle != null || naming != null) return
         if (item.addFolder) newFolder(null)
         else if (item.id != folder || item.allDrawings != allDrawings) {
+            listAnchor = null
+            resetSearch()
             folder = item.id
             allDrawings = item.allDrawings
+            updateSearchUi()
             reload()
         }
     }
@@ -408,6 +552,7 @@ class SketchbookActivity : Activity() {
                 contentDescription = getString(R.string.sketchbook_open_folder, item.title)
                 setOnClickListener {
                     if (ready && naming == null && pendingRestoreTitle == null) {
+                        listAnchor = null
                         folder = item.id
                         reload()
                     }
@@ -431,8 +576,11 @@ class SketchbookActivity : Activity() {
             }
             val place = if (allDrawings) item.folder?.let { listing?.path(it) }
                 ?: getString(R.string.sketchbook_root) else null
-            if (place != null) row.findViewById<TextView>(R.id.sketchbook_row_path).apply {
-                text = place
+            val subtitle = if (allDrawings && groupByProject) listing?.let {
+                it.path(item.folder, excluding = it.project(item.folder)).takeIf(String::isNotEmpty)
+            } else place
+            if (subtitle != null) row.findViewById<TextView>(R.id.sketchbook_row_path).apply {
+                text = subtitle
                 visibility = View.VISIBLE
                 setOnClickListener { openIfReady() }
             }
@@ -537,9 +685,11 @@ class SketchbookActivity : Activity() {
     }
 
     private fun open(entry: Sketchbook.Entry) {
+        listAnchor = captureList(entry.id)
+        allowActions(false)
+        if (searching) dismissKeyboard()
         previews.invalidate(entry) // Its saved ink can change before we return to this list.
         previews.dropWaiting()
-        allowActions(false)
         startActivity(NamedEditorActivity.intent(this, entry))
     }
 
@@ -562,7 +712,7 @@ class SketchbookActivity : Activity() {
     }
 
     private fun nameSketch(heading: Int, action: Int, initial: String = "",
-        validate: (String) -> String? = Sketchbook::validTitle, explanation: Int? = null,
+        validate: (String) -> String? = Sketchbook::validTitle, explanation: CharSequence? = null,
         done: (String) -> Unit) {
         val target = (48 * resources.displayMetrics.density).roundToInt()
         val input = EditText(this).apply {
@@ -645,11 +795,11 @@ class SketchbookActivity : Activity() {
         }
     }
 
-    private fun create(title: String) {
+    private fun create(title: String, destination: UUID?) {
         allowActions(false)
         showStatus(R.string.sketchbook_creating)
         val current = visit
-        book.create(title, folder) { result ->
+        book.create(title, destination) { result ->
             if (current != visit || isFinishing) return@create
             result.onSuccess(::open).onFailure {
                 showStatus(R.string.sketchbook_create_failed)

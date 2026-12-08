@@ -29,7 +29,9 @@ Use Sketchbook’s **⋯ → New folder…** to create a folder at the current l
 
 Use the folder-panel icon to show or hide the sidebar of top-level folders. On a narrow screen it opens a folder menu instead. Inside a folder, open subfolders in the main list. The **Previews** and **Index** icons sit beside the folder name: Previews shows thumbnails fitted independently of the last editor view, and Index shows names only. Sketchbook remembers both preferences.
 
-Choose **All drawings** to include drawings from every folder, with their folder paths below their names. Use the sort icon for **Recent edits**, **Name A–Z**, or **Name Z–A**. Recent edits uses the modification time of the saved ink file, not the title or last view. In All drawings, **Group by project** groups by top-level folder and keeps the selected sort within each group. Pins stay first in their current list or group.
+Choose **All drawings** to include drawings from every folder. Use its search icon to find drawings by name or folder path. The sort icon offers **Recent edits**, **Name A–Z**, and **Name Z–A**. Recent edits uses the saved ink file’s modification time, not the title or last view. **Group by project** groups by top-level folder and keeps the selected sort within each group. Grouped rows show only the path below that project; ungrouped rows show the full path. Pins stay first in their list or group.
+
+Returning from a drawing keeps it in view, even if a save moves it in **Recent edits**. The **New sketch** dialog shows where the drawing will be saved: the current folder, or Top level from **All drawings**.
 
 The UI uses [Geist Sans v1.800](https://github.com/google/fonts/tree/87a44ad3d4535f7b3a5a715a08e8944f144afd06/ofl/geist), bundled with its [SIL Open Font License](src/main/assets/licenses/geist-OFL.txt). The typography uses 400 for names and supporting text, and 600 for folder headings, the active folder, and text controls.
 

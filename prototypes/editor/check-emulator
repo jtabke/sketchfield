@@ -2,14 +2,14 @@
 # Install only on an explicitly selected disposable AVD. Never pick the first adb device.
 set -euo pipefail
 check=${3:-redraw}
-modes='redraw|zoom|overview|replay|replay-overview|backup|checkpoint|checkpoint-cost|checkpoint-dispatch|storage-write|sqlite-dispatch|sqlite-recovery|sqlite-recovery-ink|sqlite-activity-cost|sqlite-quota|sqlite-maintenance|sqlite-backup'
+modes='redraw|zoom|overview|replay|replay-overview|backup|checkpoint|checkpoint-cost|checkpoint-dispatch|storage-write|sqlite-dispatch|sqlite-recovery|sqlite-recovery-ink|sqlite-activity-cost|sqlite-quota|sqlite-maintenance|sqlite-backup|sqlite-history'
 if [[ ($# != 2 && $# != 3) || ! $1 =~ ^emulator-[0-9]+$ || -z $2 || ! $check =~ ^($modes)$ ]]; then
     echo "Usage: $0 emulator-PORT your-disposable-avd-name [$modes]" >&2
     exit 2
 fi
 client=(adb)
 private_adb=false
-if [[ $check =~ ^sqlite-(recovery(-ink)?|activity-cost|quota|maintenance|backup)$ ]]; then
+if [[ $check =~ ^sqlite-(recovery(-ink)?|activity-cost|quota|maintenance|backup|history)$ ]]; then
     private_adb=true
     if [[ ! -e /.dockerenv || -e /dev/bus/usb || $(ls /sys/class/net) != lo ]]; then
         echo "$check requires the private, networkless AVD container." >&2
@@ -105,7 +105,7 @@ if [[ $check == sqlite-recovery || $check == sqlite-recovery-ink ]]; then
 fi
 launch=("${device[@]}")
 case $check in
-    replay-overview|checkpoint-cost|checkpoint-dispatch|storage-write|sqlite-dispatch|sqlite-activity-cost|sqlite-quota|sqlite-maintenance|sqlite-backup)
+    replay-overview|checkpoint-cost|checkpoint-dispatch|storage-write|sqlite-dispatch|sqlite-activity-cost|sqlite-quota|sqlite-maintenance|sqlite-backup|sqlite-history)
         launch=(timeout 120 "${device[@]}");;
 esac
 run() {
@@ -117,6 +117,14 @@ run() {
     # am instrument can exit zero even if the check failed. Stop on the first failure/timeout.
     grep -q '^PASS: ' <<< "$result"
 }
+if [[ $check == sqlite-history ]]; then
+    run "$check"
+    for seed in 31 421 8191; do
+        grep -Eq "^SQLITE_HISTORY seed=$seed edits=[1-9][0-9]{2,} .* exact=true$" <<< "$result"
+    done
+    grep -Fxq 'PASS: SQLite seeded styled histories, rollback, Retry and exact reopen' <<< "$result"
+    exit 0
+fi
 if [[ $check == sqlite-quota ]]; then
     run "$check"
     # The text stream from am instrument -w omits the raw result code.

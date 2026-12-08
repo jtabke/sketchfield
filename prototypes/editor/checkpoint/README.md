@@ -248,6 +248,12 @@ Run `prototypes/editor/check-emulator emulator-5554 "${AVD_NAME:?}" sqlite-recov
 
 Restarting after a pre-commit kill restores the uncut baseline. Restarting after the SQLite commit, with or without the Activity's **Saved** acknowledgment, restores the complete cut. Each reopen checks revision, next stroke ID, painter keys, contour breaks, style, size, color and raw sample values. The check then saves a green Pencil stroke and round-trips the acknowledged document into a separate SQLite copy via the portable format; the source remains unchanged. This is a process-kill test, not a power-loss test or evidence from the tablet.
 
+### Seeded SQLite edit histories
+
+In the isolated AVD, run `prototypes/editor/check-emulator emulator-5554 "${AVD_NAME:?}" sqlite-history`. Seeds 31, 421 and 8191 exercise mixed-color and mixed-size adds, partial and whole erasures, canceled cuts, Undo/Redo and new edits after Undo. The test feeds the canonical document's ordered edit deltas to the real SQLite WAL/FULL writer. After each batch it checks the database against the live snapshot and independently checks the painter keys assigned when strokes were added.
+
+The fault hook throws before transaction success, after all changes and metadata have been written. The test checks the preceding revision after rollback, resubmits the same batch, and closes and reopens at selected boundaries. On API 31, 594 applied edits, 48 injected rollbacks with retry and 60 explicit close/reopens passed. This is headless persistence stress: it does not exercise the Activity's Retry button (covered by the page-quota check), randomly kill Android processes, or simulate power loss. Use the separate process-kill checks for actual death at transaction and receipt boundaries.
+
 ## Settled Activity timing: checkpoint vs SQLite
 
 **Both stores met 250 ms p95 lift → matching Saved on settled W1 and W2 here.** SQLite reduced W2 from **236.452 to 20.236 ms** p95. SQLite's Saved-frame callback also came within 250 ms for both sizes; the W2 checkpoint callback narrowly missed at **250.460 ms** (3 of 20 above 250 ms). The label and the callback are separate endpoints.

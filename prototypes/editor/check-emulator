@@ -2,14 +2,14 @@
 # Install only on an explicitly selected disposable AVD. Never pick the first adb device.
 set -euo pipefail
 check=${3:-redraw}
-modes='redraw|zoom|overview|replay|replay-overview|backup|checkpoint|checkpoint-cost|checkpoint-dispatch|storage-write|sqlite-dispatch|sqlite-recovery|sqlite-activity-cost|sqlite-quota|sqlite-maintenance|sqlite-backup'
+modes='redraw|zoom|overview|replay|replay-overview|backup|checkpoint|checkpoint-cost|checkpoint-dispatch|storage-write|sqlite-dispatch|sqlite-recovery|sqlite-activity-cost|sqlite-quota|sqlite-maintenance|sqlite-backup|sqlite-open-failure'
 if [[ ($# != 2 && $# != 3) || ! $1 =~ ^emulator-[0-9]+$ || -z $2 || ! $check =~ ^($modes)$ ]]; then
     echo "Usage: $0 emulator-PORT your-disposable-avd-name [$modes]" >&2
     exit 2
 fi
 client=(adb)
 private_adb=false
-if [[ $check =~ ^sqlite-(recovery|activity-cost|quota|maintenance|backup)$ ]]; then
+if [[ $check =~ ^sqlite-(recovery|activity-cost|quota|maintenance|backup|open-failure)$ ]]; then
     private_adb=true
     if [[ ! -e /.dockerenv || -e /dev/bus/usb || $(ls /sys/class/net) != lo ]]; then
         echo "$check requires the private, networkless AVD container." >&2
@@ -95,7 +95,7 @@ if [[ $check == sqlite-recovery ]]; then
 fi
 launch=("${device[@]}")
 case $check in
-    replay-overview|checkpoint-cost|checkpoint-dispatch|storage-write|sqlite-dispatch|sqlite-activity-cost|sqlite-quota|sqlite-maintenance|sqlite-backup)
+    replay-overview|checkpoint-cost|checkpoint-dispatch|storage-write|sqlite-dispatch|sqlite-activity-cost|sqlite-quota|sqlite-maintenance|sqlite-backup|sqlite-open-failure)
         launch=(timeout 120 "${device[@]}");;
 esac
 run() {
@@ -117,6 +117,45 @@ if [[ $check == sqlite-backup ]]; then
     run "$check"
     grep -Fxq 'PASS: SQLite Saved revision backup and isolated copy' <<< "$result" && ! grep -q '^FAIL:' <<< "$result"
     exit $?
+fi
+if [[ $check == sqlite-open-failure ]]; then
+    run sqlite-open-failure-prepare
+    grep -Fxq 'PASS: SQLite healthy controls and closed faults prepared' <<< "$result" && ! grep -q '^FAIL:' <<< "$result" || exit 1
+    "${device[@]}" shell am force-stop "$app"
+    if "${device[@]}" shell pidof "$app"; then echo 'Preparation process still alive' >&2; exit 1; fi
+
+    rc=0
+    run sqlite-open-failure-reject || rc=$?
+    marker=$(grep '^OPENFAIL cold ' <<< "$result") || exit 1
+    [[ $marker =~ ^OPENFAIL\ cold\ pid=([1-9][0-9]*)\ tid=([1-9][0-9]*)\ preparedPid=([1-9][0-9]*)$ ]] || exit 1
+    pid=${BASH_REMATCH[1]} tid=${BASH_REMATCH[2]}
+    [[ $pid != "${BASH_REMATCH[3]}" ]] || exit 1
+    # The replacement exception from the handler has no engine code. Preserve the
+    # actual SQLiteLog on the single writer, bounded by its real open attempts.
+    native=$("${device[@]}" logcat -d --pid="$pid" -v threadtime -s SfOpenCheck:I SQLiteLog:V SQLiteDatabase:E)
+    printf '%s\n' "$native"
+    ((rc == 0)) && grep -Fxq 'PASS: SQLite unreadable slots and direct Retry fail closed' <<< "$result" &&
+        ! grep -q '^FAIL:' <<< "$result" || exit 1
+    awk -v tid="$tid" '
+        $4 != tid { next }
+        / SfOpenCheck *: begin / { if (key != "") bad=1; key=$(NF-1) " " $NF; codes=""; next }
+        / SQLiteLog *: *[(](26|11)[)]/ {
+            if (key == "") bad=1
+            match($0, /[(](26|11)[)]/); codes=codes substr($0, RSTART, RLENGTH); next
+        }
+        / SfOpenCheck *: end / {
+            if (key != $(NF-1) " " $NF || key in seen) bad=1
+            seen[key]=codes; key=""
+        }
+        END {
+            a="slot=signature attempt=1"; b="slot=signature attempt=2"
+            c="slot=sample attempt=1"; d="slot=sample attempt=2"
+            exit !(key == "" && !bad && length(seen) == 4 && seen[a] != "" && seen[a] == seen[b] &&
+                (c in seen) && (d in seen) && seen[c] == "" && seen[d] == "")
+        }
+    ' <<< "$native" || { echo 'Missing or mismatched SQLite engine error evidence' >&2; exit 1; }
+    echo 'OPENFAIL native: matching NOTADB/CORRUPT on both signature opens, neither on the sample opens'
+    exit 0
 fi
 if [[ $check == sqlite-maintenance ]]; then
     run "$check"

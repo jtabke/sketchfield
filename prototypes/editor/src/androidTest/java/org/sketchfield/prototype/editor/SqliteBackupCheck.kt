@@ -11,6 +11,7 @@ import android.view.MotionEvent.TOOL_TYPE_ERASER as ERASER
 import android.view.MotionEvent.TOOL_TYPE_STYLUS as NIB
 import android.view.View
 import android.widget.TextView
+import org.sketchfield.core.document.PartialEraser
 import org.sketchfield.core.document.Stroke
 import org.sketchfield.core.document.StrokeDocument
 import org.sketchfield.core.ink.InkColor
@@ -156,6 +157,8 @@ internal fun RedrawCheck.checkSqliteBackup(report: (String) -> Unit): String {
     val app = targetContext.applicationContext as UiCheckApplication
     val root = Files.createTempDirectory(app.cacheDir.toPath(), "sqlite-backup-")
     try {
+        checkLayerBackup(root)
+        report("Layer edits, cold reopen and portable copy")
         checkBackupRaces(app, root, report)
         checkBackupLimit(root, "strokes", report)
         checkBackupLimit(root, "samples", report)
@@ -163,6 +166,50 @@ internal fun RedrawCheck.checkSqliteBackup(report: (String) -> Unit): String {
     } finally {
         check(root.toFile().deleteRecursively())
     }
+}
+
+private fun checkLayerBackup(root: Path) {
+    val file = root.resolve("layers.db").toFile()
+    val seed = StrokeDocument().apply { addStroke(listOf(StrokeSample(0.0, 0.0, 0, 1f))) }.snapshot()
+    SqliteStrokeStore.seed(file, seed)
+    val saved = SqliteStrokeStore.open(file).use { store ->
+        val doc = store.read()
+        val base = doc.activeLayerId
+        fun edit(change: (StrokeDocument) -> Unit) {
+            check(doc.recordEdits({ true }, { store.publish(listOf(it)) }, change))
+        }
+
+        edit { it.addLayer("Tracé") }
+        val upper = doc.activeLayerId
+        val line = listOf(StrokeSample(-40.0, 0.0, 0, 1f), StrokeSample(40.0, 0.0, 100, 1f))
+        edit { it.addStroke(line, style = InkStyle.FINELINER, color = InkColor.RED) }
+        edit { PartialEraser(it, 8.0).apply { check(moveTo(0.0, 0.0)); check(commit()) } }
+        check(doc[0].layerId == base && doc[1].layerId == upper && doc[1].breaks.isNotEmpty())
+        edit { it.moveLayer(upper, -1) }
+        check(doc.visibleStrokes().map { it.layerId } == listOf(upper, base))
+        edit { it.deleteLayer(upper) }
+        check(doc.strokeCount == 1)
+        edit { it.undo() }
+        check(doc.visibleStrokes().map { it.layerId } == listOf(upper, base))
+        edit { it.redo() }
+        check(doc.strokeCount == 1)
+        edit { it.undo() }
+        edit { it.setLayerVisible(base, false) }
+        edit { it.setLayerLocked(upper, true) }
+        check(doc.visibleStrokes().single().layerId == upper)
+        doc.snapshot()
+    }
+    val captured = SqliteStrokeStore.open(file).use { store ->
+        assertExact("Layer cold reopen", saved, store.read())
+        store.captureBackup(saved.revision)
+    }
+    val backup = root.resolve("layers.sf-backup")
+    BackupFile(backup).encode(captured)
+    val restored = Files.newInputStream(backup).use(Draft0::read)
+    assertExact("Layer backup", saved, restored)
+    val duplicate = root.resolve("layer-copy.db").toFile()
+    SqliteStrokeStore.seed(duplicate, restored.snapshot())
+    SqliteStrokeStore.open(duplicate).use { assertExact("Layer database copy", saved, it.read()) }
 }
 
 private fun RedrawCheck.checkBackupRaces(app: UiCheckApplication, root: Path, report: (String) -> Unit) {

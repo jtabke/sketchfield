@@ -69,7 +69,7 @@ internal class Sketchbook(private val app: EditorApplication) {
             recover = {
                 checkPublication(directory, entry)
                 val document = when (entry.storage) {
-                    Storage.CHECKPOINT -> PrototypeCheckpoint.recover(directory)
+                    Storage.CHECKPOINT -> PrototypeCheckpoint.recover(directory)?.also { ImageRaster.prepare(it.images) }
                     Storage.SQLITE -> openSqlite()
                 }
                 val view = readLastView(directory)
@@ -90,7 +90,10 @@ internal class Sketchbook(private val app: EditorApplication) {
             check(sqlite == null)
             val store = SqliteStrokeStore.openSketch(sqliteFile(directory))
             try {
-                return store.readOnWriter().first.also { sqlite = store }
+                return store.readOnWriter().first.also {
+                    ImageRaster.prepare(it.images)
+                    sqlite = store
+                }
             } catch (failure: Throwable) {
                 runCatching { store.close() }.exceptionOrNull()?.let(failure::addSuppressed)
                 throw failure

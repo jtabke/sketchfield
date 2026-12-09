@@ -47,12 +47,13 @@ internal class RetainedInkPage(private val page: EditorPage, private val timings
             center == page.camera.center(width, height)
 
     fun ready(width: Int, height: Int): Boolean = page.document?.let {
-        prepared && sameKey(it, it.revision, width, height)
+        !it.hasImages && !page.imageSelection.enabled && prepared && sameKey(it, it.revision, width, height)
     } == true
 
     fun needsPreparation(width: Int, height: Int): Boolean {
         val doc = page.document ?: return false
-        return width > 0 && height > 0 && width.toLong() * height <= TranslucentDraft.MAX_PIXELS &&
+        return !doc.hasImages && !page.imageSelection.enabled && width > 0 && height > 0 &&
+            width.toLong() * height <= TranslucentDraft.MAX_PIXELS &&
             (!sameKey(doc, doc.revision, width, height) || (!prepared && !blocked))
     }
 

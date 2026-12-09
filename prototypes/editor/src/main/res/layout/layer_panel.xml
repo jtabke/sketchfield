@@ -1,0 +1,55 @@
+<merge xmlns:android="http://schemas.android.com/apk/res/android">
+    <LinearLayout
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:gravity="center_vertical"
+        android:orientation="horizontal"
+        android:paddingStart="14dp"
+        android:paddingEnd="6dp">
+
+        <TextView
+            style="@style/SketchbookShelfHeading"
+            android:layout_width="0dp"
+            android:layout_height="wrap_content"
+            android:layout_weight="1"
+            android:accessibilityHeading="true"
+            android:text="@string/layers_title" />
+
+        <ImageButton
+            android:id="@+id/layer_close"
+            style="@style/EditorAction"
+            android:contentDescription="@string/layer_close"
+            android:src="@drawable/ic_close"
+            android:tooltipText="@string/layer_close" />
+    </LinearLayout>
+
+    <View
+        android:layout_width="match_parent"
+        android:layout_height="1dp"
+        android:background="@color/editor_ink"
+        android:importantForAccessibility="no" />
+
+    <ListView
+        android:id="@+id/layer_rows"
+        android:layout_width="match_parent"
+        android:layout_height="0dp"
+        android:layout_weight="1"
+        android:divider="@null"
+        android:paddingHorizontal="6dp" />
+
+    <View
+        android:layout_width="match_parent"
+        android:layout_height="1dp"
+        android:background="@color/editor_ink"
+        android:importantForAccessibility="no" />
+
+    <Button
+        android:id="@+id/layer_add"
+        style="@style/SketchbookControl"
+        android:layout_width="wrap_content"
+        android:layout_height="wrap_content"
+        android:layout_marginStart="6dp"
+        android:drawablePadding="8dp"
+        android:drawableStart="@drawable/ic_add"
+        android:text="@string/layer_new" />
+</merge>

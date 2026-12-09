@@ -64,7 +64,8 @@ internal class DocumentBackups(private val app: EditorApplication) {
 
     fun restore(uri: Uri) {
         transfer(uri, R.string.restore_failed) {
-            val revision = PortableBackup.restore(app.sketchDirectory(Sheet.RECOVERED)) { read(uri) }
+            val revision = PortableBackup.restore(app.sketchDirectory(Sheet.RECOVERED),
+                validate = { ImageRaster.validate(it.images) }) { read(uri) }
             app.getString(R.string.restore_ok, revision)
         }
     }
@@ -77,7 +78,7 @@ internal class DocumentBackups(private val app: EditorApplication) {
             restoringNamed = false
             namedRestoreFinished.toList().forEach { it() }
         }
-        onWorker({ PortableBackup.readForRestore { read(uri) } }) { loaded ->
+        onWorker({ PortableBackup.readForRestore { read(uri) }.also { ImageRaster.validate(it.images) } }) { loaded ->
             loaded.onSuccess { snapshot ->
                 app.sketchbook.publishRestored(title, snapshot, folder) { published ->
                     complete(published.map { app.getString(R.string.sketchbook_restore_ok, snapshot.revision, it.title) })

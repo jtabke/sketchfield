@@ -7,6 +7,13 @@ import android.database.sqlite.SQLiteCursor
 import android.database.sqlite.SQLiteDatabase
 import android.database.sqlite.SQLiteDatabaseCorruptException
 import android.util.Log
+import java.io.ByteArrayOutputStream
+import java.io.DataInputStream
+import java.io.DataOutputStream
+import org.sketchfield.core.document.DocumentImage
+import org.sketchfield.core.document.DocumentLayer
+import org.sketchfield.core.document.ImageAsset
+import org.sketchfield.core.document.ImageDelta
 import org.sketchfield.core.document.PlacedStroke
 import org.sketchfield.core.document.Stroke
 import org.sketchfield.core.document.StrokeDelta
@@ -27,6 +34,8 @@ internal class SqliteStrokeStore private constructor(private val db: SQLiteDatab
     data class Change(
         val base: Long, val revision: Long, val nextId: Long,
         val insert: List<PlacedStroke> = emptyList(), val delete: List<Long> = emptyList(),
+        val layers: List<DocumentLayer>? = null,
+        val images: ImageDelta? = null,
     )
     data class Receipt(val revision: Long, val inserted: Int, val deleted: Int, val blobBytes: Long)
     data class Settings(val version: String, val journal: String, val synchronous: Int,
@@ -48,10 +57,10 @@ internal class SqliteStrokeStore private constructor(private val db: SQLiteDatab
         observeQuota: ((PageQuota) -> Unit)? = null,
         beforeCommit: (() -> Unit)? = null,
     ): Receipt = publishBatch(deltas.map { delta ->
-        if (delta.removed.isNotEmpty()) Change(delta.base, delta.revision, delta.nextId,
-            insert = delta.touched, delete = delta.removed.map { it.stroke.id })
-        else if (delta.inserts) Change(delta.base, delta.revision, delta.nextId, insert = delta.touched)
-        else Change(delta.base, delta.revision, delta.nextId, delete = delta.touched.map { it.stroke.id })
+        Change(delta.base, delta.revision, delta.nextId,
+            insert = if (delta.inserts) delta.touched else emptyList(),
+            delete = (if (delta.inserts) delta.removed else delta.touched).map { it.stroke.id },
+            layers = delta.layers, images = delta.images)
     }, beforeCommit, observeQuota)
 
     /** One outer transaction and one receipt for the whole prefix. No unrelated stroke reads. */
@@ -70,12 +79,21 @@ internal class SqliteStrokeStore private constructor(private val db: SQLiteDatab
             if (change.base != revision) throw StaleBase(change.base, revision)
             require(change.revision > revision && change.revision - revision == 1L)
             require(change.nextId >= nextId && change.nextId - 1 <= change.revision)
-            require(change.insert.isNotEmpty() || change.delete.isNotEmpty())
+            require(change.insert.isNotEmpty() || change.delete.isNotEmpty() || change.layers != null || change.images != null)
 
             for (id in change.delete) check(db.delete("stroke", "id = ?", arrayOf(id.toString())) == 1)
             for (row in change.insert) {
                 require(row.order in 0 until change.revision && row.stroke.id in 1 until change.nextId)
                 bytes += insert(row)
+            }
+            change.layers?.let(::writeLayers)
+            change.images?.let { images ->
+                ensureImageTable()
+                for (id in images.delete) check(db.delete("image", "id = ?", arrayOf(id.toString())) == 1)
+                for (image in images.upsert) {
+                    require(image.id in 1 until change.nextId)
+                    writeImage(image)
+                }
             }
             inserted += change.insert.size
             deleted += change.delete.size
@@ -152,14 +170,14 @@ internal class SqliteStrokeStore private constructor(private val db: SQLiteDatab
         val samples = countBackupSamples()
         if (samples > maxSamples) throw BackupLimit("samples", samples)
         val rows = readRows(onRows, maxSamples)
-        StrokeDocument.restoreOrdered(revision, nextId, rows).snapshot()
+        StrokeDocument.restoreOrdered(revision, nextId, rows, readLayers(), readImages()).snapshot()
     }
 
     /** Count on the same save snapshot. Read only BLOB lengths and, for extended rows, the
      * fixed header; contour indices and all coordinate/pressure payload stay out of this cursor. */
     private fun countBackupSamples(): Long = db.rawQuery(
         "SELECT length(samples), CASE WHEN length(samples) % $SAMPLE_BYTES = 0 THEN NULL " +
-            "ELSE substr(samples, 1, 9) END FROM stroke", null,
+            "ELSE substr(samples, 1, 17) END FROM stroke", null,
     ).use { c ->
         var total = 0L
         while (c.moveToNext()) {
@@ -169,6 +187,7 @@ internal class SqliteStrokeStore private constructor(private val db: SQLiteDatab
                 val header = ByteBuffer.wrap(c.getBlob(1))
                 val tag = header.get(0).toInt()
                 val (size, breaks) = when (tag) {
+                    0x74 -> 17L to header.getInt(13)
                     0x73 -> 9L to header.getInt(5)
                     in 0x70..0x72 -> 5L to header.getInt(1)
                     else -> error("Unknown stroke header")
@@ -192,7 +211,69 @@ internal class SqliteStrokeStore private constructor(private val db: SQLiteDatab
         val (revision, nextId) = metadata()
         val rows = readRows()
         captureRows(rows)
-        return StrokeDocument.restoreOrdered(revision, nextId, rows)
+        return StrokeDocument.restoreOrdered(revision, nextId, rows, readLayers(), readImages())
+    }
+
+    private fun ensureImageTable() = db.execSQL(
+        "CREATE TABLE IF NOT EXISTS image (id INTEGER PRIMARY KEY, record BLOB NOT NULL)",
+    )
+
+    private fun writeImage(image: DocumentImage) {
+        val bytes = ByteArrayOutputStream(Draft0.IMAGE_HEADER_BYTES + image.asset.byteCount)
+        DataOutputStream(bytes).use { Draft0.writeImage(it, image) }
+        db.replaceOrThrow("image", null, ContentValues(2).apply {
+            put("id", image.id)
+            put("record", bytes.toByteArray())
+        })
+    }
+
+    private fun readImages(): List<DocumentImage> {
+        if (scalar("SELECT count(*) FROM sqlite_master WHERE type = 'table' AND name = 'image'") == 0L) return emptyList()
+        require(scalar("SELECT count(*) FROM image") <= ImageAsset.MAX_IMAGES)
+        require(scalar("SELECT coalesce(max(length(record)), 0) FROM image") <= Draft0.IMAGE_HEADER_BYTES + ImageAsset.MAX_BYTES)
+        return db.rawQuery("SELECT id, record FROM image ORDER BY id", null).use { cursor ->
+            buildList {
+                while (cursor.moveToNext()) {
+                    val id = cursor.readLong(0)
+                    DataInputStream(cursor.getBlob(1).inputStream()).use {
+                        val image = Draft0.readImage(it)
+                        require(image.id == id && it.read() == -1)
+                        add(image)
+                    }
+                }
+            }
+        }
+    }
+
+    private fun readLayers(): List<DocumentLayer> {
+        if (scalar("SELECT count(*) FROM sqlite_master WHERE type = 'table' AND name = 'layers'") == 0L) {
+            return DocumentLayer.DEFAULT
+        }
+        return db.rawQuery("SELECT id, name, flags FROM layers ORDER BY stack_order LIMIT ${DocumentLayer.LIMIT + 1}", null)
+            .use { cursor ->
+                buildList {
+                    while (cursor.moveToNext()) {
+                        val flags = cursor.readLong(2)
+                        check(flags in 0L..3L)
+                        add(DocumentLayer(cursor.readLong(0), cursor.getString(1), flags and 1L != 0L, flags and 2L != 0L))
+                    }
+                }
+            }
+    }
+
+    private fun writeLayers(layers: List<DocumentLayer>) {
+        // Legacy DBs implicitly have Layer 1; add the table only inside a real layer edit or seed.
+        db.execSQL("CREATE TABLE IF NOT EXISTS layers (id INTEGER PRIMARY KEY, stack_order INTEGER NOT NULL UNIQUE, " +
+            "name TEXT NOT NULL, flags INTEGER NOT NULL)")
+        db.delete("layers", null, null)
+        for ((position, layer) in layers.withIndex()) {
+            db.insertOrThrow("layers", null, ContentValues(4).apply {
+                put("id", layer.id)
+                put("stack_order", position)
+                put("name", layer.name)
+                put("flags", (if (layer.visible) 1 else 0) or (if (layer.locked) 2 else 0))
+            })
+        }
     }
 
     private fun readRows(onRows: () -> Unit = {}, sampleLimit: Long = Long.MAX_VALUE): List<PlacedStroke> {
@@ -212,15 +293,17 @@ internal class SqliteStrokeStore private constructor(private val db: SQLiteDatab
                     var style = InkStyle.PEN
                     var color = InkColor.BLACK
                     var breaks: Set<Int> = emptySet()
+                    var layer = DocumentLayer.BASE_ID
                     if (b.remaining() % SAMPLE_BYTES != 0) {
                         check(b.remaining() >= 5 + SAMPLE_BYTES)
                         val tag = b.get().toInt()
-                        if (tag == 0x73) {
-                            check(b.remaining() >= 8 + SAMPLE_BYTES)
+                        if (tag == 0x73 || tag == 0x74) {
+                            check(b.remaining() >= (if (tag == 0x74) 16 else 8) + SAMPLE_BYTES)
                             size = PenSize.decode(b.get().toInt())
                             style = InkStyle.decode(b.get().toInt())
                             color = InkColor.decode(b.get().toInt())
                             check(b.get().toInt() == 0) // Reserved extension flags.
+                            if (tag == 0x74) layer = b.long
                         } else {
                             check(tag in 0x70..0x72)
                             size = PenSize.decode(tag - 0x70)
@@ -245,7 +328,7 @@ internal class SqliteStrokeStore private constructor(private val db: SQLiteDatab
                     if (totalSamples > sampleLimit) throw BackupLimit("samples", totalSamples)
                     add(PlacedStroke(c.readLong(1), Stroke(c.readLong(0), List(points) {
                         StrokeSample(Double.fromBits(b.long), Double.fromBits(b.long), b.long, Float.fromBits(b.int))
-                    }, size, breaks, style, color)))
+                    }, size, breaks, style, color, layer)))
                 }
             }
         }
@@ -267,7 +350,9 @@ internal class SqliteStrokeStore private constructor(private val db: SQLiteDatab
     private fun sampleBlob(stroke: Stroke): ByteArray {
         val samples = stroke.samples
         val hasColorStyle = stroke.style != InkStyle.PEN || stroke.color != InkColor.BLACK
+        val layered = stroke.layerId != DocumentLayer.BASE_ID
         val header = when {
+            layered -> 17
             hasColorStyle -> 9
             stroke.size != PenSize.MEDIUM || stroke.breaks.isNotEmpty() -> 5
             else -> 0
@@ -276,9 +361,11 @@ internal class SqliteStrokeStore private constructor(private val db: SQLiteDatab
         require(bytes <= MAX_PENDING_BYTES) { "Stroke blob outside supported size" }
         val blob = ByteBuffer.allocate(bytes.toInt())
         if (header != 0) {
-            if (hasColorStyle) {
-                blob.put(0x73.toByte()).put(stroke.size.wire.toByte()).put(stroke.style.wire.toByte())
+            if (hasColorStyle || layered) {
+                blob.put((if (layered) 0x74 else 0x73).toByte())
+                    .put(stroke.size.wire.toByte()).put(stroke.style.wire.toByte())
                     .put(stroke.color.wire.toByte()).put(0.toByte())
+                if (layered) blob.putLong(stroke.layerId)
             } else blob.put((0x70 + stroke.size.wire).toByte())
             blob.putInt(stroke.breaks.size)
             for (index in stroke.breaks) blob.putInt(index)
@@ -363,6 +450,11 @@ internal class SqliteStrokeStore private constructor(private val db: SQLiteDatab
                     store.db.execSQL("CREATE TABLE stroke (id INTEGER PRIMARY KEY, paint_order INTEGER NOT NULL UNIQUE, samples BLOB NOT NULL)")
                     store.db.execSQL("INSERT INTO document VALUES (1, ?, ?)", arrayOf(capture.revision, capture.nextId))
                     capture.strokes.forEachIndexed { order, stroke -> store.insert(PlacedStroke(order.toLong(), stroke)) }
+                    if (capture.layers != DocumentLayer.DEFAULT) store.writeLayers(capture.layers)
+                    if (capture.images.isNotEmpty()) {
+                        store.ensureImageTable()
+                        capture.images.forEach(store::writeImage)
+                    }
                 }
             }
         }

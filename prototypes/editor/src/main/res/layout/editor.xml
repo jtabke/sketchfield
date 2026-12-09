@@ -91,6 +91,14 @@
                         android:tooltipText="@string/overview" />
 
                     <ImageButton
+                        android:id="@+id/layers"
+                        style="@style/EditorAction"
+                        android:contentDescription="@string/layers_title"
+                        android:enabled="false"
+                        android:src="@drawable/ic_layers"
+                        android:tooltipText="@string/layers_title" />
+
+                    <ImageButton
                         android:id="@+id/more"
                         style="@style/EditorAction"
                         android:contentDescription="@string/more_actions"

@@ -44,7 +44,7 @@ class StrokeEraser(private val document: StrokeDocument, private val radius: Dou
         val bottom = maxOf(fromY, y) + boundsRadius
         val before = hits.size
         for (stroke in document.strokesIn(left, top, right, bottom)) {
-            if (stroke in hits) continue
+            if (stroke in hits || !document.canEditActive || stroke.layerId != document.activeLayerId) continue
             val hit = touches(stroke) { a, b, width ->
                 beforeExactTest(a, b)
                 eraserSweepHitsSegment(fromX, fromY, x, y, radius, a.x, a.y, b.x, b.y, width * 0.5)

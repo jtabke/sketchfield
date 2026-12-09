@@ -28,6 +28,7 @@ internal class EditorToolbar(context: Context, attrs: AttributeSet) : FrameLayou
     private val start by lazy { findViewById<LinearLayout>(R.id.toolbar_start) }
     private val actions by lazy { findViewById<LinearLayout>(R.id.toolbar_actions) }
     private val overview by lazy { findViewById<View>(R.id.overview) }
+    private val eraserShortcut by lazy { findViewById<View>(R.id.ink_eraser) }
     private val more by lazy { findViewById<View>(R.id.more) }
     private val drawingTool by lazy { findViewById<ImageButton>(R.id.drawing_tool) }
     private val labels by lazy { Status.entries.associateWith { resources.getText(label(it)) } }
@@ -170,8 +171,16 @@ internal class EditorToolbar(context: Context, attrs: AttributeSet) : FrameLayou
     }
 
     override fun onMeasure(widthMeasureSpec: Int, heightMeasureSpec: Int) {
-        val actionWidth = actions.controlsWidth()
         val inkWidth = if (inkStrip.visibility == View.GONE) 0 else inkStrip.controlsWidth()
+        if (inkWidth > 0) {
+            val available = MeasureSpec.getSize(widthMeasureSpec) - paddingLeft - paddingRight
+            val withoutEraser = actions.controlsWidth() -
+                if (eraserShortcut.visibility == View.GONE) 0 else eraserShortcut.layoutParams.width
+            // Layers stays in reach at phone widths; Drawing options still has Eraser.
+            eraserShortcut.visibility = if (MeasureSpec.getMode(widthMeasureSpec) == MeasureSpec.UNSPECIFIED ||
+                withoutEraser + eraserShortcut.layoutParams.width + receipt.minWidth <= available) View.VISIBLE else View.GONE
+        }
+        val actionWidth = actions.controlsWidth()
         val titleLabels = namedTitles?.let { listOf(it.pen, it.eraser) } ?: titles
         val available = if (MeasureSpec.getMode(widthMeasureSpec) == MeasureSpec.UNSPECIFIED) {
             actionWidth + title.preferredWidth(titleLabels) + receipt.preferredWidth(labels.values) +

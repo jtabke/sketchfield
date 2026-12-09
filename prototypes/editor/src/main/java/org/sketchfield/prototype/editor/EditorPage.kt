@@ -26,6 +26,8 @@ import org.sketchfield.core.ink.StrokeSample
 /** The same page, input rules and bounds-culled replay on either kind of Android sheet. */
 internal class EditorPage(private val view: View, val redraw: () -> Unit) {
     val camera = Viewport()
+    val imageSelection = ImageSelection(view, camera, redraw)
+    private val images = CanvasImages(camera)
     private val navigation = TwoFingerNavigation(camera)
     var document: StrokeDocument? = null
         private set
@@ -84,7 +86,7 @@ internal class EditorPage(private val view: View, val redraw: () -> Unit) {
         if (this.document === document) return
         cancelGesture()
         this.document = document
-        redraw()
+        if (imageSelection.enabled) imageSelection.setEnabled(false) else redraw()
     }
 
     var front: LiveStrokeSurface? = null
@@ -96,7 +98,10 @@ internal class EditorPage(private val view: View, val redraw: () -> Unit) {
     private var penId = MotionEvent.INVALID_POINTER_ID
     private var penTool = MotionEvent.TOOL_TYPE_UNKNOWN
     val hasPenContact get() = penId != MotionEvent.INVALID_POINTER_ID
-    val hasTranslucentDraft get() = live.isNotEmpty() && !drawingLine && !drawingShape && draftStyle.isTranslucent
+    val topDraft get() = !imageSelection.enabled && document?.topDraft == true
+    var onLayerBlocked: (() -> Unit)? = null
+    val hasTranslucentDraft get() = live.isNotEmpty() && !drawingLine && !drawingShape &&
+        draftStyle.isTranslucent && topDraft
 
     fun translucentBounds(start: Int = 0) = BasicPen.bounds(live.subList(maxOf(0, start - 1), live.size), draftSize, draftStyle)
 
@@ -126,7 +131,7 @@ internal class EditorPage(private val view: View, val redraw: () -> Unit) {
     fun overview() {
         // A toolbar accessibility action can arrive even while the sheet owns the pointer stream.
         if (penId != MotionEvent.INVALID_POINTER_ID) return
-        val ink = document?.inkBounds()
+        val ink = document?.sceneBounds()
         if (camera.fitInk(ink, view.paddingLeft, view.paddingTop, view.width - view.paddingRight, view.height - view.paddingBottom)) {
             taps.cancel()
             navigation.cancel() // Do not bridge a resting pair's old centroid across this camera change.
@@ -134,7 +139,10 @@ internal class EditorPage(private val view: View, val redraw: () -> Unit) {
         }
     }
 
-    fun cancelGesture() = resetGesture(keepTap = false)
+    fun cancelGesture() {
+        imageSelection.cancelDrag()
+        resetGesture(keepTap = false)
+    }
 
     private fun resetGesture(keepTap: Boolean) {
         view.removeCallbacks(hold)
@@ -157,6 +165,10 @@ internal class EditorPage(private val view: View, val redraw: () -> Unit) {
 
     fun touch(event: MotionEvent, prepared: StylusSampleBatch? = null): Boolean {
         val doc = document ?: return true // No editable page during (or after failed) recovery.
+        if (imageSelection.enabled) {
+            imageSelection.touch(event, doc) { id, bounds -> commitEdit { it.moveImage(id, bounds) } }
+            return true
+        }
         val action = event.actionMasked
         if (action == MotionEvent.ACTION_CANCEL) {
             cancelGesture()
@@ -174,6 +186,10 @@ internal class EditorPage(private val view: View, val redraw: () -> Unit) {
             val tool = event.getToolType(index)
             if (tool == MotionEvent.TOOL_TYPE_STYLUS || tool == MotionEvent.TOOL_TYPE_ERASER) {
                 navigation.cancel() // Including fingers already resting on the sheet, even after pen lift.
+                if (!doc.canEditActive) {
+                    onLayerBlocked?.invoke()
+                    return true
+                }
                 if (event.getX(index) >= 0 && event.getX(index) < view.width &&
                     event.getY(index) >= 0 && event.getY(index) < view.height) {
                     penId = event.getPointerId(index)
@@ -189,7 +205,7 @@ internal class EditorPage(private val view: View, val redraw: () -> Unit) {
                         draftColor = inkColor
                         drawingLine = lineTool
                         drawingShape = recognizeShapes && !drawingLine
-                        if (!drawingLine && !drawingShape && !draftStyle.isTranslucent && front != null) {
+                        if (topDraft && !drawingLine && !drawingShape && !draftStyle.isTranslucent && front != null) {
                             view.requestUnbufferedDispatch(event)
                             front?.begin()
                         }
@@ -382,15 +398,33 @@ internal class EditorPage(private val view: View, val redraw: () -> Unit) {
         val clip = canvas.clipBounds
         val bounds = camera.worldBounds(clip.left - 1.0, clip.top - 1.0, clip.right + 1.0, clip.bottom + 1.0)
         val sweep = eraser
+        var pendingDraft = showDraft && live.isNotEmpty()
+        val insertDraftInStack = pendingDraft && !document.topDraft
         inkTimings.measure(VECTOR_REPLAY) {
-            for (stroke in document.strokesIn(bounds.left, bounds.top, bounds.right, bounds.bottom)) {
-                val visible = if (sweep == null) stroke else sweep.preview(stroke) ?: continue
-                pen.draw(canvas, visible)
+            fun beforeLayer(id: Long) {
+                if (insertDraftInStack && pendingDraft && document.isAboveActive(id)) {
+                    pen.draw(canvas, draft(), draftSize, style = draftStyle, color = draftColor)
+                    pendingDraft = false
+                }
             }
+            val strokes = document.visibleStrokesIn(bounds.left, bounds.top, bounds.right, bounds.bottom)
+            val imageRows = if (document.hasImages) document.images else emptyList()
+            replayScene(document.layers, imageRows, strokes, { image ->
+                val area = imageSelection.bounds(image)
+                if (area.intersects(bounds)) {
+                    beforeLayer(image.layerId)
+                    images.draw(canvas, image, area)
+                }
+            }, { stroke ->
+                beforeLayer(stroke.layerId)
+                val visible = if (sweep == null) stroke else sweep.preview(stroke)
+                if (visible != null) pen.draw(canvas, visible)
+            })
         }
-        if (showDraft && live.isNotEmpty()) {
+        if (pendingDraft) {
             val cached = hasTranslucentDraft && drawTranslucentDraft(canvas)
             if (!cached) pen.draw(canvas, draft(), draftSize, style = draftStyle, color = draftColor)
         }
+        if (imageSelection.enabled) imageSelection.draw(canvas, document)
     }
 }

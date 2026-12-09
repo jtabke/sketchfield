@@ -46,7 +46,8 @@ internal class BooxSceneSurface(
     private fun canPrepare(): Boolean {
         val page = sheet.page
         return ready && matchesSheetSize && allowed() && preparationAllowed() &&
-            hasWindowFocus() && isShown && page.penStyle.isTranslucent && !page.hasPenContact &&
+            hasWindowFocus() && isShown && page.document?.flatVisible == true && page.topDraft &&
+            page.penStyle.isTranslucent && !page.hasPenContact &&
             !page.needsShapePreview && !page.eraseWithNib && !page.partialErase
     }
 

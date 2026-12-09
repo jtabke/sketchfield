@@ -181,8 +181,11 @@ internal class TrialSheet(context: Context, private val mode: String, private va
         if (action == MotionEvent.ACTION_CANCEL || (up && Build.VERSION.SDK_INT >= 33 &&
                 e.flags and MotionEvent.FLAG_CANCELED != 0 && e.getToolType(idx) == MotionEvent.TOOL_TYPE_STYLUS)) {
             // Android can cancel a palm stream when the pen arrives. It does not own the raw stroke.
-            if (stylus || penId != -1) { interrupt(); post { activate() } }
-            else if (navigating) endNavigation()
+            if (stylus || penId != -1) {
+                interrupt() // discard the draft and revoke its callback epoch first
+                // The next DOWN can be in the same input batch, before any posted task runs.
+                activate()
+            } else if (navigating) endNavigation()
             return true
         }
         if (action == MotionEvent.ACTION_DOWN) suppressFingers = ink.down

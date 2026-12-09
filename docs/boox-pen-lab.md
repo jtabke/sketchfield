@@ -44,6 +44,8 @@ adb -s "$SERIAL" shell dumpsys activity "$B" sf-pen
 
 `sf-pen` reports the requested mode, reader, active/stopped/fallback state, committed stroke and sample counts, strokes supplied by a cumulative list, zoom and number of software surface posts. No pen coordinates are printed. A valid raw run has `reader=sdk active=true stopped=false fallback=none`, plus the expected **finished** strokes. If a raw track appears but the count stays zero, or the vectors do not return after panning, the path **failed**. Do not call the regular control's `sf-latency` recorder against B or interpret a post count as panel timing.
 
+**Cancellation regression (Android fallback only):** On an API 31 emulator, dispatch these stylus events through the Activity in one main-thread task: commit a dot, send DOWN/MOVE/CANCEL, then send a fresh DOWN/UP without yielding. The canceled stroke must not count. `sf-pen` must report two strokes and `down=false` both immediately after the fresh tap and after the queue drains. This checks event handling, not firmware ink or panel latency.
+
 ## SDK provenance and boundary
 
 The [official pen guide](https://github.com/onyx-intl/OnyxAndroidDemo/blob/ec512c79c0d39c1e294214d36580ce4c914bbea6/doc/Onyx-Pen-SDK.md) documents the separate controls, view-local limit, cumulative list and close/unlock. For this experiment the official Maven origin works over **certificate-verified HTTPS** in the pinned build container, without an insecure HTTP repo, alternate binary mirror or TLS downgrade. Only the explicit BOOX group is resolved there. The vendor coordinates match the core versions in [Notable's version catalog](https://github.com/Ethran/notable/blob/dc7e43b4ae08287404d5451a7bade6a96e145a08/gradle/libs.versions.toml); no reference-app code or libraries extracted from a tablet or APK are used.
@@ -56,9 +58,30 @@ Direct BOOX AAR inputs (`com.onyx.android.sdk`); each linked **vendor POM** decl
 | [onyxsdk-base](https://repo.boox.com/repository/maven-public/com/onyx/android/sdk/onyxsdk-base/1.8.10/onyxsdk-base-1.8.10.pom) | 1.8.10 | [onyxsdk-baselite](https://repo.boox.com/repository/maven-public/com/onyx/android/sdk/onyxsdk-baselite/1.1.2/onyxsdk-baselite-1.1.2.pom) | 1.1.2 |
 | [onyxsdk-penbrush](https://repo.boox.com/repository/maven-public/com/onyx/android/sdk/onyxsdk-penbrush/1.1.2/onyxsdk-penbrush-1.1.2.pom) | 1.1.2 | [onyxsdk-geometry](https://repo.boox.com/repository/maven-public/com/onyx/android/sdk/onyxsdk-geometry/1.1.8/onyxsdk-geometry-1.1.8.pom) | 1.1.8 |
 
-[Gradle verification metadata](../gradle/verification-metadata.xml) pins AARs, POMs and the selected support libraries. The BOOX dependencies are allowlisted rather than importing the base SDK's network, storage, native brush-replay and utility stack. The only native files in B are the official pen AAR's arm64 reader and C++ runtime. No `libneo_pen.so`, hidden-API exemption, privileged permission, network permission or global refresh-setting change. Android lint flags an unrelated trust manager in the OEM base AAR: the lab does not call its network code and **must not gain network permission**.
+For each of these six BOOX coordinates, [Gradle verification metadata](../gradle/verification-metadata.xml) pins the AAR and Gradle module metadata (`.module`), not the POM. The BSD-3 declarations come from the separately inspected vendor POMs linked above.
 
-This is evidence about these exact artifacts, not a blanket license for every BOOX binary. Two excluded transitives (`onyxsdk-pennative:1.0.5`, `onyxsdk-commons-io:2.5`) do not declare a license in their POMs. Before sharing a vendor APK, inventory the actual packaged code, embedded native libraries and assets, check rights and notices, and confirm supported firmware. No distribution decision here.
+The [BOOX build](../probe/build.gradle.kts) excludes the SDK's network/storage dependencies and two transitives with no license declaration in their POMs (`onyxsdk-pennative:1.0.5`, `onyxsdk-commons-io:2.5`). That does not remove classes or resources *inside* a selected AAR. No hidden-API exemption, privileged or network permission, or global refresh-setting change. Android lint flags a trust manager in the base AAR: the lab does not call its network code and **must not gain network permission**.
+
+### Standalone APK inventory
+
+**Inspected, not rebuilt:** standalone reference `2c80c23`, package `org.sketchfield.probe.booxlab`, APK SHA-256 `89a326d3e426aaf19048ec3b2ce04bbdb2fb830f25f6114ec3a75070e98ba657`. Rehashed the cached runtime AARs/JARs and BOOX `.module` files against the pins above.
+
+- **Code.** All 1,358 class names in the six AARs' `classes.jar` files occur as *definitions* in the APK's three DEX files. The DEX also defines classes from EventBus 3.0.0, RxAndroid 2.1.0, RxJava 2.2.0, [fastjson2 2.0.48.android8](https://repo.maven.apache.org/maven2/com/alibaba/fastjson2/fastjson2/2.0.48.android8/fastjson2-2.0.48.android8.pom), Kotlin stdlib 2.1.10 and JetBrains annotations 13.0 (POMs: Apache-2.0), plus [Reactive Streams 1.0.2](https://repo.maven.apache.org/maven2/org/reactivestreams/reactive-streams/1.0.2/reactive-streams-1.0.2.pom) (CC0). Versions identify inputs; a name match in merged DEX does not identify the original JAR bytes or prove the app calls the code.
+- **Resources.** Penbrush's `res/drawable/pencil.png` has different PNG bytes but identical decoded 256 × 256 RGBA pixels in the APK. “No copyright, use freely” is the AAR image's *color profile* notice, not an artwork license; the APK PNG omits that profile. Pen's `res/layout/activity_test_scribble.xml` is compiled; base's localized strings are in `resources.arsc`. No fonts or `assets/` directory.
+- **Native code.** Both native files are byte-for-byte copies from `jni/arm64-v8a/` in `onyxsdk-pen:1.5.9`. There is no other ABI or `libneo_pen.so`. The reader requires the shared runtime (`DT_NEEDED`). The ELF notes identify build targets, not supported firmware.
+
+| APK member under `lib/arm64-v8a/` | SHA-256 (uncompressed member) | Android ELF note (API / NDK) |
+| --- | --- | --- |
+| `libonyx_pen_touch_reader.so` | `1ebe5fd6a3696478a0ae3633c7dc1c54b0a2a5bb51448751177adb904b5c7f67` | 24 / r27d |
+| `libc++_shared.so` | `f4e1e97c1943e60311e47e8b024d78f5b3b7229b3ccc65feb33af83d6025a670` | 21 / r27-beta1 |
+
+The runtime's ELF note alone would misidentify it: `llvm-strip --strip-unneeded` on `sysroot/usr/lib/aarch64-linux-android/libc++_shared.so` from Google's [NDK r27d Linux archive](https://github.com/android/ndk/releases/tag/r27d) gives the **exact APK runtime hash**. Use that release's `NOTICE.toolchain` and the [libc++ license](https://android.googlesource.com/toolchain/llvm-project/+/d8003a456d14a3deb8054cdaa529ffbf02d9b262/libcxx/LICENSE.TXT) (Apache-2.0 with LLVM exceptions and additional notices), not the pen POM, to identify the runtime notices.
+
+**Generic check:** the editor test drive (`b62257b`, APK SHA-256 `874e8f56871b5b8f452558ae013d18da437aa6f4534dcd9bfb379c2be00b8157`) contained no `com.onyx` DEX definitions and no native libraries. Keep the public pen sequence in the optional BOOX adapter, not the portable editor.
+
+**Before sharing B:** no named LICENSE or NOTICE file in the APK or the six AARs. The APK's only `META-INF` entry is build metadata; the [wrapper notices](../third_party/gradle/) cover Gradle, not the APK. Where [BSD-3](https://opensource.org/license/bsd-3-clause) applies, supply the holder's copyright, conditions and disclaimer with the distribution. Also supply the applicable [Apache license and upstream notices](https://www.apache.org/licenses/LICENSE-2.0) for the material actually shipped.
+
+**Owner question:** Do the vendor's BSD-3 declarations cover evaluation and binary redistribution of these exact SDK classes, arm64 reader and resources (including the pencil image) *inside an independently signed APK*? Which copyright notices or exclusions apply, and which Note Air 3 C Android 12 firmware builds support this reader and raw renderer? Keep B local pending that decision.
 
 ## What remains unverified
 

@@ -1,0 +1,307 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Sketchfield · First drawing session</title>
+<style>
+.first-session {
+  --paper: #faf8f0;
+  --ink: #24221c;
+  --quiet: #524d43;
+  --rule: #746d5e;
+  --mask: rgb(230 226 215 / .93);
+  color: var(--foreground, CanvasText);
+  font: 1rem/1.5 system-ui, sans-serif;
+}
+body:has(> .first-session) { margin: 0; }
+.first-session *, .first-session *::before, .first-session *::after { box-sizing: border-box; }
+.first-session [hidden] { display: none !important; }
+.intro, .events, .follow-up { padding-inline: 1rem; }
+.intro { padding-block: .9rem 1.15rem; }
+.intro p, .events p { margin: 0; }
+.kicker { font: 600 .75em/1.35 ui-monospace, monospace; letter-spacing: .08em; text-transform: uppercase; }
+.intro h1 { margin: .2em 0 .14em; font: 400 2.25em/1.08 Georgia, serif; }
+.intro p:last-child { max-inline-size: 64ch; }
+
+/* Size against the embedded workspace, not the browser viewport. */
+.workspace { container-type: inline-size; color: var(--ink); }
+.workspace.narrow { inline-size: min(100%, 320px); font-size: 2em; }
+.app-bar {
+  display: flex;
+  min-block-size: 48px;
+  background: var(--paper);
+  border-block-end: 1px solid color-mix(in srgb, var(--ink) 35%, var(--paper));
+}
+.first-session button {
+  min-inline-size: 48px;
+  min-block-size: 48px;
+  font: inherit;
+  color: inherit;
+  background: none;
+  cursor: pointer;
+}
+.first-session :focus-visible { outline: 2px solid currentColor; outline-offset: -4px; }
+.first-session [aria-disabled="true"] { color: var(--quiet); cursor: default; }
+.pen-state { flex: none; display: flex; align-items: center; padding-inline: 5px; }
+.swatch { inline-size: 19px; block-size: 10px; flex: none; }
+.app-bar .action {
+  flex: none;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 0;
+  border: 0;
+}
+.action svg { inline-size: 20px; block-size: 20px; flex: none; }
+.app-bar .action[aria-disabled="true"] svg { opacity: .6; }
+/* Push the receipt to the end and reserve the two failed-save lines in every state. */
+.receipt {
+  position: relative;
+  flex: 0 0 min(8.5em, 44cqi);
+  margin-inline-start: auto;
+  min-inline-size: 0;
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  min-block-size: max(48px, 2.2em + 8px);
+  font-size: .75em;
+  line-height: 1.1;
+}
+.receipt-text, .receipt button { display: grid; align-content: center; }
+.receipt-text { padding: 3px; padding-inline-end: 9px; text-align: end; }
+.receipt button { padding: 2px; border: 1px solid currentColor; text-align: center; }
+.receipt button strong { text-decoration: underline; text-underline-offset: .13em; }
+
+.paper { position: relative; background: var(--paper); block-size: clamp(320px, 53cqi, 510px); }
+.artwork, .artwork > svg { display: block; inline-size: 100%; block-size: 100%; }
+.earlier-study, .test-stroke { display: none; }
+.workspace[data-view="fit"] .earlier-study, .workspace[data-mark="drawn"] .test-stroke { display: inline; }
+.workspace[data-view="away"] .drawing { display: none; }
+.ink-note { fill: currentColor; stroke: none; font: italic 15px Georgia, serif; }
+
+/* A contained overlay, not another row. The sheet and its camera stay put. */
+.more-panel {
+  position: absolute;
+  inset: 0;
+  display: grid;
+  align-items: start;
+  justify-items: start;
+  overflow: auto;
+  background: var(--mask);
+}
+.more-actions { inline-size: min(100%, 15rem); padding: .65rem; background: var(--paper); border: 1px solid currentColor; }
+.more-actions header { display: flex; flex-wrap: wrap; justify-content: space-between; align-items: start; gap: .4em; }
+.more-actions h2 { margin: 0; font-size: 1em; line-height: 1.2; }
+.more-actions p { margin: 0; }
+.more-actions .kicker { margin-block-end: .35em; }
+.more-actions .redo { margin-block: .5rem; inline-size: 100%; text-align: start; }
+.more-actions .tip { font-size: .75em; line-height: 1.3; }
+
+.events { border-block-start: 1px solid var(--rule); padding-block: .75rem; }
+.event-buttons { margin-block: .5rem; display: flex; flex-wrap: wrap; gap: .35rem; }
+.event-buttons button, .more-actions button { border: 1px solid currentColor; padding: .2em .55em; }
+.event-buttons button { font-size: .875em; }
+.event-buttons [aria-pressed="true"] { box-shadow: inset 0 0 0 1px currentColor; }
+.events .view-readout { font-size: .875em; }
+.follow-up { border-block-start: 1px solid var(--rule); padding-block-end: .8rem; }
+.follow-up summary { min-block-size: 48px; padding-block: .65rem; cursor: pointer; font-weight: 650; }
+.follow-up .notes { max-inline-size: 72ch; }
+.notes h2 { font-size: 1.05em; margin: 1.1em 0 .3em; }
+.notes p { margin: .45em 0; }
+.notes ol, .notes ul { margin-block: .5em; padding-inline-start: 1.5em; }
+.notes li + li { margin-block-start: .4em; }
+.notes a { color: inherit; text-underline-offset: .13em; }
+.sr-only { position: absolute; inline-size: 1px; block-size: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
+@media (forced-colors: active) {
+  .first-session { --paper: Canvas; --ink: CanvasText; --quiet: GrayText; --rule: CanvasText; --mask: Canvas; }
+}
+</style>
+</head>
+<body>
+<main class="first-session">
+  <header class="intro" id="intro">
+    <p class="kicker">Sketchfield / First session study</p>
+    <h1>Back to the same sheet.</h1>
+    <p>The editor opens on the last sketch. Draw with the nib anywhere below the top row on a tablet. Here the storyboard buttons show fixed sample marks; nothing is drawn or stored.</p>
+  </header>
+
+  <section class="workspace" id="workspace" aria-label="Sketchfield editor proposal" data-view="start" data-mark="none">
+    <header class="app-bar" id="app-bar" role="group" aria-label="Sketch controls">
+      <div class="pen-state">
+        <svg class="swatch" viewBox="0 0 24 12" aria-hidden="true">
+          <path fill="currentColor" d="M2 8C8 8 11 3 18 3Q21 3 22 5Q18 4 13 7Q8 10 2 8Z"/>
+        </svg>
+        <span class="sr-only">Pen ready</span>
+      </div>
+      <button class="action" type="button" id="undo" aria-label="Undo" aria-disabled="true" title="Undo">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+          <path d="M8 5 3 10l5 5M3 10h11a5 5 0 0 1 0 10h-4"/>
+        </svg>
+      </button>
+      <button class="action" type="button" id="overview" aria-label="Overview, fit marks" title="Overview — fit marks">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+          <path d="M8 3H3v5m13-5h5v5M3 16v5h5m13-5v5h-5M7 16l3-4 3 2 4-6"/>
+        </svg>
+      </button>
+      <button class="action" type="button" id="more" aria-label="More actions" aria-haspopup="dialog" aria-expanded="false" aria-controls="more-panel" title="More actions">
+        <svg viewBox="0 0 24 24" fill="currentColor" aria-hidden="true">
+          <circle cx="12" cy="5" r="1.65"/><circle cx="12" cy="12" r="1.65"/><circle cx="12" cy="19" r="1.65"/>
+        </svg>
+      </button>
+      <div class="receipt">
+        <span id="receipt-text" class="receipt-text" role="status" aria-atomic="true" tabindex="-1">Saved</span>
+        <button type="button" id="retry" hidden aria-label="Save failed. Retry save"><span>Save failed</span><strong>Retry</strong></button>
+      </div>
+    </header>
+
+    <div class="paper">
+      <div class="artwork" id="artwork">
+        <svg id="ink" viewBox="0 0 620 344" role="img" aria-label="Resumed sketch of a paper glider. An earlier fold study is off-screen.">
+          <g class="drawing" fill="none" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round">
+            <!-- Throwaway ink: a paper glider, one fold study to its left, and one new test stroke. -->
+            <path stroke-width="2.8" d="M111 151 Q204 130 274 119 Q411 95 515 74 Q456 144 373 241 Q320 216 267 190 L221 239 Q223 207 227 178 Q173 168 111 151Z"/>
+            <path stroke-width="2.1" d="M227 178 Q358 130 515 74 Q390 137 267 190 M221 239 Q231 214 248 207"/>
+            <path stroke-width="1.25" d="M234 182l-4 27m12-32-4 24m12-27-3 18m11-21-2 14m11-16-1 11m10-14-1 9 M397 207q46-50 79-94 M121 147q72-15 130-24"/>
+            <path stroke-width="1.7" d="M328 103q-14-1-17-16l-1-10m-4 7 4-7 5 5 M227 222q-29 16-50 17m6-5-6 5 7 3"/>
+            <text class="ink-note" x="269" y="68" transform="rotate(-4 269 68)">long fold</text>
+            <text class="ink-note" x="104" y="247" transform="rotate(-3 104 247)">tuck here</text>
+            <g class="earlier-study">
+              <path stroke-width="2.5" d="M-226 169 Q-178 147-166 147 Q-133 153-98 177 Q-131 192-164 196Z M-166 147q-4 32 2 49 M-226 169q31 5 62 27"/>
+              <path stroke-width="1.3" d="M-171 156l-11 20m10-11-5 13m40-12 12 9m-19-10 16 12 M-151 201l4 7-7 4"/>
+              <text class="ink-note" x="-221" y="225" transform="rotate(3 -221 225)">nose study</text>
+            </g>
+            <path class="test-stroke" stroke-width="4" d="M376 264c16-20 30-15 37-3 10 20 25 24 44 2"/>
+          </g>
+        </svg>
+      </div>
+      <section class="more-panel" id="more-panel" role="dialog" aria-modal="true" aria-labelledby="more-title" aria-describedby="paused" hidden>
+        <div class="more-actions">
+          <header>
+            <div><p class="kicker" id="paused">Drawing paused</p><h2 id="more-title">More actions</h2></div>
+            <button type="button" id="close-more">Close</button>
+          </header>
+          <button class="redo" type="button" id="redo" aria-disabled="true">Redo</button>
+          <p class="tip">The pen eraser removes whole strokes.</p>
+        </div>
+      </section>
+    </div>
+  </section>
+
+  <section class="events" id="events" aria-labelledby="event-label">
+    <p class="kicker" id="event-label">Storyboard events · Not app controls</p>
+    <div class="event-buttons">
+      <button type="button" id="mark">Add a test stroke</button>
+      <button type="button" id="pan">Pan off-screen</button>
+      <button type="button" id="fail" aria-disabled="true">Fail save</button>
+      <button type="button" id="ack" aria-disabled="true">Acknowledge save</button>
+      <button type="button" id="reset">Reset example</button>
+      <button type="button" id="narrow" aria-pressed="false">320 px / 2× text</button>
+    </div>
+    <p class="view-readout" id="view-readout" role="status">Opened to the saved sketch.</p>
+    <noscript>The opening view is static without JavaScript.</noscript>
+  </section>
+
+  <details class="follow-up" id="follow-up">
+    <summary>Review tasks and implementation notes</summary>
+    <div class="notes">
+      <h2>Try it without a tablet</h2>
+      <ol>
+        <li>On opening, point to where you would make a mark and how you know the pen is ready. Add a test stroke, then remove it without moving the view.</li>
+        <li>Pan off-screen. Find the sketch again without opening More. One tap on Overview fits the glider and the earlier study to its left; it does not change what is saved.</li>
+        <li>After an edit, choose Fail save. Can you tell if it is safe to leave? Try Retry, then Acknowledge save. The save cell, controls and canvas edge should stay in place.</li>
+        <li>Repeat with 320 px / 2× text. Check that the toolbar stays in one row, with “Save failed” on one line above Retry. Tab or Shift+Tab, then Enter or Space. Check the focus outline; open More, try Redo after Undo, and close with Escape or Close. Focus returns to More. The sheet must stay put and look paused while More is open.</li>
+      </ol>
+      <h2>From editable prototype <code>a5cf0a8</code> to this proposal</h2>
+      <ul>
+        <li><strong>Ready is separate from Saved.</strong> <code>EditorActivity</code> opens the private checkpoint already. The XML shows a test title and status; “Use nib” is only the new-sheet state. Keep direct open at the normal starting camera with empty history after a cold reopen. Show a small, borderless ink sample for the one pen. It is read-only, named “Pen ready” for assistive technology, and does not indicate hardware attachment. Borrow the <a href="board.html#pen-choice">Concepts sample</a>, not the wheel or a width selector. Keep the synthetic-ink warning in trial builds. A compatible pen’s eraser, or its primary button held before contact, still removes whole strokes at lift.</li>
+        <li><strong>Undo and Overview stay in reach.</strong> <code>EditorToolbar</code> can overflow both history actions; here only Redo goes in More. Group the sample and the Undo, Overview and More icons at the start of the row. Overview retains <code>EditorPage</code>'s immediate fit of committed marks (within the existing zoom limits, no move during pen contact). <a href="board.html#return-view">Freeform scenes and Notes anchors</a> are examples of returning to content, not additions to this row. No named views or minimap. More opens below the controls and pauses input without re-laying out the sheet.</li>
+        <li><strong>Reserve the receipt cell.</strong> Today long status text can truncate and Retry has a reserved slot only if it fits; otherwise Retry is in More. Here the cell stays at the end of the row with room for two lines in every state. Saved and Not saved are plain, right-aligned text. Only a failure has an outline: it shows Save failed above a one-tap Retry action. Failed writes leave edits visible and editable; Retry writes the latest state. Saved means the latest <em>completed</em> edit was acknowledged, not the in-progress stroke or a backup. A failed <em>open</em> is separate (not shown): editing stays off, no blank replacement sheet, and Retry only rereads.</li>
+      </ul>
+      <h2>What to verify next</h2>
+      <p><strong>Without the tablet:</strong> bind to the existing status and commands. Measure translated save text at the actual width and system text scale. Keep ≥48 dp targets, <a href="https://developer.android.com/guide/topics/ui/accessibility/views/apps-views">purposeful accessibility names</a>, polite save announcements and visible focus. Check one row and inset-adjusted canvas bounds in both orientations and at 320 dp / 2×; let the row grow vertically, never shrink the targets or text. Check TalkBack, Back, and focus return from More and Retry. A small review can ask the <a href="../validation.md#proposed-gates">first-session tasks</a> without coaching; it cannot score first visible ink.</p>
+      <p><strong>On the tablet:</strong> mark just below the row, tap the toolbar and paused sheet with the pen, then pan away and back. Check exclusion and fresh contact after dismissal, palm and eraser feel with both hands, and film first visible ink and the live-to-settled handoff. Check whether masking the sheet on More adds a visible flash or ghosting. Keep two-finger rotation behind the visible, editable pen gate.</p>
+      <p><strong>Design hypotheses:</strong> the sample reads as ready rather than as a menu, and the Retry wording keeps people from leaving with unsaved marks. Removing labels makes the row more compact but can make Overview harder to find. Test whether people recognize the fit icon without its label. Restore a short “Fit” label if they do not. The status cell still reserves two lines, the row grows at large text sizes, and Redo takes one extra tap. No storage, renderer or brush change is proposed.</p>
+    </div>
+  </details>
+</main>
+<script>
+(() => {
+  const $ = id => document.getElementById(id);
+  const views = {
+    start: ['0 0 620 344', 'Opened to the saved sketch.'],
+    away: ['0 0 620 344', 'The marks are off-screen.'],
+    fit: ['-269 29 827 300', 'Overview: the glider and the earlier nose study.']
+  };
+  const labels = {
+    saved: 'Saved', pending: 'Not saved',
+    failed: 'Save failed. Edits are still on the sheet. Retry save before closing.'
+  };
+  let view = 'start', mark = 'none', save = 'saved';
+  const disable = (id, value) => $(id).setAttribute('aria-disabled', String(value));
+  const say = (id, text) => { if ($(id).textContent !== text) $(id).textContent = text; };
+
+  function render() {
+    $('workspace').dataset.view = view;
+    $('workspace').dataset.mark = mark;
+    $('ink').setAttribute('viewBox', views[view][0]);
+    const visibleMark = mark === 'drawn' && view !== 'away' ? ' A test stroke is visible.' : '';
+    const description = view === 'start' ? 'Paper glider sketch. The earlier nose study is off-screen.' : views[view][1];
+    $('ink').setAttribute('aria-label', description + visibleMark);
+    say('view-readout', (view === 'start' && mark !== 'none' ? 'At the glider.' : views[view][1]) + visibleMark);
+    $('retry').hidden = save !== 'failed';
+    $('receipt-text').classList.toggle('sr-only', save === 'failed');
+    say('receipt-text', labels[save]);
+    disable('undo', mark !== 'drawn');
+    disable('redo', mark !== 'undone');
+    disable('mark', mark === 'drawn' || view === 'away');
+    disable('fail', save !== 'pending');
+    disable('ack', save !== 'pending');
+  }
+
+  function setMore(open) {
+    $('more-panel').hidden = !open;
+    $('more').setAttribute('aria-expanded', String(open));
+    for (const id of ['intro', 'app-bar', 'artwork', 'events', 'follow-up']) $(id).inert = open;
+    $(open ? 'close-more' : 'more').focus();
+  }
+
+  $('more-panel').addEventListener('keydown', event => {
+    if (event.key === 'Escape') {
+      event.preventDefault();
+      event.stopPropagation();
+      setMore(false);
+    } else if (event.key === 'Tab') {
+      const edge = event.shiftKey ? 'close-more' : 'redo';
+      if (document.activeElement === $(edge)) {
+        event.preventDefault();
+        $(event.shiftKey ? 'redo' : 'close-more').focus();
+      }
+    }
+  });
+
+  function on(id, act) {
+    $(id).addEventListener('click', () => {
+      if ($(id).getAttribute('aria-disabled') === 'true') return;
+      act();
+      render();
+      if (id === 'retry') $('receipt-text').focus();
+    });
+  }
+  function edit(next) { mark = next; if (save !== 'failed') save = 'pending'; }
+  on('mark', () => edit('drawn'));
+  on('undo', () => edit('undone'));
+  on('redo', () => { edit('drawn'); setMore(false); });
+  on('pan', () => { view = 'away'; });
+  on('overview', () => { view = 'fit'; });
+  on('more', () => setMore(true));
+  on('close-more', () => setMore(false));
+  on('fail', () => { save = 'failed'; });
+  on('retry', () => { save = 'pending'; });
+  on('ack', () => { save = 'saved'; });
+  on('reset', () => { view = 'start'; mark = 'none'; save = 'saved'; });
+  on('narrow', () => $('narrow').setAttribute('aria-pressed', String($('workspace').classList.toggle('narrow'))));
+  render();
+})();
+</script>
+</body>
+</html>

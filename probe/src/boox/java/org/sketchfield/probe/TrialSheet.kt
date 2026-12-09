@@ -11,18 +11,39 @@ import android.util.Log
 import android.view.MotionEvent
 import android.view.SurfaceHolder
 import android.view.SurfaceView
+import android.view.View
 import java.util.concurrent.atomic.AtomicBoolean
 import kotlin.math.ceil
 import kotlin.math.floor
 import kotlin.math.hypot
 
-/** One opaque surface and one vector renderer in all modes. No panel-wide refresh requests. */
-internal class TrialSheet(context: Context, private val mode: String, private val status: (String) -> Unit) :
-    SurfaceView(context), SurfaceHolder.Callback {
+/** Exactly one target below the toolbar: the original holder, OR a normal window View. */
+@SuppressLint("ClickableViewAccessibility")
+internal class TrialSheet(context: Context, private val mode: TrialMode, private val status: (String) -> Unit) :
+    SurfaceHolder.Callback {
     private val ink = TrialInk()
     private val pen = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = Color.BLACK; strokeCap = Paint.Cap.ROUND }
+    private val counts = SdkCounts()
+    private val reference = mode == TrialMode.Reference
+    private var windowFrame: SheetFrame? = null // last published vectors; never an in-flight stroke
+    val view: View = if (reference) object : View(context) {
+        override fun onTouchEvent(event: MotionEvent) = touch(event)
+        override fun onDraw(canvas: Canvas) {
+            val frame = windowFrame
+            if (frame == null) canvas.drawColor(Color.WHITE) else guarded({
+                drawFrame(canvas, frame)
+                drawnThrough = frame.committed
+            }) { e -> windowFrame = null; revoke(); stop("window draw failed", e) }
+        }
+        override fun onDetachedFromWindow() { interrupt(); super.onDetachedFromWindow() }
+    } else object : SurfaceView(context) {
+        override fun onTouchEvent(event: MotionEvent) = touch(event)
+    }
+    private val holder = (view as? SurfaceView)?.holder
     private val queued = AtomicBoolean()
     private val frameTask = Runnable { queued.set(false); if (writable()) submit() }
+    private val lift = ReferenceLift()
+    private val settle = Runnable { lift.refreshOrTimeout(); submitLiftIfIdle() }
     private var raw: RawPen? = null
     private var epoch = 0L
     private var resumed = false
@@ -30,7 +51,14 @@ internal class TrialSheet(context: Context, private val mode: String, private va
     private var active = false
     private var rawFailure: String? = null
     private var stopped = false
+    private var stopReason = "none"
     private var posts = 0L
+    private var drawnThrough = 0
+    private var postedThrough = 0
+    private var finalPosts = 0L
+    private var tipDowns = 0L; private var tipMoves = 0L; private var tipUps = 0L
+    private var eraserDowns = 0L; private var cancels = 0L
+    private var androidDownTime: Long? = null // distinguish the pen's CANCEL from a separate palm stream
     private var penId = -1
     @Volatile private var suppressFingers = false
     private data class Pinch(val x: Double, val y: Double, val span: Double)
@@ -38,22 +66,20 @@ internal class TrialSheet(context: Context, private val mode: String, private va
     private var anchor: Pinch? = null
 
     init {
-        contentDescription = resources.getString(R.string.boox_sheet)
-        holder.addCallback(this)
-        status(mode)
-        addOnLayoutChangeListener { _, left, top, _, _, oldLeft, oldTop, _, _ ->
-            if (active && (left != oldLeft || top != oldTop)) revoke()
+        view.contentDescription = context.getString(R.string.boox_sheet)
+        holder?.addCallback(this)
+        status("${mode.arg} · waiting")
+        view.addOnLayoutChangeListener { _, l, t, r, b, ol, ot, or, ob ->
+            if (active && (l != ol || t != ot || (reference && (r != or || b != ob)))) revoke()
             activate()
         }
     }
 
-    private fun writable() = resumed && hasWindowFocus() && surfaceReady && !stopped
+    private fun writable() = resumed && view.hasWindowFocus() && !stopped &&
+        (if (reference) view.isAttachedToWindow && view.width > 0 && view.height > 0 else surfaceReady)
 
     fun foreground(on: Boolean) { resumed = on; if (on) activate() else interrupt() }
-    override fun onWindowFocusChanged(hasWindowFocus: Boolean) {
-        super.onWindowFocusChanged(hasWindowFocus)
-        if (hasWindowFocus) activate() else interrupt()
-    }
+    fun windowFocus(on: Boolean) { if (on) activate() else interrupt() }
     override fun surfaceCreated(holder: SurfaceHolder) = Unit // wait for final dimensions
     override fun surfaceChanged(holder: SurfaceHolder, format: Int, width: Int, height: Int) {
         interrupt()
@@ -61,52 +87,65 @@ internal class TrialSheet(context: Context, private val mode: String, private va
         activate()
     }
     override fun surfaceDestroyed(holder: SurfaceHolder) { surfaceReady = false; interrupt() }
-    override fun onDetachedFromWindow() { surfaceReady = false; interrupt(); super.onDetachedFromWindow() }
 
-    private fun interrupt() {
+    private fun interrupt(cancel: MotionEvent? = null) {
         navigating = false; anchor = null; suppressFingers = true
-        removeCallbacks(frameTask); queued.set(false)
-        revoke()
+        view.removeCallbacks(frameTask); queued.set(false)
+        revoke(cancel)
     }
-    private fun revoke() {
-        active = false; penId = -1
+    private fun revoke(cancel: MotionEvent? = null) {
+        active = false; penId = -1; androidDownTime = null
         epoch = ink.newSession() // retire the callback before asking the SDK to release the display
+        lift.reset(); view.removeCallbacks(settle)
         val old = raw ?: return
         raw = null
-        guarded({ old.close() }) { e -> stop("raw cleanup failed", e) }
+        guarded({
+            // The APP branch treats CANCEL as UP. Retire the draft FIRST; still end its feed.
+            try { if (reference && cancel != null) old.feed(cancel) } finally { old.close() }
+        }) { e -> stop("raw cleanup failed", e) }
     }
     private fun activate() {
         if (!writable() || navigating || active) return
         val limit = Rect()
-        if (!getLocalVisibleRect(limit) || limit.isEmpty) return
+        if (!view.getLocalVisibleRect(limit) || limit.isEmpty) return
         active = true
-        submit() // initialize/recover the Android surface before enabling the firmware track
-        if (stopped || mode == "surface" || rawFailure != null) return
+        submit() // initialize/recover the app target before enabling the firmware track
+        if (stopped) return
+        if (mode == TrialMode.Surface) { status("surface"); return }
+        if (rawFailure != null) return
         val boox = listOf(Build.MANUFACTURER, Build.BRAND).any {
             it.contains("onyx", ignoreCase = true) || it.contains("boox", ignoreCase = true)
         }
-        if (!boox) { fallback("not a BOOX device"); return }
+        if (!boox) { unavailable("not-BOOX"); return }
         guarded({
-            val session = RawPen(this, ink, epoch, mode == "raw-on", { suppressFingers = true }, ::requestFrame)
+            val session = RawPen(view, ink, epoch, mode, counts, { suppressFingers = true }, ::sdkFrame, ::submitLiftIfIdle) {
+                if (reference && lift.pending) { view.removeCallbacks(settle); settle.run() }
+            }
             raw = session // also owns cleanup if open() only partly succeeds
             session.open(limit)
-            status(mode)
-        }) { e -> Log.w(TAG, "raw attach: ${e.javaClass.simpleName}"); fallback("attach ${e.javaClass.simpleName}") }
+            status("${mode.arg} · SDK · pen tip")
+        }) { e -> unavailable("attach-${e.javaClass.simpleName}") }
     }
 
-    private fun fallback(why: String) {
-        rawFailure = why
+    private fun unavailable(why: String) {
+        if (!reference) rawFailure = why // only the legacy arms have an Android fallback
         revoke()
-        if (!stopped) {
+        if (stopped) return
+        if (reference) {
+            stopped = true // no Android sample substitution in the reference arm
+            stopReason = why
+            status("reference · unavailable · $why")
+        } else {
             active = writable()
-            status("surface · $mode unavailable")
-            Log.w(TAG, "unscored surface fallback: $why")
+            status("surface · ${mode.arg} unavailable")
             requestFrame(true)
         }
+        Log.w(TAG, "unscored ${mode.arg}: $why")
     }
     private fun stop(why: String, e: Throwable) {
         stopped = true
-        status("stopped · $why")
+        stopReason = "${why.replace(' ', '-')}-${e.javaClass.simpleName}"
+        status("${mode.arg} · stopped · $why")
         Log.e(TAG, "$why: ${e.javaClass.simpleName}")
     }
     private inline fun guarded(work: () -> Unit, failed: (Throwable) -> Unit) {
@@ -115,8 +154,18 @@ internal class TrialSheet(context: Context, private val mode: String, private va
 
     private fun requestFrame(immediate: Boolean) {
         if (queued.compareAndSet(false, true)) {
-            if (immediate) post(frameTask) else postOnAnimation(frameTask)
+            if (immediate) view.post(frameTask) else view.postOnAnimation(frameTask)
         }
+    }
+    private fun sdkFrame(immediate: Boolean) {
+        if (!reference) { requestFrame(immediate); return }
+        // Reference never requests a frame on MOVE. END committed, but the track can still be live.
+        lift.committed(ink.recontactBeforeBegin)
+        view.removeCallbacks(settle)
+        view.postDelayed(settle, 120L) // once, as in Draw 0.0.1, if onPenUpRefresh doesn't arrive
+    }
+    private fun submitLiftIfIdle() {
+        if (writable() && lift.takeIfIdle(ink.down)) submit()
     }
 
     private fun Box.pixels(p: Pose): Rect {
@@ -127,28 +176,45 @@ internal class TrialSheet(context: Context, private val mode: String, private va
 
     private fun submit() {
         val session = raw
-        val hardware = mode == "raw-on" && session != null
+        val hardware = mode.hardwarePreview && session != null
+        if (reference && lift.pending) return
         val frame = ink.takeFrame(hardware) ?: return
         val dirty = frame.damage?.pixels(frame.pose)
-        if (dirty != null && !dirty.intersect(0, 0, width, height)) return
+        if (dirty != null && !dirty.intersect(0, 0, view.width, view.height)) return
         guarded({
-            var release = false
-            try {
-                val canvas = checkNotNull(holder.lockCanvas(dirty)) { "no canvas" }
-                try {
-                    drawFrame(canvas, frame)
-                    // Only the renderer is suspended for the final post, not the input reader.
-                    // Do not lock out a new stroke to paint an older one.
-                    if (hardware) {
-                        if (!ink.down) { release = true; session!!.preview(false) } else ink.repaint()
+            val surface = holder
+            if (surface == null) {
+                windowFrame = frame
+                if (frame.committed > postedThrough) {
+                    if (view.isHardwareAccelerated) {
+                        val through = frame.committed
+                        view.viewTreeObserver.registerFrameCommitCallback {
+                            if (drawnThrough == through) notePost(through) // coalesced frames count once
+                        }
                     }
-                } finally { holder.unlockCanvasAndPost(canvas) }
-                posts++
-            } finally { if (release && raw === session) session?.preview(true) }
-        }) { e ->
-            // No spin if a surface dies; preserve the page and release the SDK before stopping.
-            revoke(); stop("surface post failed", e)
-        }
+                    session?.requestWindowRepaint() // sheet-scoped; never call this from onDraw
+                }
+                view.invalidate() // schedule normal View drawing even if the OEM request is a no-op
+            } else {
+                var release = false
+                try {
+                    val canvas = checkNotNull(surface.lockCanvas(dirty)) { "no canvas" }
+                    try {
+                        drawFrame(canvas, frame)
+                        if (hardware) {
+                            if (!ink.down) { release = true; session!!.preview(false) } else ink.repaint()
+                        }
+                    } finally { surface.unlockCanvasAndPost(canvas) }
+                    posts++
+                    drawnThrough = frame.committed
+                    notePost(frame.committed)
+                } finally { if (release && raw === session) session?.preview(true) }
+            }
+        }) { e -> revoke(); stop("frame submission failed", e) }
+    }
+
+    private fun notePost(through: Int) {
+        if (through > postedThrough) { postedThrough = through; finalPosts++ }
     }
 
     private fun drawFrame(canvas: Canvas, frame: SheetFrame) {
@@ -169,33 +235,50 @@ internal class TrialSheet(context: Context, private val mode: String, private va
         }
     }
 
-    // In raw modes the SDK reader owns all pen samples. Framework events only arbitrate
-    // fingers vs pen; they are NOT fed to a second render/input path.
-    @SuppressLint("ClickableViewAccessibility")
-    override fun onTouchEvent(e: MotionEvent): Boolean {
-        if (!writable()) return true
+    private fun touch(e: MotionEvent): Boolean {
         val action = e.actionMasked
         val idx = e.actionIndex
+        val down = action == MotionEvent.ACTION_POINTER_DOWN || action == MotionEvent.ACTION_DOWN
         val up = action == MotionEvent.ACTION_POINTER_UP || action == MotionEvent.ACTION_UP
-        val stylus = (0 until e.pointerCount).any { e.getToolType(it) == MotionEvent.TOOL_TYPE_STYLUS }
+        val tool = e.getToolType(idx)
+        val tip = (0 until e.pointerCount).any { e.getToolType(it) == MotionEvent.TOOL_TYPE_STYLUS }
+        val pen = tip || (0 until e.pointerCount).any { e.getToolType(it) == MotionEvent.TOOL_TYPE_ERASER }
+        val penAction = tool == MotionEvent.TOOL_TYPE_STYLUS || tool == MotionEvent.TOOL_TYPE_ERASER
+        if (down && tool == MotionEvent.TOOL_TYPE_STYLUS) tipDowns++
+        if (up && tool == MotionEvent.TOOL_TYPE_STYLUS) tipUps++
+        if (action == MotionEvent.ACTION_MOVE && tip) tipMoves++
+        if (down && tool == MotionEvent.TOOL_TYPE_ERASER) eraserDowns++
+        if (!writable()) return true
         if (action == MotionEvent.ACTION_CANCEL || (up && Build.VERSION.SDK_INT >= 33 &&
-                e.flags and MotionEvent.FLAG_CANCELED != 0 && e.getToolType(idx) == MotionEvent.TOOL_TYPE_STYLUS)) {
+                e.flags and MotionEvent.FLAG_CANCELED != 0 && penAction)) {
             // Android can cancel a palm stream when the pen arrives. It does not own the raw stroke.
-            if (stylus || penId != -1) {
-                interrupt() // discard the draft and revoke its callback epoch first
-                // The next DOWN can be in the same input batch, before any posted task runs.
-                activate()
+            if (pen || androidDownTime == e.downTime) {
+                cancels++
+                interrupt(e)
+                activate() // the next DOWN can be in the same input batch
             } else if (navigating) endNavigation()
             return true
         }
         if (action == MotionEvent.ACTION_DOWN) suppressFingers = ink.down
-        if (stylus) {
+        if (pen) {
+            if (navigating && reference) { // keep the helper closed until the pinch ends
+                if (action == MotionEvent.ACTION_UP) endNavigation()
+                return true
+            }
             suppressFingers = true
             if (navigating) endNavigation()
             if (!active) return true
-            if (raw == null) {
-                if (action == MotionEvent.ACTION_DOWN || action == MotionEvent.ACTION_POINTER_DOWN) requestUnbufferedDispatch(e)
+            if (down && penAction) { androidDownTime = e.downTime; lift.androidDown() }
+            if (up && penAction) { androidDownTime = null; lift.androidUp() }
+            val session = raw
+            if (session == null && !reference && tip) {
+                if (down) view.requestUnbufferedDispatch(e)
                 androidPen(e, up)
+            } else if (reference && session != null) {
+                guarded({ session.feed(e, contactDown = down && penAction, contactUp = up && penAction) }) { error ->
+                    revoke(); stop("SDK feed failed", error)
+                }
+                if (up) submitLiftIfIdle()
             }
             return true
         }
@@ -234,10 +317,14 @@ internal class TrialSheet(context: Context, private val mode: String, private va
         requestFrame(up)
     }
 
-    fun diagnostics() = "requested=$mode reader=${if (raw != null) "sdk" else "android"} " +
-        "active=$active stopped=$stopped fallback=${rawFailure ?: "none"} " +
-        "strokes=${ink.count} listStrokes=${ink.listCount} samples=${ink.sampleCount} " +
-        "down=${ink.down} scale=${ink.pose.scale} surfacePosts=$posts"
+    fun diagnostics() = "epoch=$epoch resumed=$resumed focus=${view.hasWindowFocus()} requested=${mode.arg} " +
+        "target=${if (reference) "window" else "holder"} reader=${if (raw != null) "sdk" else if (active) "android" else "none"} " +
+        "active=$active stopped=$stopped reason=$stopReason fallback=${rawFailure ?: "none"} ${raw?.diagnostics() ?: "helper=none"} " +
+        "androidTipDown=$tipDowns androidTipMove=$tipMoves androidTipUp=$tipUps androidEraserDown=$eraserDowns " +
+        "${counts.report()} cancels=$cancels discardedDrafts=${ink.discardedDrafts} " +
+        "strokes=${ink.count} listStrokes=${ink.listCount} samples=${ink.sampleCount} down=${ink.down} " +
+        "scale=${ink.pose.scale} surfacePosts=$posts finalDrawnThrough=$drawnThrough finalPostedThrough=$postedThrough " +
+        "finalPosts=$finalPosts hwui=${view.isHardwareAccelerated} awaitingLiftPost=${lift.pending}"
 
     private companion object { const val TAG = "SketchfieldPenLab" }
 }

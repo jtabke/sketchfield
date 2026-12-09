@@ -14,7 +14,7 @@ internal object SketchPreview {
         val bitmap = Bitmap.createBitmap(WIDTH, HEIGHT, Bitmap.Config.ARGB_8888)
         try {
             bitmap.eraseColor(Color.WHITE)
-            val bounds = document.inkBounds() ?: return bitmap
+            val bounds = document.sceneBounds() ?: return bitmap
             val scale = minOf(5.0, (WIDTH - 20.0) / (bounds.right - bounds.left),
                 (HEIGHT - 20.0) / (bounds.bottom - bounds.top))
             val cameraScale = maxOf(.125, scale)
@@ -26,7 +26,10 @@ internal object SketchPreview {
             val canvas = Canvas(bitmap)
             canvas.translate(WIDTH * .5f, HEIGHT * .5f)
             canvas.scale(shrink, shrink)
-            for (i in 0 until document.strokeCount) pen.draw(canvas, document[i])
+            val images = document.images
+            val raster = CanvasImages(camera)
+            replayScene(document.layers, images, document.visibleStrokes(),
+                { raster.drawForOutput(canvas, it) }, { pen.draw(canvas, it) })
             return bitmap
         } catch (e: Throwable) {
             bitmap.recycle()

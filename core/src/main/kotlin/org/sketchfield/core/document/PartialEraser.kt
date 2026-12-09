@@ -42,6 +42,7 @@ class PartialEraser(private val document: StrokeDocument, private val radius: Do
         var changed = false
         for (original in document.strokesIn(minOf(ax, x) - margin, minOf(ay, y) - margin,
             maxOf(ax, x) + margin, maxOf(ay, y) + margin)) {
+            if (!document.canEditActive || original.layerId != document.activeLayerId) continue
             val before = preview(original) ?: continue
             val after = clip(before, ax, ay, x, y)
             if (after !== before) {
@@ -112,7 +113,7 @@ class PartialEraser(private val document: StrokeDocument, private val radius: Do
             }
         }
         if (!changed) return stroke
-        return if (out.isEmpty()) null else Stroke(stroke.id, out, stroke.size, breaks, stroke.style, stroke.color)
+        return if (out.isEmpty()) null else Stroke(stroke.id, out, stroke.size, breaks, stroke.style, stroke.color, stroke.layerId)
     }
 
     private fun at(a: StrokeSample, b: StrokeSample, t: Double) =

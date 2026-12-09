@@ -2,7 +2,10 @@ package org.sketchfield.prototype.editor
 
 import android.accessibilityservice.AccessibilityService
 import android.app.Activity
+import android.content.ClipData
+import android.content.ClipboardManager
 import android.content.Intent
+import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import android.graphics.Color
 import android.graphics.Point
@@ -51,6 +54,7 @@ class SketchbookCheck : RedrawCheck() {
                 "draw", "reopen" -> checkSketchbook(cold = phase == "reopen")
                 "named-backup", "named-backup-reopen" -> checkNamedBackup(cold = phase == "named-backup-reopen")
                 "view-png" -> checkViewPng()
+                "images", "images-reopen" -> checkImages(cold = phase == "images-reopen")
                 "nib-tools" -> checkNibTools()
                 "shape-tools" -> checkShapeTools()
                 "brush-cut" -> checkBrushCut()
@@ -672,6 +676,164 @@ class SketchbookCheck : RedrawCheck() {
         ui.awaitEditor(original)
         sendKeyDownUpSync(KeyEvent.KEYCODE_BACK)
         ui.awaitEditor(list)
+    }
+
+    private fun checkImages(cold: Boolean): String {
+        val list = openBook()
+        val title = "Image markup"
+        val duplicate = "Image duplicate"
+        val restored = "Image restore"
+        val app = targetContext.applicationContext as EditorApplication
+        val records = app.noBackupFilesDir.resolve("image-check-record")
+        fun openSketch(name: String) = open(NamedEditorActivity::class.java) { selectTarget(name) }
+        fun more(editor: Activity, action: Int) { ui.more(editor); selectTarget(text(action)) }
+        fun waitSaved(editor: Activity) = StatusChanges(this, editor).use { it.await(R.string.saved) }
+        fun verify(snapshot: StrokeDocument.Snapshot) {
+            val image = snapshot.images.single()
+            check(image.layerId == snapshot.layers.last().id)
+            check(snapshot.strokes.single().samples.isNotEmpty() && snapshot.strokes.single().layerId == image.layerId)
+            check(portableBytes(snapshot).contentEquals(records.readBytes()))
+        }
+        if (cold) {
+            for (name in listOf(title, duplicate, restored)) {
+                val editor = openSketch(name)
+                checkEditor(editor, name, R.string.saved)
+                verify(saved(editor))
+                val box = bounds(editor, R.id.sheet)
+                expect("editable annotation after cold reopen", listOf(Point(box.centerX(), box.centerY())), emptyList())
+                returnToList(editor, list)
+            }
+            return "cold reopen of source, duplicate and restored image with exact editable ink and raster"
+        }
+
+        // Reuse the existing disposable DocumentsUI provider; no access to the user's Downloads.
+        val seed = create("Raster source")
+        editAndSave(seed) { contact(NIB, mark(seed, true)) }
+        more(seed, R.string.export_view_png)
+        ui.chooseTestRoot()
+        val sourceName = ui.filename(1, ".png")
+        ui.select("Save")
+        ui.awaitBackupNotice(targetContext.getString(R.string.png_export_ok, 1))
+        val resolver = targetContext.contentResolver
+        val uri = ui.pickedUri(sourceName)
+        val raster = Bitmap.createBitmap(100, 60, Bitmap.Config.ARGB_8888)
+        raster.eraseColor(Color.CYAN)
+        checkNotNull(resolver.openOutputStream(uri, "wt")).use { check(raster.compress(Bitmap.CompressFormat.PNG, 100, it)) }
+        raster.recycle()
+        returnToList(seed, list)
+
+        val editor = create(title)
+        val page = main { page(editor) }
+        val box = bounds(editor, R.id.sheet)
+        val center = Point(box.centerX(), box.centerY())
+        editAndSave(editor) { main { page.commitEdit { it.addLayer("Photo and ink") } } }
+        val target = main { checkNotNull(page.document).activeLayerId }
+        more(editor, R.string.image_insert)
+        ui.chooseTestRoot()
+        editAndSave(editor) {
+            val file = ui.await("image in DocumentsUI") {
+                it.text?.toString() == sourceName || it.contentDescription?.toString()?.startsWith("$sourceName,") == true
+            }
+            check(file.performAction(Node.ACTION_CLICK))
+        }
+        val first = saved(editor).images.single()
+        check(first.layerId == target && main { page.imageSelection.enabled })
+        check(first.bounds.left + first.bounds.right == box.width().toDouble())
+        check(first.bounds.top + first.bounds.bottom == box.height().toDouble())
+        val corner = Point(box.left + first.bounds.right.roundToInt(), box.top + first.bounds.bottom.roundToInt())
+        editAndSave(editor) { contact(FINGER, corner, Point(corner.x - 54, corner.y - 32)) }
+        val smaller = saved(editor).images.single()
+        check(smaller.bounds.left == first.bounds.left && smaller.bounds.right < first.bounds.right)
+        editAndSave(editor) { contact(FINGER, center, Point(center.x + 16, center.y + 12)) }
+        val moved = saved(editor).images.single()
+        check(moved.bounds.left == smaller.bounds.left + 16 && moved.bounds.top == smaller.bounds.top + 12)
+        editAndSave(editor) { ui.undo(editor) }
+        check(saved(editor).images.single().bounds == smaller.bounds)
+        editAndSave(editor) { ui.redo(editor) }
+        check(saved(editor).images.single().bounds == moved.bounds)
+
+        val clipboard = targetContext.getSystemService(ClipboardManager::class.java)
+        try {
+            main { clipboard.setPrimaryClip(ClipData.newUri(resolver, "Test image", uri)) }
+            editAndSave(editor) { more(editor, R.string.image_paste) }
+            check(saved(editor).images.map { it.layerId } == listOf(target, target))
+            editAndSave(editor) { ui.undo(editor) }
+            check(saved(editor).images.single().id == first.id)
+        } finally { main { clipboard.clearPrimaryClip() } }
+        tap(bounds(editor, R.id.drawing_tool)) // Return to the drawing tool, not the layer underneath.
+        check(main { !page.imageSelection.enabled })
+        editAndSave(editor) { contact(NIB, center) }
+        val final = saved(editor)
+        check(final.strokes.single().layerId == target)
+        records.writeBytes(portableBytes(final))
+        verify(final)
+        expect("annotation over image", listOf(center), emptyList())
+
+        // The lower layer remains independently editable, but is composited under the image.
+        val layered = StrokeDocument(final.revision, final.nextId, final.strokes, final.layers, final.images)
+        val lower = layered.layers.first().id
+        layered.selectLayer(lower)
+        layered.addStroke(listOf(StrokeSample(center.x - box.left + 24.0, center.y - box.top.toDouble(), 0L, 1f)))
+        fun sample(snapshot: StrokeDocument.Snapshot): Int {
+            val png = ByteArrayOutputStream()
+            ViewPng.write(ViewPng.Region(box.width(), box.height(), 0.0, 0.0, 1.0), snapshot,
+                { ByteArray(0).inputStream() }, { png })
+            val bitmap = checkNotNull(BitmapFactory.decodeByteArray(png.toByteArray(), 0, png.size()))
+            return try { bitmap.getPixel(box.width() / 2 + 24, box.height() / 2) } finally { bitmap.recycle() }
+        }
+        check(sample(layered.snapshot()) == Color.CYAN)
+        layered.setLayerLocked(target, true)
+        check(layered.editableImage(first.id) == null && sample(layered.snapshot()) == Color.CYAN)
+        layered.setLayerVisible(target, false)
+        check(sample(layered.snapshot()) == Color.BLACK)
+
+        more(editor, R.string.export_view_png)
+        ui.chooseTestRoot()
+        val viewName = ui.filename(final.revision, ".png")
+        ui.select("Save")
+        ui.awaitBackupNotice(targetContext.getString(R.string.png_export_ok, final.revision))
+        checkNotNull(resolver.openInputStream(ui.pickedUri(viewName))).use { input ->
+            val bitmap = checkNotNull(BitmapFactory.decodeStream(input))
+            try {
+                check(bitmap.getPixel(box.width() / 2, box.height() / 2) == Color.BLACK)
+                check(bitmap.getPixel(box.width() / 2 + 24, box.height() / 2) == Color.CYAN)
+                check(bitmap.getPixel(4, 4) == Color.WHITE)
+            } finally { bitmap.recycle() }
+        }
+        val preview = CompletableFuture<Bitmap>()
+        main { app.sketchbook.preview(checkNotNull(editor.namedSketch)) { result ->
+            result.onSuccess(preview::complete).onFailure(preview::completeExceptionally)
+        } }
+        preview.get(10, SECONDS).let { bitmap ->
+            try { check(bitmap.getPixel(bitmap.width / 2 + 16, bitmap.height / 2) == Color.CYAN) }
+            finally { bitmap.recycle() }
+        }
+        ui.more(editor)
+        selectTarget(targetContext.getString(R.string.export_saved, final.revision))
+        ui.chooseTestRoot()
+        val backup = ui.filename(final.revision)
+        ui.select("Save")
+        ui.awaitBackupNotice(targetContext.getString(R.string.export_ok, final.revision))
+        ui.verifyPickedBytes(backup, records.readBytes())
+        waitSaved(editor)
+        returnToList(editor, list)
+
+        val actions = targetContext.getString(R.string.sketchbook_row_actions, title)
+        check(awaitTarget(actions, description = true).performAction(Node.ACTION_CLICK))
+        enterName(R.string.sketchbook_duplicate, duplicate)
+        val copied = open(NamedEditorActivity::class.java) { selectTarget(text(R.string.sketchbook_make_copy)) }
+        checkEditor(copied, duplicate, R.string.saved)
+        verify(saved(copied))
+        returnToList(copied, list)
+        pickRestore(restored)
+        ui.chooseTestRoot()
+        ui.select(backup)
+        ui.awaitBackupNotice(targetContext.getString(R.string.sketchbook_restore_ok, final.revision, restored))
+        val copy = openSketch(restored)
+        checkEditor(copy, restored, R.string.saved)
+        verify(saved(copy))
+        returnToList(copy, list)
+        return "image picker and clipboard, layer placement, resize/move, Undo/Redo, editable ink, PNG and preview pixels, Duplicate and Restore"
     }
 
     private fun checkNamedPng(editor: NamedEditorActivity, revision: Long) {
@@ -1309,7 +1471,7 @@ class SketchbookCheck : RedrawCheck() {
             check(tool.isShown && tool.isEnabled && tool.isFocusable)
             check(tool.contentDescription == editor.getString(R.string.editor_drawing_tool,
                 text(if (eraser) R.string.sketchbook_eraser else R.string.sketchbook_pen)))
-            val targets = listOf(R.id.drawing_tool, R.id.undo, R.id.overview, R.id.more)
+            val targets = listOf(R.id.drawing_tool, R.id.undo, R.id.overview, R.id.layers, R.id.more)
                 .map { editor.findViewById<View>(it) }
             check(targets.all { target ->
                 val box = Rect()

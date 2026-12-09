@@ -16,7 +16,7 @@ The system Create/Open Document pickers grant one `content:` URI. The editor req
 
 ### Bytes and compatibility fence
 
-`.sf-backup` is **SFCP draft 0**, intentionally the same self-contained bytes as the private draft-0 checkpoint. There are only stroke records today: no ZIP, path, manifest, assets, platform objects, camera or undo stack. The [single reader/writer](../checkpoint/shared/Draft0.kt) uses big-endian fields:
+`.sf-backup` uses the same self-contained **SFCP** bytes as the prototype checkpoint. There is no ZIP, path, manifest, platform object, camera or undo stack. The [single reader/writer](../checkpoint/shared/Draft0.kt) uses big-endian fields. A plain pressure-ink drawing uses tag 0:
 
 | In order | Meaning |
 | --- | --- |
@@ -24,7 +24,9 @@ The system Create/Open Document pickers grant one `content:` URI. The editor req
 | Per visible stroke, in painter order: i64 ID, i32 sample count, then each `(f64 x, f64 y, i64 timeMs, f32 pressure)` | Original world coordinates and Android sample times/pressures, not view pixels, new timestamps, clamped pressure or render vertices. |
 | u32 CRC-32 of all preceding bytes; EOF | Reject corruption and trailing data. |
 
-Only tag **0** is supported; reject every other tag without conversion or resave. At most 20,000 strokes and 1,000,000 samples **total** (28,240,032 bytes maximum). Require a nonempty sample list per stroke, finite coordinates/pressure, valid revision/allocator and unique positive IDs below next ID. Lists grow with records actually read, not with a claimed external length. Backups also cap revision at `Long.MAX_VALUE / 2` to leave room for new edits and IDs.
+Tags 1–3 add brush size and cut contours, brush style and color, and layer records, respectively. Tag 4 uses the tag 3 stroke format and adds an image count and records just before the checksum. Each image record holds its object ID, layer ID, four world-coordinate bounds, pixel width and height, and length-prefixed normalized PNG bytes. There are at most eight images, each up to 1,024 pixels per edge and 1 MiB. Android validates and decodes image payloads off the input thread before publishing a restored copy. Unknown tags are refused without conversion or resave.
+
+At most 20,000 strokes and 1,000,000 samples **total**. Require a nonempty sample list per stroke, finite coordinates and pressure, valid revision and allocator, and unique positive object IDs below next ID. Backups also cap revision at `Long.MAX_VALUE / 2` to leave room for new edits and IDs.
 
 The copy starts at the exported revision with the same next ID (including IDs no longer visible). Recompute bounds and replay from the stored samples. Erase, Undo and Redo **effects** survive, not their history; the next edit advances the copy's revision independently of the original.
 

@@ -1,0 +1,20 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="image_paste">Paste image</string>
+    <string name="image_insert">Insert image…</string>
+    <string name="image_edit">Edit images</string>
+    <string name="image_done">Done editing images</string>
+    <string name="image_delete">Delete selected image</string>
+    <string name="image_edit_help">Tap an image to select it. Drag it to move it, or drag its corner to resize.</string>
+    <string name="image_placed_pen">Image added. Drag it or its corner, or tap the drawing tool to annotate.</string>
+    <string name="image_placed">Image added. Drag it or its corner. Use More → Done editing images to draw.</string>
+    <string name="image_clipboard_empty">No image on the clipboard. Try Insert image…</string>
+    <string name="image_clipboard_failed">Could not paste the clipboard image. Try Insert image…</string>
+    <string name="image_load_failed">Could not read this image. Try a smaller image or another file.</string>
+    <string name="image_import_interrupted">Image import was interrupted. Try again.</string>
+    <string name="image_view_unavailable">The drawing area is not available for image placement.</string>
+    <string name="image_layer_unavailable">The destination layer is no longer available. Choose a layer and try again.</string>
+    <string name="image_layer_hidden">The destination layer is hidden. Show it or choose another layer.</string>
+    <string name="image_layer_locked">The destination layer is locked. Unlock it or choose another layer.</string>
+    <string name="image_limit">Image limit reached. Delete an image if the sketch has eight, or save and reopen to clear image undo history.</string>
+</resources>

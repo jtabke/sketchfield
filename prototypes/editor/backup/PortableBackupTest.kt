@@ -4,6 +4,8 @@ import org.junit.Assert.*
 import org.junit.Rule
 import org.junit.Test
 import org.junit.rules.TemporaryFolder
+import org.sketchfield.core.document.ImageAsset
+import org.sketchfield.core.document.ImageBounds
 import org.sketchfield.core.document.StrokeDocument
 import org.sketchfield.core.document.StrokeEraser
 import org.sketchfield.core.ink.BasicPen
@@ -75,7 +77,7 @@ class PortableBackupTest {
             buf.edit()
             buf.putInt(bytes.size - 4, CRC32().apply { update(bytes, 0, bytes.size - 4) }.value.toInt())
         }
-        val unknown = altered { putInt(4, 3) }
+        val unknown = altered { putInt(4, 99) }
         assertThrows(Draft0.UnsupportedVersion::class.java) { PortableBackup.restore(copy) { unknown.inputStream() } }
         for (bad in listOf(good.copyOf(0), good.copyOf(53), good.copyOf(good.size - 1), good + 0,
             good.copyOf().apply { this[lastIndex]++ }, altered { putInt(0, 12) },
@@ -126,6 +128,45 @@ class PortableBackupTest {
         assertEquals(size, reopened.size)
         assertEquals(setOf(2), reopened.breaks)
         assertEquals(ramp, reopened.samples)
+    }
+
+    @Test fun imageBackupKeepsGeometryAssetsLayersAndEditableSamples() {
+        val doc = StrokeDocument()
+        doc.addLayer("Photo markup")
+        val layer = doc.activeLayerId
+        val encoded = byteArrayOf(1, 4, 5, 9) // The portable core treats the raster as opaque bytes.
+        val image = doc.addImage(layer, ImageAsset(16, 8, encoded), ImageBounds(0.0, 0.0, 80.0, 40.0))
+        doc.addStroke(ramp)
+        val moved = ImageBounds(10.0, 5.0, 130.0, 65.0)
+        doc.moveImage(image.id, moved)
+        doc.setLayerLocked(layer, true)
+        val backup = ByteArrayOutputStream()
+        PortableBackup.export(doc.snapshot(), { backup.toByteArray().inputStream() }, { backup })
+        val bytes = backup.toByteArray()
+        assertEquals(4, ByteBuffer.wrap(bytes).getInt(4))
+        val copy = temp.newFolder().toPath()
+        val invalidLength = bytes.copyOf().also { malformed ->
+            ByteBuffer.wrap(malformed).apply {
+                putInt(bytes.size - 8 - encoded.size, ImageAsset.MAX_BYTES + 1)
+                putInt(bytes.size - 4, CRC32().apply { update(malformed, 0, bytes.size - 4) }.value.toInt())
+            }
+        }
+        assertThrows(IOException::class.java) { PortableBackup.restore(copy) { invalidLength.inputStream() } }
+        assertNull(Checkpoint.recover(copy))
+        assertEquals(doc.revision, PortableBackup.restore(copy) { bytes.inputStream() })
+        val reopened = Checkpoint.recover(copy)!!
+        assertEquals(doc.layers, reopened.layers)
+        val restored = reopened.images.single()
+        assertEquals(image.id, restored.id)
+        assertEquals(layer, restored.layerId)
+        assertEquals(moved, restored.bounds)
+        assertArrayEquals(encoded, restored.asset.copyBytes())
+        assertEquals(ramp, reopened[0].samples)
+        assertEquals(layer, reopened[0].layerId)
+        assertNull(reopened.editableImage(image.id))
+        reopened.setLayerLocked(layer, false)
+        reopened.selectLayer(layer)
+        assertEquals(doc.snapshot().nextId, reopened.addStroke(farDot).id)
     }
 
     @Test fun oversizedSavedSnapshotDoesNotOpenTheDestination() {

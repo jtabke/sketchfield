@@ -49,9 +49,13 @@ internal object PortableBackup {
         return doc.snapshot()
     }
 
-    fun restore(copyDirectory: Path, readSource: () -> InputStream): Long {
+    fun restore(copyDirectory: Path, readSource: () -> InputStream): Long =
+        restore(copyDirectory, validate = {}, readSource)
+
+    fun restore(copyDirectory: Path, validate: (StrokeDocument.Snapshot) -> Unit, readSource: () -> InputStream): Long {
         if (Files.exists(copyDirectory.resolve(PrototypeCheckpoint.NAME))) throw Occupied()
         val snapshot = readForRestore(readSource)
+        validate(snapshot)
         Files.createDirectories(copyDirectory)
         // Null base also checks absence UNDER the writer lock. An occupied or unreadable copy
         // cannot be replaced even if it appeared while the picker or the provider was open.

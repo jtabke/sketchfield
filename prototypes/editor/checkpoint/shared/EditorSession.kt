@@ -150,9 +150,15 @@ internal class EditorSession(
                 if (pending.size >= maxEdits) return@admit false
                 cost = 1 + 3 * 8L + 4 // Effect, base/end/allocator and row count.
                 cost += 8L * delta.removed.size
+                delta.layers?.forEach { cost += 12L + 3L * it.name.length }
+                delta.images?.let { images ->
+                    cost += 8L * images.delete.size
+                    for (image in images.upsert) cost += Draft0.IMAGE_HEADER_BYTES.toLong() + image.asset.byteCount
+                }
                 if (cost > maxBytes - bytes) return@admit false
                 for (row in delta.touched) {
                     cost += 2 * 8L + 13 + 28L * row.stroke.samples.size + 4L * row.stroke.breaks.size // ID, order, size and samples.
+                    if (row.stroke.layerId != org.sketchfield.core.document.DocumentLayer.BASE_ID) cost += 8L
                     if (cost > maxBytes - bytes) return@admit false
                 }
                 true

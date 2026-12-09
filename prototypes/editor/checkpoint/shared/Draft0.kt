@@ -1,5 +1,9 @@
 package org.sketchfield.prototype.checkpoint
 
+import org.sketchfield.core.document.DocumentImage
+import org.sketchfield.core.document.DocumentLayer
+import org.sketchfield.core.document.ImageAsset
+import org.sketchfield.core.document.ImageBounds
 import org.sketchfield.core.document.Stroke
 import org.sketchfield.core.document.StrokeDocument
 import org.sketchfield.core.ink.StrokeSample
@@ -23,6 +27,8 @@ internal object Draft0 {
     private const val DRAFT = 0
     private const val STYLED_DRAFT = 1 // Adds brush size and contour breaks; no change to pressure samples.
     private const val COLOR_DRAFT = 2 // Adds brush behavior and opaque base color.
+    private const val LAYER_DRAFT = 3 // Stores the stack and each stroke's layer.
+    private const val IMAGE_DRAFT = 4 // Adds bounded image records after the ink.
     private const val SAMPLE_BYTES = 8 + 8 + 8 + 4 // x, y, time, pressure (big endian).
     const val MAX_STROKES = 20_000
     const val MAX_SAMPLES = 1_000_000 // Total across all strokes, not per record.
@@ -45,6 +51,8 @@ internal object Draft0 {
         val out = DataOutputStream(CheckedOutputStream(raw, crc).buffered())
         out.writeInt(MAGIC)
         val version = when {
+            snapshot.images.isNotEmpty() -> IMAGE_DRAFT
+            snapshot.layers != DocumentLayer.DEFAULT -> LAYER_DRAFT
             snapshot.strokes.any { it.style != InkStyle.PEN || it.color != InkColor.BLACK } -> COLOR_DRAFT
             snapshot.strokes.any { it.size != PenSize.MEDIUM || it.breaks.isNotEmpty() } -> STYLED_DRAFT
             else -> DRAFT
@@ -52,6 +60,14 @@ internal object Draft0 {
         out.writeInt(version)
         out.writeLong(snapshot.revision)
         out.writeLong(snapshot.nextId)
+        if (version >= LAYER_DRAFT) {
+            out.writeInt(snapshot.layers.size)
+            for (layer in snapshot.layers) {
+                out.writeLong(layer.id)
+                out.writeUTF(layer.name)
+                out.writeByte((if (layer.visible) 1 else 0) or (if (layer.locked) 2 else 0))
+            }
+        }
         val count = snapshot.strokes.size
         if (count > MAX_STROKES) throw StrokeLimitExceeded()
         out.writeInt(count)
@@ -61,6 +77,7 @@ internal object Draft0 {
             if (n !in 1..remaining) throw IOException("Prototype sample count outside limit")
             remaining -= n
             out.writeLong(stroke.id)
+            if (version >= LAYER_DRAFT) out.writeLong(stroke.layerId)
             out.writeInt(n)
             if (version >= STYLED_DRAFT) {
                 out.writeByte(stroke.size.wire)
@@ -77,6 +94,10 @@ internal object Draft0 {
                 out.writeLong(p.timeMs)
                 out.writeFloat(p.pressure)
             }
+        }
+        if (version >= IMAGE_DRAFT) {
+            out.writeInt(snapshot.images.size)
+            snapshot.images.forEach { writeImage(out, it) }
         }
         out.flush()
         out.writeInt(crc.value.toInt()) // Payload CRC for the independent reader.
@@ -107,9 +128,20 @@ internal object Draft0 {
         val input = DataInputStream(CheckedInputStream(raw.buffered(), crc))
         if (input.readInt() != MAGIC) throw IOException("Not a prototype checkpoint")
         val version = input.readInt()
-        if (version !in DRAFT..COLOR_DRAFT) throw UnsupportedVersion(version)
+        if (version !in DRAFT..IMAGE_DRAFT) throw UnsupportedVersion(version)
         val revision = input.readLong()
         val nextId = input.readLong()
+        val layers = if (version >= LAYER_DRAFT) {
+            val n = input.readInt()
+            require(n in 1..DocumentLayer.LIMIT)
+            List(n) {
+                val id = input.readLong()
+                val title = input.readUTF()
+                val flags = input.readUnsignedByte()
+                require(flags in 0..3)
+                DocumentLayer(id, title, flags and 1 != 0, flags and 2 != 0)
+            }
+        } else DocumentLayer.DEFAULT
         val count = input.readInt()
         if (count !in 0..MAX_STROKES) throw IOException("Invalid prototype stroke count: $count")
         var remaining = MAX_SAMPLES
@@ -117,6 +149,7 @@ internal object Draft0 {
         val batch = ByteBuffer.allocate(DEFAULT_BUFFER_SIZE)
         repeat(count) {
             val id = input.readLong()
+            val layer = if (version >= LAYER_DRAFT) input.readLong() else DocumentLayer.BASE_ID
             val n = input.readInt()
             if (n !in 1..remaining) throw IOException("Invalid prototype sample count: $n")
             remaining -= n
@@ -147,11 +180,47 @@ internal object Draft0 {
                 repeat(points) { samples.add(StrokeSample(batch.double, batch.double, batch.long, batch.float)) }
                 left -= points
             }
-            strokes.add(Stroke(id, samples, size, breaks, style, color)) // Recompute ink bounds; do not persist derived geometry.
+            strokes.add(Stroke(id, samples, size, breaks, style, color, layer)) // Recompute ink bounds; do not persist derived geometry.
         }
+        val images = if (version >= IMAGE_DRAFT) {
+            val n = input.readInt()
+            require(n in 1..ImageAsset.MAX_IMAGES)
+            List(n) { readImage(input) }
+        } else emptyList()
         val payloadCrc = crc.value.toInt()
         if (input.readInt() != payloadCrc) throw IOException("Prototype checkpoint checksum mismatch")
         if (input.read() != -1) throw IOException("Trailing data in prototype checkpoint")
-        return StrokeDocument(revision, nextId, strokes)
+        return StrokeDocument(revision, nextId, strokes, layers, images)
+    }
+
+    const val IMAGE_HEADER_BYTES = 2 * 8 + 4 * 8 + 3 * 4
+
+    fun writeImage(out: DataOutputStream, image: DocumentImage) {
+        out.writeLong(image.id)
+        out.writeLong(image.layerId)
+        with(image.bounds) {
+            out.writeDouble(left)
+            out.writeDouble(top)
+            out.writeDouble(right)
+            out.writeDouble(bottom)
+        }
+        with(image.asset) {
+            out.writeInt(width)
+            out.writeInt(height)
+            out.writeInt(byteCount)
+            writeTo(out)
+        }
+    }
+
+    fun readImage(input: DataInputStream): DocumentImage {
+        val id = input.readLong()
+        val layer = input.readLong()
+        val bounds = ImageBounds(input.readDouble(), input.readDouble(), input.readDouble(), input.readDouble())
+        val width = input.readInt()
+        val height = input.readInt()
+        val n = input.readInt()
+        require(n in 1..ImageAsset.MAX_BYTES)
+        val bytes = ByteArray(n).also(input::readFully)
+        return DocumentImage(id, layer, ImageAsset(width, height, bytes), bounds)
     }
 }

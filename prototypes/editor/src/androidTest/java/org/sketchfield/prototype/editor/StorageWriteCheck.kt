@@ -40,11 +40,13 @@ internal fun assertExact(label: String, expected: StrokeDocument.Snapshot, recov
     val actual = recovered.snapshot()
     if (expectEmptyHistory) check(!recovered.canUndo && !recovered.canRedo)
     check(expected.revision == actual.revision && expected.nextId == actual.nextId &&
-        expected.strokes.size == actual.strokes.size) { "$label: revision, allocator or stroke count differs" }
+        expected.strokes.size == actual.strokes.size && expected.layers == actual.layers) {
+        "$label: revision, allocator, stroke count or layer stack differs"
+    }
     for ((index, want) in expected.strokes.withIndex()) {
         val got = actual.strokes[index]
         check(got.id == want.id && got.samples.size == want.samples.size && got.size == want.size &&
-            got.style == want.style && got.color == want.color && got.breaks == want.breaks) {
+            got.style == want.style && got.color == want.color && got.breaks == want.breaks && got.layerId == want.layerId) {
             "$label: identity, samples, brush metadata or contours of stroke $index differ"
         }
         for ((j, a) in want.samples.withIndex()) {

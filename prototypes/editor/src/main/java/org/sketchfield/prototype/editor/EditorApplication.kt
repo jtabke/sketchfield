@@ -40,7 +40,7 @@ open class EditorApplication : Application() {
             recover = {
                 val doc = PrototypeCheckpoint.recover(directory)
                 if (doc == null && sheet == Sheet.RECOVERED) throw IOException("No restored copy")
-                doc
+                doc?.also { ImageRaster.prepare(it.images) }
             },
             save = { base, capture -> PrototypeCheckpoint.save(directory, base, capture) })
     }

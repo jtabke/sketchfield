@@ -3,17 +3,25 @@ package org.sketchfield.prototype.editor
 import android.app.Activity
 import android.app.AlertDialog
 import android.content.ActivityNotFoundException
+import android.content.ClipboardManager
+import android.content.ContentResolver
 import android.content.Intent
+import android.net.Uri
 import android.os.Bundle
 import android.os.Build
+import android.view.Gravity
 import android.view.Menu
+import android.view.MotionEvent
 import android.view.View
 import android.view.ViewTreeObserver
 import android.view.WindowInsetsController
 import android.widget.PopupMenu
+import android.widget.PopupWindow
 import android.widget.Toast
 import java.io.FileDescriptor
 import java.io.PrintWriter
+import java.lang.ref.WeakReference
+import org.sketchfield.core.document.ImageAsset
 import org.sketchfield.core.document.StrokeDocument
 import org.sketchfield.core.ink.PenSize
 import org.sketchfield.core.ink.InkStyle
@@ -32,13 +40,19 @@ open class EditorActivity : Activity() {
 
     private var picker = 0
     private var selectedExport: SavedExport? = null
+    private var imageLayer = 0L // Retain the requested destination across the picker, never pick another layer.
+    private var loadingImage = false
+    private var pendingImage: ImageAsset? = null
     private lateinit var sheet: EditorPane
     private lateinit var toolbar: EditorToolbar
     private lateinit var overview: View
     private lateinit var undo: View
     private lateinit var drawingTool: View
+    private lateinit var layers: View
     private var attachment: Attachment? = null
     private var namedViewPending = true
+    private var layerPanel: LayerPanel? = null
+    private var layerPopup: PopupWindow? = null
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -54,7 +68,11 @@ open class EditorActivity : Activity() {
         overview.setOnClickListener { sheet.overview() }
         undo = findViewById(R.id.undo)
         drawingTool = findViewById(R.id.drawing_tool)
-        drawingTool.setOnClickListener(::showToolMenu)
+        drawingTool.setOnClickListener { if (sheet.page.imageSelection.enabled) setImageMode(false) else showToolMenu(it) }
+        sheetView.addOnLayoutChangeListener { _, _, _, _, _, _, _, _, _ -> finishImageImport() }
+        layers = findViewById(R.id.layers)
+        if (trial != null) layers.visibility = View.GONE
+        layers.setOnClickListener { showLayers() }
         if (slot == Sheet.RECOVERED) toolbar.showRecoveredTitle()
         namedSketch?.let {
             sheet.page.eraseWithNib = savedInstanceState?.getBoolean(NIB_ERASER) == true
@@ -84,6 +102,8 @@ open class EditorActivity : Activity() {
         }
         savedInstanceState?.let { state ->
             picker = state.getInt("picker")
+            imageLayer = state.getLong("imageLayer")
+            if (state.getBoolean("imageInterrupted")) message(R.string.image_import_interrupted)
             val revision = state.getLong("exportRevision", -1L)
             if (revision >= 0) {
                 val region = state.getBundle("exportRegion")?.let {
@@ -97,6 +117,7 @@ open class EditorActivity : Activity() {
         findViewById<View>(R.id.more).setOnClickListener(::showMenu)
         if (namedSketch != null) (sheet as? EditorSheet)?.enableNamedInk()
         sheet.page.commitEdit = ::edit
+        sheet.page.onLayerBlocked = { Toast.makeText(this, R.string.layer_not_editable, Toast.LENGTH_SHORT).show() }
         toolbar.onRetry = { attachment?.retry() }
         undo.setOnClickListener { history(StrokeDocument::undo) }
     }
@@ -114,6 +135,30 @@ open class EditorActivity : Activity() {
                 add(R.string.sketchbook_return).setOnMenuItemClickListener { returnToSketchbook(); true }
             }
             if (trial == null) {
+                val doc = editor.document
+                if (doc != null) {
+                    val ready = picker == 0 && !loadingImage
+                    add(R.string.image_paste).apply {
+                        isEnabled = ready
+                        setOnMenuItemClickListener { pasteImage(); true }
+                    }
+                    add(R.string.image_insert).apply {
+                        isEnabled = ready
+                        setOnMenuItemClickListener { pick(INSERT_IMAGE); true }
+                    }
+                    val editing = sheet.page.imageSelection.enabled
+                    if (doc.hasImages || editing) {
+                        add(if (editing) R.string.image_done else R.string.image_edit).setOnMenuItemClickListener {
+                            setImageMode(!editing)
+                            if (!editing) message(R.string.image_edit_help)
+                            true
+                        }
+                    }
+                    val selected = sheet.page.imageSelection.selected(doc)
+                    if (selected != null) add(R.string.image_delete).setOnMenuItemClickListener {
+                        history { it.deleteImage(selected.id) }; true
+                    }
+                }
                 val transfers = app.backups
                 val revision = editor.document?.revision?.takeIf { editor.status == Status.SAVED }
                 val ready = !transfers.busy && picker == 0
@@ -144,6 +189,36 @@ open class EditorActivity : Activity() {
         }
         showSheetPopup(popup)
     }
+
+    private fun showLayers() {
+        val document = sheet.page.document ?: return
+        if (isFinishing || isDestroyed || layerPopup != null) return
+        val gap = resources.getDimensionPixelSize(R.dimen.layer_popover_gap)
+        val width = minOf(resources.getDimensionPixelSize(R.dimen.layer_popover_width), layers.rootView.width - 2 * gap)
+        if (width <= 0) return
+        val panel = LayerPanel(this, document, ::history, ::closeLayers)
+        val popup = PopupWindow(panel, width, resources.getDimensionPixelSize(R.dimen.layer_popover_height), true).apply {
+            setBackgroundDrawable(getDrawable(R.drawable.layer_popover_background))
+            isOutsideTouchable = true
+            animationStyle = 0
+            height = minOf(height, getMaxAvailableHeight(layers, gap, false))
+            setOnDismissListener {
+                layerPopup = null
+                layerPanel = null
+                panel.dismissMenus()
+                layers.isActivated = false
+                sheet.menuVisible(false)
+            }
+        }
+        if (popup.height <= 0) return
+        layerPanel = panel
+        layerPopup = popup
+        layers.isActivated = true
+        sheet.menuVisible(true)
+        popup.showAsDropDown(layers, 0, gap, Gravity.START)
+    }
+
+    private fun closeLayers() { layerPopup?.dismiss() }
 
     private fun showToolMenu(anchor: View) {
         if (!drawingTool.isEnabled || namedSketch == null || attachment?.document == null) return
@@ -240,6 +315,96 @@ open class EditorActivity : Activity() {
         dialog.show()
     }
 
+    private fun message(label: Int) = Toast.makeText(this, label, Toast.LENGTH_LONG).show()
+
+    private fun checkImageDestination(doc: StrokeDocument?, layerId: Long): Boolean {
+        val layer = doc?.layer(layerId)
+        val reason = when {
+            layer == null -> R.string.image_layer_unavailable
+            !layer.visible -> R.string.image_layer_hidden
+            layer.locked -> R.string.image_layer_locked
+            !doc.canAddImage -> R.string.image_limit
+            else -> return true
+        }
+        message(reason)
+        return false
+    }
+
+    private fun pasteImage() {
+        val doc = sheet.page.document ?: return
+        val layerId = doc.activeLayerId
+        if (!checkImageDestination(doc, layerId)) return
+        val clip = getSystemService(ClipboardManager::class.java)?.primaryClip
+        val uri = clip?.let { data ->
+            (0 until data.itemCount).firstNotNullOfOrNull { index ->
+                data.getItemAt(index).uri?.takeIf { it.scheme == ContentResolver.SCHEME_CONTENT }
+            }
+        }
+        if (uri == null) message(R.string.image_clipboard_empty)
+        else loadImage(uri, layerId, R.string.image_clipboard_failed)
+    }
+
+    private fun loadImage(uri: Uri, layerId: Long, error: Int) {
+        imageLayer = layerId
+        loadingImage = true
+        val activity = WeakReference(this)
+        ImageImports.load(contentResolver, uri) { result -> activity.get()?.receiveImage(result, error) }
+    }
+
+    private fun receiveImage(result: Result<ImageAsset>, error: Int) {
+        if (isDestroyed || isFinishing) return
+        pendingImage = result.getOrNull()
+        if (pendingImage == null) {
+            loadingImage = false
+            message(error)
+        } else finishImageImport()
+    }
+
+    private fun finishImageImport() {
+        if (isFinishing || isDestroyed) return
+        val asset = pendingImage ?: return
+        val editor = attachment ?: return
+        val doc = sheet.page.document
+        if (doc == null && editor.status != Status.OPEN_FAILED) return
+        if (sheet.page.hasPenContact) return // Let the current stroke lift before selecting the image.
+        pendingImage = null
+        loadingImage = false
+        if (!checkImageDestination(doc, imageLayer)) return
+        val bounds = sheet.page.imageSelection.placement(asset) ?: run { message(R.string.image_view_unavailable); return }
+        sheet.cancelGesture()
+        var id: Long? = null
+        edit { id = it.addImage(imageLayer, asset, bounds).id }
+        if (id != null) {
+            setImageMode(true, id)
+            message(if (namedSketch != null) R.string.image_placed_pen else R.string.image_placed)
+        }
+    }
+
+    override fun dispatchTouchEvent(event: MotionEvent): Boolean {
+        val handled = super.dispatchTouchEvent(event)
+        if (pendingImage != null && (event.actionMasked == MotionEvent.ACTION_UP ||
+                event.actionMasked == MotionEvent.ACTION_POINTER_UP || event.actionMasked == MotionEvent.ACTION_CANCEL)) {
+            finishImageImport()
+        }
+        return handled
+    }
+
+    private fun setImageMode(enabled: Boolean, select: Long? = null) {
+        sheet.cancelGesture()
+        sheet.page.imageSelection.setEnabled(enabled, select)
+        syncImageTool()
+    }
+
+    private fun syncImageTool() {
+        if (namedSketch == null) return
+        val page = sheet.page
+        drawingTool.isActivated = page.imageSelection.enabled
+        if (page.imageSelection.enabled) {
+            drawingTool.contentDescription = getText(R.string.image_done)
+            drawingTool.tooltipText = drawingTool.contentDescription
+        } else toolbar.showNibTool(page.eraseWithNib, page.lineTool, page.partialErase)
+    }
+
     @Suppress("DEPRECATION") // Framework-only Activity, no Activity Result library in this APK.
     private fun pick(request: Int, revision: Long? = null) {
         val editor = attachment ?: return
@@ -259,6 +424,12 @@ open class EditorActivity : Activity() {
                 selectedExport = SavedExport(revision, sketch?.id?.toString(), region)
                 if (request == EXPORT_PNG) DocumentBackups.createPngPicker(revision)
                 else DocumentBackups.createPicker(revision)
+            }
+            INSERT_IMAGE -> {
+                val doc = sheet.page.document ?: return
+                if (loadingImage || !checkImageDestination(doc, doc.activeLayerId)) return
+                imageLayer = doc.activeLayerId
+                Intent(Intent.ACTION_OPEN_DOCUMENT).setType("image/*").addCategory(Intent.CATEGORY_OPENABLE)
             }
             RESTORE -> {
                 if (slot != Sheet.ORIGINAL || sketch != null) return
@@ -285,6 +456,8 @@ open class EditorActivity : Activity() {
             outState.putBoolean(SHAPE_HOLD, sheet.page.recognizeShapes)
         }
         outState.putInt("picker", picker)
+        outState.putLong("imageLayer", imageLayer)
+        outState.putBoolean("imageInterrupted", loadingImage)
         selectedExport?.let { selection ->
             outState.putLong("exportRevision", selection.revision)
             outState.putString("exportEntryId", selection.sketchId)
@@ -309,6 +482,11 @@ open class EditorActivity : Activity() {
         picker = 0 // Consume once, even on cancellation. The Activity need not be resumed yet.
         selectedExport = null
         val uri = data?.data
+        if (requestCode == INSERT_IMAGE) {
+            if (resultCode == RESULT_OK && uri != null) loadImage(uri, imageLayer, R.string.image_load_failed)
+            else if (resultCode != RESULT_CANCELED) message(R.string.picker_failed)
+            return
+        }
         val sketch = namedSketch
         when {
             resultCode == RESULT_CANCELED -> app.backups.report(getString(R.string.picker_canceled))
@@ -337,6 +515,7 @@ open class EditorActivity : Activity() {
         val before = sheet.page.document?.revision
         edit(change)
         sheet.page.redrawEdit(before)
+        layerPanel?.refresh()
     }
 
     private fun applyNamedView(): Boolean {
@@ -351,11 +530,20 @@ open class EditorActivity : Activity() {
     private fun render(editor: Attachment) {
         val document = editor.document
         val doc = document?.takeIf { applyNamedView() }
+        if (layerPanel?.let { it.document !== doc } == true) closeLayers()
+        val wasEditingImages = sheet.page.imageSelection.enabled
         sheet.display(doc)
+        if (wasEditingImages != sheet.page.imageSelection.enabled) syncImageTool()
+        layerPanel?.refresh()
         overview.isEnabled = doc != null
         undo.isEnabled = doc?.canUndo == true
         drawingTool.isEnabled = doc != null && namedSketch != null
+        layers.isEnabled = doc != null && layers.visibility == View.VISIBLE
         toolbar.display(if (document != null && doc == null) Status.OPENING else editor.status)
+        if (pendingImage != null && (doc != null || editor.status == Status.OPEN_FAILED)) {
+            // Session refresh can run inside attach or edit. Finish on the next owner turn.
+            findViewById<View>(R.id.sheet).post { finishImageImport() }
+        }
     }
 
     internal fun returnToSketchbook() {
@@ -405,6 +593,7 @@ open class EditorActivity : Activity() {
     }
 
     override fun onPause() {
+        closeLayers()
         (sheet as? EditorSheet)?.setEditorResumed(false)
         sheet.cancelGesture()
         attachment?.detach()
@@ -435,6 +624,7 @@ open class EditorActivity : Activity() {
         const val EXPORT = 10
         const val RESTORE = 11
         const val EXPORT_PNG = 13
+        const val INSERT_IMAGE = 14
     }
 }
 

@@ -11,7 +11,7 @@ import org.sketchfield.core.canvas.Viewport
 import org.sketchfield.core.document.StrokeDocument
 import org.sketchfield.prototype.backup.PortableBackup
 
-/** Render committed ink on the transfer worker, with no dependency on a live pane. */
+/** Render committed content on the transfer worker, with no dependency on a live pane. */
 internal object ViewPng {
     const val MIME = "image/png"
     private const val MAX_EDGE = 2048
@@ -55,11 +55,12 @@ internal object ViewPng {
                 canvas.scale(width.toFloat() / region.width, height.toFloat() / region.height)
                 canvas.clipRect(0f, 0f, region.width.toFloat(), region.height.toFloat())
                 val pen = CanvasPen(camera)
-                for (stroke in snapshot.strokes) {
-                    if (stroke.inkBounds.intersects(bounds.left, bounds.top, bounds.right, bounds.bottom)) {
-                        pen.draw(canvas, stroke)
-                    }
-                }
+                val raster = CanvasImages(camera)
+                replayScene(snapshot.layers, snapshot.images, snapshot.visibleStrokes(), { image ->
+                    if (image.bounds.intersects(bounds)) raster.drawForOutput(canvas, image)
+                }, { stroke ->
+                    if (stroke.inkBounds.intersects(bounds.left, bounds.top, bounds.right, bounds.bottom)) pen.draw(canvas, stroke)
+                })
                 if (readCreated().use { it.read() } != -1) throw PortableBackup.NotEmpty()
                 writeCreated().use {
                     if (!bitmap.compress(Bitmap.CompressFormat.PNG, 100, it)) throw IOException("PNG encoding failed")

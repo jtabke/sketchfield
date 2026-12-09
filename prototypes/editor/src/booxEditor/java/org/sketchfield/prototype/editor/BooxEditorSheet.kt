@@ -73,7 +73,7 @@ internal class BooxEditorSheet @JvmOverloads constructor(
             posts++
             p?.render(true)
         }) { stopped = "post-${it.javaClass.simpleName}"; release(); label() }
-        if (visible() && page.document != null && !navigating && !frameworkPen && preview == null && fallback == null) attach()
+        if (visible() && page.topDraft && !navigating && !frameworkPen && preview == null && fallback == null) attach()
     }
 
     private fun attach() {
@@ -180,6 +180,7 @@ internal class BooxEditorSheet @JvmOverloads constructor(
     @SuppressLint("ClickableViewAccessibility")
     override fun onTouchEvent(e: MotionEvent): Boolean {
         if (!visible() || page.document == null) return true
+        if (!page.topDraft) return page.touch(e)
         val action = e.actionMasked
         val idx = e.actionIndex
         val down = action == MotionEvent.ACTION_DOWN || action == MotionEvent.ACTION_POINTER_DOWN

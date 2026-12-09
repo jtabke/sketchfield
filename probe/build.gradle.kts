@@ -12,6 +12,7 @@ android {
 
     defaultConfig {
         applicationId = "org.sketchfield.probe"
+        testInstrumentationRunner = "org.sketchfield.probe.test.InputIntegrityCheck"
         minSdk = 29
         targetSdk = 34
         versionCode = 1

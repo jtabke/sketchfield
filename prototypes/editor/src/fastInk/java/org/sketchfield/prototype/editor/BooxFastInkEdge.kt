@@ -8,11 +8,31 @@ import com.onyx.android.sdk.api.device.epd.UpdateMode
 import com.onyx.android.sdk.device.Device
 import com.onyx.android.sdk.device.SDMDevice
 import com.onyx.android.sdk.pen.EpdPenManager
+import org.sketchfield.core.ink.InkStyle
+
+/** Native preview only: the document and Android finalizer keep the original InkStyle. */
+internal enum class BooxStrokeStyle(val sdkStyle: Int, val followsPressure: Boolean) {
+    BRUSH(EpdController.STROKE_STYLE_BRUSH, true),
+    FIXED_BRUSH(EpdController.STROKE_STYLE_BRUSH, false),
+    MARKER(EpdController.STROKE_STYLE_MARKER, false),
+    CHARCOAL(EpdController.STROKE_STYLE_CHARCOAL, true);
+
+    fun pressure(sample: Float) = if (followsPressure) sample.coerceIn(0f, 1f) else .5f
+
+    companion object {
+        fun from(style: InkStyle) = when (style) {
+            InkStyle.PEN -> BRUSH
+            InkStyle.FINELINER -> FIXED_BRUSH
+            InkStyle.HIGHLIGHTER -> MARKER
+            InkStyle.PENCIL -> CHARCOAL
+        }
+    }
+}
 
 internal interface DirectEdge {
-    // An edge may opt out if it cannot display an opaque paper-tinted preview.
+    // An edge may opt out if it does not support SDK Marker and Charcoal.
     val supportsDryMediaPreview: Boolean get() = true
-    fun start(host: View, width: Float, argb: Int)
+    fun start(host: View, width: Float, argb: Int, style: BooxStrokeStyle)
     fun first(host: View, x: Float, y: Float, width: Float, pressure: Float)
     fun point(host: View, x: Float, y: Float, pressure: Float)
     fun up()
@@ -44,10 +64,10 @@ internal fun sdkDirectSelection(): DirectSelection {
 
 internal class BooxDirectEdge : DirectEdge {
     private val pen = EpdPenManager()
-    override fun start(host: View, width: Float, argb: Int) {
+    override fun start(host: View, width: Float, argb: Int, style: BooxStrokeStyle) {
         pen.setHostView(host)
         pen.startDrawing()
-        pen.setStrokeStyle(EpdController.STROKE_STYLE_BRUSH)
+        pen.setStrokeStyle(style.sdkStyle)
         EpdPenManager.setStrokeColor(argb)
         EpdController.setStrokeWidth(width)
         pen.resumeDrawing()

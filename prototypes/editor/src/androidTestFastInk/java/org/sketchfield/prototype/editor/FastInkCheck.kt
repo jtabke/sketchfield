@@ -98,11 +98,13 @@ class FastInkCheck : Instrumentation() {
         var failPoint = false
         var started = false
         val colors = mutableListOf<Int>()
+        val styles = mutableListOf<BooxStrokeStyle>()
         var width = 0f
-        override fun start(host: View, width: Float, argb: Int) {
+        override fun start(host: View, width: Float, argb: Int, style: BooxStrokeStyle) {
             check(!started && host is BooxSceneSurface && host.hasWindowFocus() && width > 0f)
             this.width = width
             colors.add(argb)
+            styles.add(style)
             started = true
             calls.add("start")
         }
@@ -256,7 +258,7 @@ class FastInkCheck : Instrumentation() {
                 // BaseDevice. This can detect a missing runtime dependency, not a working panel.
                 check(sdkDirectSelection().capability == "unsupported-BaseDevice")
                 BooxDirectEdge().apply {
-                    start(sheet, 4f, Color.BLACK); first(sheet, 90f, 110f, 4f, 0.25f)
+                    start(sheet, 4f, Color.BLACK, BooxStrokeStyle.BRUSH); first(sheet, 90f, 110f, 4f, 0.25f)
                     point(sheet, 100f, 110f, 0.75f); up(); pause(); stop()
                 }
             }
@@ -266,7 +268,7 @@ class FastInkCheck : Instrumentation() {
                 tip(sheet, down, MotionEvent.ACTION_DOWN, 90f, 110f, pressure = 0.25f)
                 dispatch(sheet, down, MotionEvent.ACTION_MOVE, MotionEvent.TOOL_TYPE_STYLUS,
                     listOf(110f to 110f), batchX = 140f, pressure = 0.5f, batchPressure = 1.25f)
-                check(edge.colors.single() == Color.BLACK && edge.width == 4f)
+                check(edge.styles.single() == BooxStrokeStyle.BRUSH && edge.colors.single() == Color.BLACK && edge.width == 4f)
                 check(edge.calls == listOf("start", "first:90.0", "point:110.0", "point:140.0"))
                 check(sheet.page.document?.strokeCount == 0)
                 sheet.viewTreeObserver.addOnPreDrawListener(object : ViewTreeObserver.OnPreDrawListener {
@@ -340,6 +342,7 @@ class FastInkCheck : Instrumentation() {
                 tip(sheet, at, MotionEvent.ACTION_UP, 140f, 140f, pressure = .9f)
                 check(edge.calls == listOf("start", "first:90.0", "point:140.0", "up"))
                 check(edge.colors.last() == (0xff000000.toInt() or org.sketchfield.core.ink.InkColor.RED.rgb))
+                check(edge.styles.last() == BooxStrokeStyle.FIXED_BRUSH)
                 check(edge.width == 2.6f && edge.pressures.takeLast(2) == listOf(.5f, .5f))
                 check(sheet.page.document!![0].samples.map { it.pressure } == listOf(.1f, .9f))
             }
@@ -350,9 +353,9 @@ class FastInkCheck : Instrumentation() {
             main { editor.findViewById<View>(R.id.undo).performClick() }
             waitSaved(editor)
             ready(sheet)
-            for ((style, width, preview) in listOf(
-                Triple(InkStyle.HIGHLIGHTER, 14f, 0xffebbabe.toInt()),
-                Triple(InkStyle.PENCIL, 2.2f, 0xffe0979d.toInt()),
+            for ((style, width, nativeBrush) in listOf(
+                Triple(InkStyle.HIGHLIGHTER, 14f, BooxStrokeStyle.MARKER),
+                Triple(InkStyle.PENCIL, 2.2f, BooxStrokeStyle.CHARCOAL),
             )) {
                 main {
                     edge.calls.clear()
@@ -362,8 +365,10 @@ class FastInkCheck : Instrumentation() {
                     tip(sheet, at, MotionEvent.ACTION_MOVE, 140f, 140f, pressure = .7f)
                     tip(sheet, at, MotionEvent.ACTION_UP, 140f, 140f, pressure = .9f)
                     check(edge.calls == listOf("start", "first:90.0", "point:140.0", "up"))
-                    check(edge.width == width && edge.colors.last() == preview)
-                    check(edge.pressures.takeLast(2) == listOf(.5f, .5f))
+                    check(edge.width == width && edge.styles.last() == nativeBrush)
+                    check(edge.colors.last() == (0xff000000.toInt() or InkColor.RED.rgb))
+                    val previewPressure = if (style == InkStyle.PENCIL) listOf(.1f, .7f) else listOf(.5f, .5f)
+                    check(edge.pressures.takeLast(2) == previewPressure)
                     val saved = sheet.page.document!![0]
                     check(saved.style == style && saved.color == InkColor.RED)
                     check(saved.samples.map { it.pressure } == listOf(.1f, .7f, .9f))
@@ -861,7 +866,9 @@ class FastInkCheck : Instrumentation() {
     private fun click(label: String) {
         var target: AccessibilityNodeInfo? = null
         awaitNode {
-            if (!it.text?.toString().equals(label, ignoreCase = true) || !it.isVisibleToUser) return@awaitNode false
+            val matches = it.text?.toString().equals(label, ignoreCase = true) ||
+                it.contentDescription?.toString().equals(label, ignoreCase = true)
+            if (!matches || !it.isVisibleToUser) return@awaitNode false
             var node: AccessibilityNodeInfo? = it
             while (node != null && !node.isClickable) node = node.parent
             target = node?.takeIf { button -> button.isEnabled && button.isVisibleToUser }

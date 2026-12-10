@@ -42,8 +42,9 @@ private class DirectPen(private val sheet: EditorSheet, private val selection: D
     private var lastSentX = 0f
     private var lastSentY = 0f
     private var needsUp = false
-    private data class Brush(val width: Float, val argb: Int, val style: InkStyle)
+    private data class Brush(val width: Float, val argb: Int, val style: BooxStrokeStyle)
     private var sessionBrush: Brush? = null
+    private var lastNativeBrush: BooxStrokeStyle? = null
     private var capInset = 0f
     private val visible = Rect()
     private val origin = IntArray(2)
@@ -166,8 +167,8 @@ private class DirectPen(private val sheet: EditorSheet, private val selection: D
             val size = sheet.page.penSize
             val style = sheet.page.penStyle
             val width = (BasicPen.width(0.5f, size, style) * scale).toFloat()
-            val color = firmwarePreviewColor(sheet.page.inkColor.rgb, style)
-            val brush = Brush(width, color, style)
+            val color = 0xff000000.toInt() or sheet.page.inkColor.rgb
+            val brush = Brush(width, color, BooxStrokeStyle.from(style))
             capInset = (BasicPen.width(1f, size, style) * scale / 2).toFloat()
             if (active && sessionBrush != brush) release("brush-changed")
             val rejection = when {
@@ -240,7 +241,8 @@ private class DirectPen(private val sheet: EditorSheet, private val selection: D
             active = true // Own cleanup even if START partially succeeds.
             sessionBrush = brush
             starts++
-            if (!request("start") { pen.start(host, width, brush.argb) }) { release("start-error"); return }
+            if (!request("start") { pen.start(host, width, brush.argb, brush.style) }) { release("start-error"); return }
+            lastNativeBrush = brush.style
         }
         val x = batch.x(0)
         val y = batch.y(0)
@@ -258,7 +260,7 @@ private class DirectPen(private val sheet: EditorSheet, private val selection: D
     }
 
     private fun previewPressure(input: Float) =
-        if (sessionBrush?.style == InkStyle.PEN) input.coerceIn(0f, 1f) else .5f
+        checkNotNull(sessionBrush).style.pressure(input)
 
     private fun sendBatch(lift: Boolean, start: Int = 0) {
         val pen = edge ?: return
@@ -296,7 +298,7 @@ private class DirectPen(private val sheet: EditorSheet, private val selection: D
         val interruptedTrack = contact || why == "lift-not-committed"
         // A normal highlighter handoff repairs only the committed stroke. Layout changes and
         // interrupted contacts still require the whole-sheet recovery path.
-        preferRegionalRepaint = !interruptedTrack && why == "idle" && sessionBrush?.style == InkStyle.HIGHLIGHTER
+        preferRegionalRepaint = !interruptedTrack && why == "idle" && sessionBrush?.style == BooxStrokeStyle.MARKER
         // Attempt every cleanup step after failure. Never send another point or penUp on cancel.
         endTrack()
         request("pause") { pen.pause() }
@@ -338,7 +340,7 @@ private class DirectPen(private val sheet: EditorSheet, private val selection: D
         " epoch=$epoch active=$active contact=$contact frameReady=${scene?.ready == true} reason=$reason failure=${failed ?: "none"}" +
         " scenePosts=${scene?.posts ?: 0} partialPosts=${scene?.partialRequests ?: 0}" +
         " startReq=$starts moveToReq=$firsts quadReq=$points upReq=$ups stopReq=$stops" +
-        " fallbackTips=$fallbackTips" +
+        " fallbackTips=$fallbackTips nativeBrush=${lastNativeBrush ?: "none"}" +
         " androidLifts=$androidLifts finalOwner=android panel=unverified" +
         (scene?.retained?.let {
             " retainedReady=${scene.retainedReady} retainedSteps=${it.steps} retainedBuilds=${it.builds}" +
@@ -348,18 +350,6 @@ private class DirectPen(private val sheet: EditorSheet, private val selection: D
     private companion object {
         const val TAG = "SketchfieldDirectPen"
 
-        // The firmware brush is opaque. Approximate the live tint on white paper; the document
-        // still saves the requested color, opacity behavior and raw samples for exact replay.
-        fun firmwarePreviewColor(rgb: Int, style: InkStyle): Int {
-            val alpha = when (style) {
-                InkStyle.HIGHLIGHTER -> HIGHLIGHTER_ALPHA
-                InkStyle.PENCIL -> pencilAlpha(.5f)
-                else -> 255
-            }
-            fun paper(channel: Int) = (channel * alpha + 255 * (255 - alpha) + 127) / 255
-            return 0xff000000.toInt() or (paper(rgb shr 16 and 255) shl 16) or
-                (paper(rgb shr 8 and 255) shl 8) or paper(rgb and 255)
-        }
         // Keep firmware ownership through short pauses in handwriting. This is a tuning
         // candidate, not a measured pen or panel latency.
         const val IDLE_HANDOFF_MS = 350L

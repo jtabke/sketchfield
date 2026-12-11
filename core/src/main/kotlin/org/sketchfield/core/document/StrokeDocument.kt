@@ -63,6 +63,7 @@ class StrokeDocument() {
     var activeLayerId: Long = DocumentLayer.BASE_ID
         private set
     private var ranks = mapOf(DocumentLayer.BASE_ID to 0)
+    private var visibleRanks = mapOf(DocumentLayer.BASE_ID to 0)
     val activeLayer: DocumentLayer get() = if (layers.size == 1) layers[0] else layers[ranks.getValue(activeLayerId)]
     val canEditActive: Boolean get() = activeLayer.visible && !activeLayer.locked
     val flatVisible: Boolean get() = layers.size == 1 && layers[0].visible
@@ -117,10 +118,21 @@ class StrokeDocument() {
             return doc
         }
 
-        private fun inLayerOrder(strokes: List<Stroke>, layers: List<DocumentLayer>): List<Stroke> {
+        private fun inLayerOrder(
+            strokes: List<Stroke>,
+            layers: List<DocumentLayer>,
+            cachedVisibleRanks: Map<Long, Int>? = null,
+        ): List<Stroke> {
             if (layers.size == 1) return if (layers[0].visible) strokes else emptyList()
-            val rank = layers.mapIndexedNotNull { i, layer -> if (layer.visible) layer.id to i else null }.toMap()
-            return strokes.filter { it.layerId in rank }.sortedBy { rank.getValue(it.layerId) }
+            val rank = cachedVisibleRanks ?: layers.mapIndexedNotNull { i, layer -> if (layer.visible) layer.id to i else null }.toMap()
+            if (rank.isEmpty() || strokes.isEmpty()) return emptyList()
+            val out = ArrayList<Stroke>(strokes.size)
+            for (i in strokes.indices) {
+                val s = strokes[i]
+                if (s.layerId in rank) out.add(s)
+            }
+            if (out.size > 1) out.sortWith(compareBy { rank.getValue(it.layerId) })
+            return out
         }
     }
 
@@ -158,10 +170,10 @@ class StrokeDocument() {
         spatial.query(left, top, right, bottom)
             ?: strokes.filter { it.inkBounds.intersects(left, top, right, bottom) }
 
-    fun visibleStrokes(): List<Stroke> = inLayerOrder(strokes, layers)
+    fun visibleStrokes(): List<Stroke> = inLayerOrder(strokes, layers, visibleRanks)
 
     fun visibleStrokesIn(left: Double, top: Double, right: Double, bottom: Double): List<Stroke> =
-        inLayerOrder(strokesIn(left, top, right, bottom), layers)
+        inLayerOrder(strokesIn(left, top, right, bottom), layers, visibleRanks)
 
     fun isAboveActive(id: Long): Boolean = ranks.getValue(id) > ranks.getValue(activeLayerId)
 
@@ -237,6 +249,7 @@ class StrokeDocument() {
         require(next.size in 1..DocumentLayer.LIMIT && next.map { it.id }.toSet().size == next.size)
         layers = Collections.unmodifiableList(ArrayList(next))
         ranks = next.mapIndexed { i, layer -> layer.id to i }.toMap()
+        visibleRanks = next.mapIndexedNotNull { i, layer -> if (layer.visible) layer.id to i else null }.toMap()
         if (preferred in ranks) activeLayerId = checkNotNull(preferred)
         if (activeLayerId !in ranks) activeLayerId = next.last().id
     }

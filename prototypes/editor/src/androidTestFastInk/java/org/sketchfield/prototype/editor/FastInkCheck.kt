@@ -376,10 +376,8 @@ class FastInkCheck : Instrumentation() {
                 waitSaved(editor)
                 ready(sheet)
                 main {
-                    if (style == InkStyle.HIGHLIGHTER) {
-                        val region = checkNotNull(edge.lastRepaint)
-                        check(region.contains(90, 140) && region.contains(140, 140) && region.width() < sheet.width)
-                    } else check(edge.lastRepaint == null)
+                    val region = checkNotNull(edge.lastRepaint)
+                    check(region.contains(90, 140) && region.contains(140, 140) && region.width() < sheet.width)
                 }
                 val replayed = surfacePixel(sheet, 115, 140)
                 check(Color.red(replayed) > Color.blue(replayed) + 25)
@@ -440,7 +438,7 @@ class FastInkCheck : Instrumentation() {
             main {
                 edge.calls.clear()
                 val at = SystemClock.uptimeMillis()
-                // A palm arrives at index zero. The stylus has moved to index one.
+                // A palm arrives at index zero. The stylus has moved to index one and keeps firmware ink.
                 tip(sheet, at, MotionEvent.ACTION_DOWN, 90f, 140f)
                 dispatch(sheet, at, MotionEvent.ACTION_POINTER_DOWN, MotionEvent.TOOL_TYPE_FINGER,
                     listOf(410f to 250f, 90f to 140f), palmFirst = true)
@@ -450,7 +448,25 @@ class FastInkCheck : Instrumentation() {
                     listOf(425f to 250f, 120f to 140f), palmFirst = true)
                 tip(sheet, at, MotionEvent.ACTION_UP, 140f, 140f)
                 check(sheet.page.document!!.singleStrokeXs() == listOf(90.0, 90.0, 110.0, 120.0, 140.0))
-                check(edge.calls == listOf("start", "first:90.0", "up", "pause", "stop"))
+                check(edge.calls == listOf("start", "first:90.0", "point:110.0", "point:120.0", "point:140.0", "up"))
+                editor.findViewById<View>(R.id.undo).performClick()
+            }
+            waitSaved(editor)
+            ready(sheet)
+            main {
+                edge.calls.clear()
+                val at = SystemClock.uptimeMillis()
+                // A palm is already resting on screen before the stylus touches down.
+                dispatch(sheet, at, MotionEvent.ACTION_DOWN, MotionEvent.TOOL_TYPE_FINGER, listOf(410f to 250f))
+                dispatch(sheet, at, MotionEvent.ACTION_POINTER_DOWN or (1 shl MotionEvent.ACTION_POINTER_INDEX_SHIFT),
+                    MotionEvent.TOOL_TYPE_FINGER, listOf(410f to 250f, 95f to 145f), palmFirst = true)
+                dispatch(sheet, at, MotionEvent.ACTION_MOVE, MotionEvent.TOOL_TYPE_FINGER,
+                    listOf(412f to 250f, 135f to 145f), palmFirst = true)
+                dispatch(sheet, at, MotionEvent.ACTION_POINTER_UP or (1 shl MotionEvent.ACTION_POINTER_INDEX_SHIFT),
+                    MotionEvent.TOOL_TYPE_FINGER, listOf(412f to 250f, 155f to 145f), palmFirst = true)
+                dispatch(sheet, at, MotionEvent.ACTION_UP, MotionEvent.TOOL_TYPE_FINGER, listOf(412f to 250f))
+                check(sheet.page.document!!.singleStrokeXs() == listOf(95.0, 135.0, 155.0))
+                check(edge.calls == listOf("start", "first:95.0", "point:135.0", "point:155.0", "up"))
                 editor.findViewById<View>(R.id.undo).performClick()
             }
             waitSaved(editor)
@@ -463,9 +479,9 @@ class FastInkCheck : Instrumentation() {
                 }
                 check(edge.calls.isEmpty())
                 tip(sheet, at + 1, MotionEvent.ACTION_DOWN, 90f, 150f)
-                // Only the historical point's cap crosses the sheet boundary; send neither point.
+                // Only the historical point's cap crosses the top toolbar edge; send neither point.
                 dispatch(sheet, at + 1, MotionEvent.ACTION_MOVE, MotionEvent.TOOL_TYPE_STYLUS,
-                    listOf(2.5f to 150f), batchX = 130f, pressure = 1f)
+                    listOf(90f to 2.5f), batchX = 130f, pressure = 1f)
                 tip(sheet, at + 1, MotionEvent.ACTION_CANCEL, 130f, 150f)
                 check(edge.calls == listOf("start", "first:90.0", "up", "pause", "stop"))
                 check(sheet.page.document?.strokeCount == 0)

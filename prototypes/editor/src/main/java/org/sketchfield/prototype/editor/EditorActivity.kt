@@ -580,17 +580,18 @@ open class EditorActivity : Activity() {
         sheet.display(doc)
         if (wasEditingImages != sheet.page.imageSelection.enabled) syncImageTool()
         layerPanel?.refresh()
-        overview.isEnabled = doc != null
-        undo.isEnabled = doc?.canUndo == true
-        redo.isEnabled = doc?.canRedo == true
-        drawingTool.isEnabled = doc != null && namedSketch != null
-        layers.isEnabled = doc != null && layers.visibility == View.VISIBLE
+        fun View.setEnabledIfChanged(enabled: Boolean) { if (isEnabled != enabled) isEnabled = enabled }
+        overview.setEnabledIfChanged(doc != null)
+        undo.setEnabledIfChanged(doc?.canUndo == true)
+        redo.setEnabledIfChanged(doc?.canRedo == true)
+        drawingTool.setEnabledIfChanged(doc != null && namedSketch != null)
+        layers.setEnabledIfChanged(doc != null && layers.visibility == View.VISIBLE)
         if (::inkPopover.isInitialized) {
             if (doc == null) inkPopover.dismiss()
-            brushes.values.forEach { it.isEnabled = doc != null }
-            inkWidth.isEnabled = doc != null
-            inkColor.isEnabled = doc != null
-            inkEraser.isEnabled = doc != null
+            brushes.values.forEach { it.setEnabledIfChanged(doc != null) }
+            inkWidth.setEnabledIfChanged(doc != null)
+            inkColor.setEnabledIfChanged(doc != null)
+            inkEraser.setEnabledIfChanged(doc != null)
         }
         toolbar.display(if (document != null && doc == null) Status.OPENING else editor.status)
         if (pendingImage != null && (doc != null || editor.status == Status.OPEN_FAILED)) {

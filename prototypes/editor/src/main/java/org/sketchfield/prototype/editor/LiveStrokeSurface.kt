@@ -15,9 +15,9 @@ import androidx.graphics.lowlatency.CanvasFrontBufferedRenderer
 import androidx.graphics.surface.SurfaceControlCompat
 import org.sketchfield.core.canvas.Viewport
 import org.sketchfield.core.ink.BasicPen
-import org.sketchfield.core.ink.PenSize
 import org.sketchfield.core.ink.InkColor
 import org.sketchfield.core.ink.InkStyle
+import org.sketchfield.core.ink.PenSize
 import org.sketchfield.core.ink.StrokeSample
 
 /** Transparent, sheet-sized preview only. EditorPage remains the sole input and edit owner. */
@@ -42,7 +42,7 @@ internal class LiveStrokeSurface(private val sheet: EditorSheet) : SurfaceHolder
         sheet.background = null
     }
 
-    private enum class State { UNAVAILABLE, PREPARING, UNCOVERING, READY, CONTACT, HANDOFF }
+    private enum class State { UNAVAILABLE, PREPARING, READY, CONTACT, HANDOFF }
     private var state = State.UNAVAILABLE
     val ready get() = state == State.READY
     val active get() = state == State.CONTACT
@@ -62,9 +62,15 @@ internal class LiveStrokeSurface(private val sheet: EditorSheet) : SurfaceHolder
         }
     }
 
-    // Each object is written once on the UI thread. No document, camera, live list or event escapes.
-    private data class Mark(val x0: Float, val y0: Float, val x: Float, val y: Float, val width: Float, val dot: Boolean, val argb: Int)
-    private data class Batch(val sequence: Long, val marks: List<Mark>)
+    // Packed floats [x0, y0, x, y, width, alpha] per mark: written once on UI thread, zero per-sample objects.
+    private class Batch(
+        val sequence: Long,
+        val argb: Int,
+        val style: InkStyle,
+        val firstIsDot: Boolean,
+        val count: Int,
+        val data: FloatArray,
+    )
 
     fun begin() {
         if (ready && sheet.hasWindowFocus() && sheet.isShown && layer.holder.surface.isValid &&
@@ -74,17 +80,24 @@ internal class LiveStrokeSurface(private val sheet: EditorSheet) : SurfaceHolder
     }
 
     fun append(camera: Viewport, samples: List<StrokeSample>, start: Int, size: PenSize, style: InkStyle, color: InkColor) {
-        if (!active) return
-        val marks = ArrayList<Mark>(samples.size - start)
-        val argb = 0xff000000.toInt() or color.rgb
+        if (!active || start >= samples.size) return
+        val count = samples.size - start
+        val data = FloatArray(count * STRIDE)
+        val argb = opaqueInkArgb(color)
+        val pencil = style == InkStyle.PENCIL
+        var offset = 0
         for (i in start until samples.size) {
             val to = samples[i]
             val from = samples[if (i == 0) 0 else i - 1]
-            marks.add(Mark(camera.viewX(from.x, from.y), camera.viewY(from.y, from.x),
-                camera.viewX(to.x, to.y), camera.viewY(to.y, to.x),
-                camera.viewLength(BasicPen.width(to.pressure, size, style).toDouble()), i == 0, argb))
+            data[offset] = camera.viewX(from.x, from.y)
+            data[offset + 1] = camera.viewY(from.y, from.x)
+            data[offset + 2] = camera.viewX(to.x, to.y)
+            data[offset + 3] = camera.viewY(to.y, to.x)
+            data[offset + 4] = camera.viewLength(BasicPen.width(to.pressure, size, style).toDouble())
+            data[offset + 5] = if (pencil) pencilAlpha(to.pressure).toFloat() else 255f
+            offset += STRIDE
         }
-        renderer?.renderFrontBufferedLayer(Batch(++issued, marks))
+        renderer?.renderFrontBufferedLayer(Batch(++issued, argb, style, start == 0, count, data))
         if (expected == 0L) watchBatch()
     }
 
@@ -159,26 +172,48 @@ internal class LiveStrokeSurface(private val sheet: EditorSheet) : SurfaceHolder
     private inner class Callbacks(private val epoch: Long) : CanvasFrontBufferedRenderer.Callback<Batch> {
         private val paint = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = Color.BLACK; strokeCap = Paint.Cap.ROUND }
         private var last = 0L
+        private var lastAlpha = 1f
         @Volatile var submitted = 0L
             private set
+
         override fun onDrawFrontBufferedLayer(canvas: Canvas, bufferWidth: Int, bufferHeight: Int, param: Batch) {
-            param.marks.firstOrNull()?.let { if (paint.color != it.argb) paint.color = it.argb }
-            for (m in param.marks) {
-                if (m.dot) {
+            val pencil = param.style == InkStyle.PENCIL
+            if (paint.color != param.argb) paint.color = param.argb
+            paint.blendMode = if (pencil) BlendMode.SRC else null
+            lastAlpha = if (param.style == InkStyle.HIGHLIGHTER) HIGHLIGHTER_ALPHA / 255f else 1f
+            val d = param.data
+            var offset = 0
+            for (i in 0 until param.count) {
+                val x0 = d[offset]
+                val y0 = d[offset + 1]
+                val x = d[offset + 2]
+                val y = d[offset + 3]
+                val width = d[offset + 4]
+                if (pencil) paint.alpha = d[offset + 5].toInt()
+                if (i == 0 && param.firstIsDot) {
                     // A different contact must never inherit old paint, even if its previous
                     // pending draw was coalesced or canceled while that surface was covered.
                     canvas.drawColor(Color.TRANSPARENT, BlendMode.CLEAR)
-                    canvas.drawCircle(m.x, m.y, m.width * 0.5f, paint)
+                    canvas.drawCircle(x, y, width * 0.5f, paint)
                 } else {
-                    paint.strokeWidth = m.width
-                    canvas.drawLine(m.x0, m.y0, m.x, m.y, paint)
+                    paint.strokeWidth = width
+                    canvas.drawLine(x0, y0, x, y, paint)
                 }
+                offset += STRIDE
+            }
+            if (pencil) {
+                paint.blendMode = null
+                paint.alpha = 255
             }
             last = param.sequence
         }
 
         override fun onFrontBufferedLayerRenderComplete(frontBufferedLayerSurfaceControl: SurfaceControlCompat,
-                transaction: SurfaceControlCompat.Transaction) { submitted = last }
+                transaction: SurfaceControlCompat.Transaction) {
+            // Composite highlighter at translucent opacity in SurfaceFlinger without saveLayerAlpha.
+            transaction.setAlpha(frontBufferedLayerSurfaceControl, lastAlpha)
+            submitted = last
+        }
 
         override fun onDrawMultiBufferedLayer(canvas: Canvas, bufferWidth: Int, bufferHeight: Int,
                 params: Collection<Batch>) { canvas.drawColor(Color.WHITE, BlendMode.SRC) }
@@ -188,11 +223,10 @@ internal class LiveStrokeSurface(private val sheet: EditorSheet) : SurfaceHolder
             val blank = Runnable {
                 if (surfaceEpoch == epoch) {
                     if (state == State.PREPARING) {
-                        state = State.UNCOVERING
                         cover.visibility = View.INVISIBLE
-                        sheet.viewTreeObserver.registerFrameCommitCallback {
-                            if (surfaceEpoch == epoch && state == State.UNCOVERING) state = State.READY
-                        }
+                        // The multi-buffered white frame is already committed and the next contact
+                        // clears the front buffer on dot, so we can admit the next pen immediately.
+                        state = State.READY
                     } else if (active) retire() // An unsolicited surface redraw interrupted this contact.
                 }
             }
@@ -205,5 +239,8 @@ internal class LiveStrokeSurface(private val sheet: EditorSheet) : SurfaceHolder
         }
     }
 
-    private companion object { const val STALL_MS = 500L }
+    private companion object {
+        const val STALL_MS = 500L
+        const val STRIDE = 6
+    }
 }

@@ -5,11 +5,13 @@ import android.graphics.Canvas
 import android.graphics.Color
 import android.graphics.Rect
 import org.sketchfield.core.canvas.Viewport
+import org.sketchfield.core.document.DocumentImage
+import org.sketchfield.core.document.Stroke
 import org.sketchfield.core.document.StrokeDocument
 import org.sketchfield.core.ink.InkBounds
 import org.sketchfield.prototype.editor.InkStageTimings.Stage.RETAINED_BUILD
 
-/** Disposable opaque pixels beneath an append-only Android contact. Never document state. */
+/** Disposable RGB_565 opaque pixels beneath an append-only Android contact. Never document state. */
 internal class RetainedInkPage(private val page: EditorPage, private val timings: InkStageTimings?) {
     private var raster: Bitmap? = null
     private var backing: Canvas? = null
@@ -19,9 +21,15 @@ internal class RetainedInkPage(private val page: EditorPage, private val timings
     private var prepared = false
     private var blocked = false
     private var clearedRows = 0
-    private var nextStroke = 0
+    private var plannedStrokes: List<Stroke> = emptyList()
+    private var plannedImages: List<DocumentImage> = emptyList()
+    private var layerIndex = 0
+    private var imageIndex = 0
+    private var strokeIndex = 0
+    private var sampleOffset = 0
     private var bounds: InkBounds? = null
     private val pen = CanvasPen(page.camera)
+    private val images = CanvasImages(page.camera)
     var steps = 0L
         private set
     var builds = 0L
@@ -34,6 +42,8 @@ internal class RetainedInkPage(private val page: EditorPage, private val timings
     fun clear() {
         document = null
         prepared = false
+        plannedStrokes = emptyList()
+        plannedImages = emptyList()
         raster?.recycle()
         raster = null
         backing = null
@@ -47,12 +57,12 @@ internal class RetainedInkPage(private val page: EditorPage, private val timings
             center == page.camera.center(width, height)
 
     fun ready(width: Int, height: Int): Boolean = page.document?.let {
-        !it.hasImages && !page.imageSelection.enabled && prepared && sameKey(it, it.revision, width, height)
+        !page.imageSelection.enabled && page.topDraft && prepared && sameKey(it, it.revision, width, height)
     } == true
 
     fun needsPreparation(width: Int, height: Int): Boolean {
         val doc = page.document ?: return false
-        return !doc.hasImages && !page.imageSelection.enabled && width > 0 && height > 0 &&
+        return !page.imageSelection.enabled && page.topDraft && width > 0 && height > 0 &&
             width.toLong() * height <= TranslucentDraft.MAX_PIXELS &&
             (!sameKey(doc, doc.revision, width, height) || (!prepared && !blocked))
     }
@@ -70,14 +80,20 @@ internal class RetainedInkPage(private val page: EditorPage, private val timings
                 keyWidth = width
                 keyHeight = height
                 center = page.camera.center(width, height)
-                bounds = page.camera.worldBounds(-1.0, -1.0, width + 1.0, height + 1.0)
+                val visible = page.camera.worldBounds(-1.0, -1.0, width + 1.0, height + 1.0)
+                bounds = visible
+                plannedStrokes = doc.visibleStrokesIn(visible.left, visible.top, visible.right, visible.bottom)
+                plannedImages = if (doc.hasImages) doc.images else emptyList()
                 clearedRows = 0
-                nextStroke = 0
+                layerIndex = 0
+                imageIndex = 0
+                strokeIndex = 0
+                sampleOffset = 0
                 prepared = false
                 blocked = false
             }
             if (raster == null) {
-                val bitmap = try { Bitmap.createBitmap(width, height, Bitmap.Config.ARGB_8888) }
+                val bitmap = try { Bitmap.createBitmap(width, height, Bitmap.Config.RGB_565) }
                 catch (_: OutOfMemoryError) { blocked = true; return }
                 bitmap.density = Bitmap.DENSITY_NONE
                 raster = bitmap
@@ -97,15 +113,53 @@ internal class RetainedInkPage(private val page: EditorPage, private val timings
                 if (bottom < height || System.nanoTime() >= deadline) return
             }
             val visible = checkNotNull(bounds)
+            val layers = doc.layers
             var visits = 0
-            while (nextStroke < doc.strokeCount && visits++ < MAX_VISITS && System.nanoTime() < deadline) {
-                val stroke = doc[nextStroke++]
-                if (!stroke.inkBounds.intersects(visible.left, visible.top, visible.right, visible.bottom)) continue
-                // A single Canvas stroke is indivisible. Do not schedule very long ones as idle work.
-                if (stroke.samples.size > MAX_STROKE_SAMPLES) { blocked = true; return }
-                pen.draw(canvas, stroke)
+            while (layerIndex < layers.size && visits < MAX_VISITS && System.nanoTime() < deadline) {
+                val layer = layers[layerIndex]
+                if (!layer.visible) {
+                    layerIndex++; imageIndex = 0; continue
+                }
+                while (imageIndex < plannedImages.size && visits < MAX_VISITS && System.nanoTime() < deadline) {
+                    val img = plannedImages[imageIndex++]
+                    if (img.layerId == layer.id && img.bounds.intersects(visible)) {
+                        images.draw(canvas, img)
+                        visits += 8
+                    }
+                }
+                if (imageIndex < plannedImages.size) break
+
+                while (strokeIndex < plannedStrokes.size && plannedStrokes[strokeIndex].layerId == layer.id &&
+                    visits < MAX_VISITS && System.nanoTime() < deadline) {
+                    val stroke = plannedStrokes[strokeIndex]
+                    val total = stroke.samples.size
+                    if (!stroke.style.isTranslucent && total > MAX_SLICE_SAMPLES) {
+                        val end = minOf(total, sampleOffset + MAX_SLICE_SAMPLES)
+                        pen.drawOpaqueSlice(canvas, stroke, sampleOffset, end)
+                        visits += 16
+                        if (end < total) {
+                            sampleOffset = end
+                            break
+                        }
+                        sampleOffset = 0
+                        strokeIndex++
+                    } else if (total > MAX_TRANSLUCENT_SAMPLES) {
+                        blocked = true
+                        return
+                    } else {
+                        pen.draw(canvas, stroke)
+                        strokeIndex++
+                        visits++
+                    }
+                }
+                if (strokeIndex >= plannedStrokes.size || plannedStrokes[strokeIndex].layerId != layer.id) {
+                    layerIndex++
+                    imageIndex = 0
+                }
             }
-            if (nextStroke == doc.strokeCount) {
+            if (layerIndex >= layers.size) {
+                plannedStrokes = emptyList()
+                plannedImages = emptyList()
                 prepared = true
                 builds++
             }
@@ -114,10 +168,9 @@ internal class RetainedInkPage(private val page: EditorPage, private val timings
 
     /** The holder may enlarge damage, so only a fully prepared underlay can be used. */
     fun draw(target: Canvas, width: Int, height: Int): Boolean {
-        val draft = page.hasTranslucentDraft
-        if ((page.hasPenContact && !draft) || !ready(width, height)) return false
+        if (page.isNavigating || page.hasEraser || !ready(width, height)) return false
         target.drawBitmap(checkNotNull(raster), 0f, 0f, null)
-        return !draft || page.drawTranslucentDraft(target)
+        return page.drawTopDraftOnly(target)
     }
 
     /** Fold the complete stroke into the already-current underlay. Only changed UP pixels need posting. */
@@ -145,6 +198,7 @@ internal class RetainedInkPage(private val page: EditorPage, private val timings
         const val SLICE_NS = 2_000_000L // Soft budget: cannot preempt allocator or one Canvas stroke.
         const val CLEAR_PIXELS = 512 * 1024
         const val MAX_VISITS = 64
-        const val MAX_STROKE_SAMPLES = 512
+        const val MAX_SLICE_SAMPLES = 512
+        const val MAX_TRANSLUCENT_SAMPLES = 4096
     }
 }

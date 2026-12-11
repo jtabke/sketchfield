@@ -18,17 +18,48 @@ class Viewport(left: Double = 0.0, top: Double = 0.0, initialScale: Double = 1.0
         private set
 
     fun worldLength(pixels: Double) = pixels / scale
-    fun worldX(px: Double, py: Double = 0.0) = left + worldLength(cosine * px + sine * py)
-    fun worldY(py: Double, px: Double = 0.0) = top + worldLength(cosine * py - sine * px)
+    fun worldX(px: Double, py: Double = 0.0) =
+        if (angle == 0.0) left + px / scale else left + worldLength(cosine * px + sine * py)
+    fun worldY(py: Double, px: Double = 0.0) =
+        if (angle == 0.0) top + py / scale else top + worldLength(cosine * py - sine * px)
 
     fun viewLength(units: Double) = (units * scale).toFloat()
-    fun viewX(x: Double, y: Double = top) = viewLength(cosine * (x - left) - sine * (y - top))
-    fun viewY(y: Double, x: Double = left) = viewLength(cosine * (y - top) + sine * (x - left))
+    fun viewX(x: Double, y: Double = top) =
+        if (angle == 0.0) ((x - left) * scale).toFloat() else viewLength(cosine * (x - left) - sine * (y - top))
+    fun viewY(y: Double, x: Double = left) =
+        if (angle == 0.0) ((y - top) * scale).toFloat() else viewLength(cosine * (y - top) + sine * (x - left))
 
     fun worldBounds(l: Double, t: Double, r: Double, b: Double): InkBounds {
-        val x = doubleArrayOf(worldX(l, t), worldX(l, b), worldX(r, t), worldX(r, b))
-        val y = doubleArrayOf(worldY(t, l), worldY(t, r), worldY(b, l), worldY(b, r))
-        return InkBounds(x.min(), y.min(), x.max(), y.max())
+        if (angle == 0.0) {
+            val inv = 1.0 / scale
+            return InkBounds(left + l * inv, top + t * inv, left + r * inv, top + b * inv)
+        }
+        val x0 = worldX(l, t); val x1 = worldX(l, b); val x2 = worldX(r, t); val x3 = worldX(r, b)
+        val y0 = worldY(t, l); val y1 = worldY(t, r); val y2 = worldY(b, l); val y3 = worldY(b, r)
+        return InkBounds(
+            minOf(minOf(x0, x1), minOf(x2, x3)),
+            minOf(minOf(y0, y1), minOf(y2, y3)),
+            maxOf(maxOf(x0, x1), maxOf(x2, x3)),
+            maxOf(maxOf(y0, y1), maxOf(y2, y3)),
+        )
+    }
+
+    /** Project world bounds into view-pixel [left, top, right, bottom] without allocating arrays. */
+    fun projectBounds(bounds: InkBounds, out: FloatArray) {
+        val l = bounds.left; val t = bounds.top; val r = bounds.right; val b = bounds.bottom
+        if (angle == 0.0) {
+            out[0] = ((l - left) * scale).toFloat()
+            out[1] = ((t - top) * scale).toFloat()
+            out[2] = ((r - left) * scale).toFloat()
+            out[3] = ((b - top) * scale).toFloat()
+            return
+        }
+        val x0 = viewX(l, t); val x1 = viewX(l, b); val x2 = viewX(r, t); val x3 = viewX(r, b)
+        val y0 = viewY(t, l); val y1 = viewY(t, r); val y2 = viewY(b, l); val y3 = viewY(b, r)
+        out[0] = minOf(minOf(x0, x1), minOf(x2, x3))
+        out[1] = minOf(minOf(y0, y1), minOf(y2, y3))
+        out[2] = maxOf(maxOf(x0, x1), maxOf(x2, x3))
+        out[3] = maxOf(maxOf(y0, y1), maxOf(y2, y3))
     }
 
     /** The world point at the center of a sheet, independent of the sheet's pixel size. */

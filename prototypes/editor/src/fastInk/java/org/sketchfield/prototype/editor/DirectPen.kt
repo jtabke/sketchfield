@@ -9,7 +9,6 @@ import android.view.View
 import android.widget.FrameLayout
 import org.sketchfield.core.ink.BasicPen
 import org.sketchfield.core.ink.InkBounds
-import org.sketchfield.core.ink.InkStyle
 import org.sketchfield.prototype.editor.InkStageTimings.Stage.INPUT_CURRENT_AGE
 import org.sketchfield.prototype.editor.InkStageTimings.Stage.INPUT_OLDEST_AGE
 import org.sketchfield.prototype.editor.InkStageTimings.Stage.PAGE_INPUT
@@ -33,11 +32,16 @@ private class DirectPen(private val sheet: EditorSheet, private val selection: D
     private var stream = -1L
     private var id = MotionEvent.INVALID_POINTER_ID
     private val contact get() = id != MotionEvent.INVALID_POINTER_ID
+    private var liftedAt = 0L
     private val idleFrame = Runnable { if (active && !contact) release("idle", submitNow = true) }
     private val idleHandoff = Runnable { sheet.postOnAnimation(idleFrame) }
     private fun cancelIdleHandoff() {
         sheet.removeCallbacks(idleHandoff)
         sheet.removeCallbacks(idleFrame)
+    }
+    private fun scheduleIdleHandoff(delayMs: Long = IDLE_HANDOFF_MS) {
+        cancelIdleHandoff()
+        sheet.postDelayed(idleHandoff, delayMs.coerceAtLeast(0L))
     }
     private var lastSentX = 0f
     private var lastSentY = 0f
@@ -45,7 +49,10 @@ private class DirectPen(private val sheet: EditorSheet, private val selection: D
     private data class Brush(val width: Float, val argb: Int, val style: BooxStrokeStyle)
     private var sessionBrush: Brush? = null
     private var lastNativeBrush: BooxStrokeStyle? = null
-    private var capInset = 0f
+    private var insetLeft = 0f
+    private var insetTop = 0f
+    private var insetRight = 0f
+    private var insetBottom = 0f
     private val visible = Rect()
     private val origin = IntArray(2)
     private val current = IntArray(2)
@@ -124,31 +131,65 @@ private class DirectPen(private val sheet: EditorSheet, private val selection: D
         release("interrupted")
     }
 
-    private fun eligibleHost(): Boolean {
+    override fun releaseForShape() {
+        // Keep stream active so the user can finish lifting the recognized shape cleanly.
+        release("shape-recognized")
+    }
+
+    override fun hover(event: MotionEvent) {
+        if (!active || contact || event.actionMasked != MotionEvent.ACTION_HOVER_MOVE) return
+        if (event.getToolType(0) != MotionEvent.TOOL_TYPE_STYLUS) return
+        val elapsed = SystemClock.uptimeMillis() - liftedAt
+        if (elapsed >= MAX_HOVER_HOLD_MS) return
+        val remaining = minOf(IDLE_HANDOFF_MS, MAX_HOVER_HOLD_MS - elapsed)
+        if (remaining > 0L) scheduleIdleHandoff(remaining)
+    }
+
+    private fun eligibleHostMove(): Boolean {
         val host = scene ?: return false
-        if (!resumed || menu || !host.isAttachedToWindow || !host.isShown || !host.hasWindowFocus() ||
-            host.windowVisibility != View.VISIBLE || !host.isLaidOut || sheet.isLayoutRequested ||
-            host.width != sheet.width || host.height != sheet.height ||
-            !sheet.page.topDraft || sheet.page.eraseWithNib || sheet.page.partialErase || sheet.page.needsShapePreview ||
-            (sheet.page.penStyle.isTranslucent && edge?.supportsDryMediaPreview != true)) return false
+        return resumed && !menu && host.isAttachedToWindow && host.isShown && host.hasWindowFocus() &&
+            host.windowVisibility == View.VISIBLE && host.isLaidOut && !sheet.isLayoutRequested &&
+            host.width == sheet.width && host.height == sheet.height &&
+            sheet.page.topDraft && !sheet.page.eraseWithNib && !sheet.page.partialErase && !sheet.page.lineTool &&
+            (!sheet.page.penStyle.isTranslucent || edge?.supportsDryMediaPreview == true)
+    }
+
+    private fun eligibleHostDown(): Boolean {
+        val host = scene ?: return false
+        if (!eligibleHostMove()) return false
         if (!host.getLocalVisibleRect(visible) || visible.left != 0 || visible.top != 0 ||
             visible.right != host.width || visible.bottom != host.height) return false
         host.getLocationOnScreen(current)
         return !active || origin.contentEquals(current)
     }
 
-    private fun canForward(e: MotionEvent): Boolean =
-        e.pointerCount == 1 && e.getToolType(0) == MotionEvent.TOOL_TYPE_STYLUS &&
+    private fun computeEdgeInsets(capInset: Float) {
+        val host = scene ?: return
+        val metrics = host.resources.displayMetrics
+        // Enforce cap inset on any edge bordering chrome or a split-screen neighbor; physical
+        // screen boundaries clip firmware ink natively without risking bleed into the toolbar.
+        insetLeft = if (current[0] > 0) capInset else 0f
+        insetTop = if (current[1] > 0) capInset else 0f
+        insetRight = if (current[0] + host.width < metrics.widthPixels) capInset else 0f
+        insetBottom = if (current[1] + host.height < metrics.heightPixels) capInset else 0f
+    }
+
+    private fun canForwardPointer(e: MotionEvent, index: Int): Boolean =
+        index in 0 until e.pointerCount && e.getToolType(index) == MotionEvent.TOOL_TYPE_STYLUS &&
             e.buttonState == 0 && (Build.VERSION.SDK_INT < 33 || e.flags and MotionEvent.FLAG_CANCELED == 0)
 
-    private fun prepareForFirmware(event: MotionEvent): Boolean =
-        canForward(event) && batch.capture(event, capInset, sheet.width, sheet.height)
+    private fun prepareForFirmware(event: MotionEvent, index: Int): Boolean =
+        canForwardPointer(event, index) &&
+            batch.capture(event, index, insetLeft, insetTop, insetRight, insetBottom, sheet.width, sheet.height)
 
     override fun touch(event: MotionEvent): Boolean {
         val action = event.actionMasked
-        val down = action == MotionEvent.ACTION_DOWN
-        val lift = action == MotionEvent.ACTION_UP
-        if (down) {
+        val actionIndex = event.actionIndex
+        val firstDown = action == MotionEvent.ACTION_DOWN
+        val pointerDown = action == MotionEvent.ACTION_POINTER_DOWN
+        val finalUp = action == MotionEvent.ACTION_UP
+        val pointerUp = action == MotionEvent.ACTION_POINTER_UP
+        if (firstDown) {
             scene?.cancelPreparation()
             cancelIdleHandoff()
             if (contact) release("missed-lift") // Never join separate contacts.
@@ -158,52 +199,80 @@ private class DirectPen(private val sheet: EditorSheet, private val selection: D
         }
         if (!resumed || menu || !sheet.hasWindowFocus() || stream != event.downTime) return true
         batch.clear()
-        if (down) {
-            if (event.getToolType(0) == MotionEvent.TOOL_TYPE_STYLUS) {
-                epoch++
-                starts = 0; firsts = 0; points = 0; ups = 0; stops = 0
-            }
+
+        val stylusDown = !contact && (firstDown || pointerDown) &&
+            event.getToolType(actionIndex) == MotionEvent.TOOL_TYPE_STYLUS
+        var stylusLift = false
+        if (stylusDown) {
+            scene?.cancelPreparation()
+            cancelIdleHandoff()
+            epoch++
+            starts = 0; firsts = 0; points = 0; ups = 0; stops = 0
             val scale = sheet.page.camera.scale
             val size = sheet.page.penSize
             val style = sheet.page.penStyle
             val width = (BasicPen.width(0.5f, size, style) * scale).toFloat()
-            val color = 0xff000000.toInt() or sheet.page.inkColor.rgb
+            val color = opaqueInkArgb(sheet.page.inkColor)
             val brush = Brush(width, color, BooxStrokeStyle.from(style))
-            capInset = (BasicPen.width(1f, size, style) * scale / 2).toFloat()
+            val capInset = (BasicPen.width(1f, size, style) * scale / 2).toFloat()
             if (active && sessionBrush != brush) release("brush-changed")
+            // If only non-firmware edits are waiting for the next animation frame (e.g., after
+            // Undo or pan), flush synchronously so this stroke can use BOOX firmware ink.
+            if (!active && !androidOnly && !repaintAfterPost && scene?.ready != true && eligibleHostDown()) {
+                scene?.submitPending()
+            }
+            val hostOk = eligibleHostDown()
+            if (hostOk) computeEdgeInsets(capInset)
             val rejection = when {
                 androidOnly -> "android-only"
-                sheet.page.eraseWithNib || sheet.page.partialErase || sheet.page.needsShapePreview -> "editing-tool"
-                !canForward(event) -> "pointer-or-button"
-                !eligibleHost() -> "host-unavailable"
+                sheet.page.eraseWithNib || sheet.page.partialErase || sheet.page.lineTool -> "editing-tool"
+                !canForwardPointer(event, actionIndex) -> "pointer-or-button"
+                !hostOk -> "host-unavailable"
                 !active && scene?.ready != true -> "pending-scene"
-                !batch.capture(event, capInset, sheet.width, sheet.height) -> "sample-outside-host-or-invalid"
+                !batch.capture(event, actionIndex, insetLeft, insetTop, insetRight, insetBottom,
+                    sheet.width, sheet.height) -> "sample-outside-host-or-invalid"
                 else -> null
             }
             if (rejection == null) {
-                start(event, brush)
+                start(event, actionIndex, brush)
             } else {
                 release("handoff-for-input")
-                if (event.getToolType(0) == MotionEvent.TOOL_TYPE_STYLUS) {
-                    fallbackTips++
-                    reason = rejection
-                }
+                fallbackTips++
+                reason = rejection
+            }
+        } else if (firstDown) {
+            // Non-stylus first touch (finger navigation, palm, or eraser tip).
+            if (active && event.getToolType(0) != MotionEvent.TOOL_TYPE_FINGER) {
+                release("handoff-for-input")
             }
         } else if (contact) {
-            if ((!lift && action != MotionEvent.ACTION_MOVE) || !eligibleHost() ||
-                event.getPointerId(0) != id || !prepareForFirmware(event)) {
-                release(if (action == MotionEvent.ACTION_CANCEL) "cancel" else "interrupted-batch")
+            val idx = event.findPointerIndex(id)
+            val ending = (finalUp || pointerUp) && actionIndex == idx
+            val canceled = action == MotionEvent.ACTION_CANCEL ||
+                (ending && Build.VERSION.SDK_INT >= 33 && event.flags and MotionEvent.FLAG_CANCELED != 0)
+            if (canceled || idx < 0 || !eligibleHostMove() || !prepareForFirmware(event, idx)) {
+                release(if (canceled) "cancel" else "interrupted-batch")
             } else {
-                sendBatch(lift)
-                if (lift && contact) finishContact() // Keep display ownership for a fast recontact.
+                stylusLift = ending
+                val otherPointerEvent = (pointerDown || pointerUp) && actionIndex != idx
+                sendBatch(lift = ending, skipStationary = ending || otherPointerEvent)
+                if (ending && contact) finishContact() // Keep display ownership for a fast recontact.
+            }
+        } else if (pointerDown && active) {
+            // Two-finger navigation starting while firmware session is held idle.
+            if (event.pointerCount >= 2 && (0 until event.pointerCount).all {
+                    event.getToolType(it) == MotionEvent.TOOL_TYPE_FINGER
+                }) {
+                release("handoff-for-input")
             }
         }
+
         val page = sheet.page
         val doc = page.document
         val count = doc?.strokeCount
         val timings = scene?.timings?.takeIf {
-            !active && (page.hasTranslucentDraft || (down && event.getToolType(0) == MotionEvent.TOOL_TYPE_STYLUS &&
-                page.penStyle.isTranslucent && !page.needsShapePreview && !page.partialErase && !page.eraseWithNib))
+            !active && (page.hasTranslucentDraft || (stylusDown &&
+                page.penStyle.isTranslucent && !page.lineTool && !page.partialErase && !page.eraseWithNib))
         }
         if (timings != null) {
             val now = SystemClock.uptimeMillis()
@@ -212,30 +281,32 @@ private class DirectPen(private val sheet: EditorSheet, private val selection: D
             timings.record(INPUT_OLDEST_AGE, (now - oldest) * 1_000_000)
         }
         val consumed = timings.measure(PAGE_INPUT) { page.touch(event, batch.takeIf { it.size != 0 }) }
-        if (lift) {
+        if (stylusLift || finalUp) {
             val committed = count != null && doc.strokeCount == count + 1
             if (committed) androidLifts++
-            if (active) {
-                if (committed) sheet.postDelayed(idleHandoff, IDLE_HANDOFF_MS)
-                else release("lift-not-committed") // Remove firmware-only ink the page refused.
+            if (active && (stylusLift || (finalUp && !contact))) {
+                if (committed) {
+                    liftedAt = SystemClock.uptimeMillis()
+                    scheduleIdleHandoff()
+                } else if (stylusLift) {
+                    release("lift-not-committed") // Remove firmware-only ink the page refused.
+                }
             }
-            // Edge requests and fallback counts remain readable via dumpsys. Do not format and
-            // emit a log line on every normal lift, including every letter of a rapid burst.
         }
         if (contact && !sheet.page.hasPenContact) release("page-canceled")
-        if (lift || action == MotionEvent.ACTION_CANCEL) {
+        if (finalUp || action == MotionEvent.ACTION_CANCEL) {
             stream = -1L
             scene?.schedulePreparation()
         }
         return consumed
     }
 
-    private fun start(e: MotionEvent, brush: Brush) {
+    private fun start(e: MotionEvent, pointerIndex: Int, brush: Brush) {
         val width = brush.width
         val pen = edge ?: return
         val host = checkNotNull(scene)
-        sheet.requestUnbufferedDispatch(e)
-        id = e.getPointerId(0)
+        if (Build.VERSION.SDK_INT < 30) sheet.requestUnbufferedDispatch(e)
+        id = e.getPointerId(pointerIndex)
         if (!active) {
             current.copyInto(origin)
             active = true // Own cleanup even if START partially succeeds.
@@ -262,15 +333,15 @@ private class DirectPen(private val sheet: EditorSheet, private val selection: D
     private fun previewPressure(input: Float) =
         checkNotNull(sessionBrush).style.pressure(input)
 
-    private fun sendBatch(lift: Boolean, start: Int = 0) {
+    private fun sendBatch(lift: Boolean, start: Int = 0, skipStationary: Boolean = lift) {
         val pen = edge ?: return
         val host = checkNotNull(scene)
         if (!request("quadTo") {
             for (i in start until batch.size) {
                 val x = batch.x(i)
                 val y = batch.y(i)
-                // Skip a stationary terminal point only in firmware. Keep it in the document.
-                if (lift && i == batch.size - 1 && x == lastSentX && y == lastSentY) continue
+                // Skip stationary terminal or unrelated-pointer points in firmware; keep in document.
+                if (skipStationary && i == batch.size - 1 && x == lastSentX && y == lastSentY) continue
                 points++
                 pen.point(host, x, y, previewPressure(batch.pressure(i)))
                 lastSentX = x
@@ -295,10 +366,10 @@ private class DirectPen(private val sheet: EditorSheet, private val selection: D
         cancelIdleHandoff()
         if (!active) return
         val pen = checkNotNull(edge)
-        val interruptedTrack = contact || why == "lift-not-committed"
-        // A normal highlighter handoff repairs only the committed stroke. Layout changes and
-        // interrupted contacts still require the whole-sheet recovery path.
-        preferRegionalRepaint = !interruptedTrack && why == "idle" && sessionBrush?.style == BooxStrokeStyle.MARKER
+        val interruptedTrack = contact || why == "lift-not-committed" || why == "shape-recognized"
+        // Normal idle handoffs repair only the committed stroke region; layout changes and
+        // interrupted tracks still use the whole-sheet recovery path.
+        preferRegionalRepaint = !interruptedTrack && why == "idle"
         // Attempt every cleanup step after failure. Never send another point or penUp on cancel.
         endTrack()
         request("pause") { pen.pause() }
@@ -350,8 +421,9 @@ private class DirectPen(private val sheet: EditorSheet, private val selection: D
     private companion object {
         const val TAG = "SketchfieldDirectPen"
 
-        // Keep firmware ownership through short pauses in handwriting. This is a tuning
-        // candidate, not a measured pen or panel latency.
-        const val IDLE_HANDOFF_MS = 350L
+        // Keep firmware ownership through normal pauses between strokes. Bounded hover extension
+        // avoids tearing down mid-word while the pen is moving to the next mark.
+        const val IDLE_HANDOFF_MS = 750L
+        const val MAX_HOVER_HOLD_MS = 2_000L
     }
 }

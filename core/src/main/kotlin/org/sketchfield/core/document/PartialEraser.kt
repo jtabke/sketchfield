@@ -5,6 +5,7 @@ import org.sketchfield.core.ink.BasicPen
 import org.sketchfield.core.ink.InkBounds
 import org.sketchfield.core.ink.StrokeSample
 import kotlin.math.hypot
+import kotlin.math.sqrt
 
 interface EraseGesture {
     val previewBounds: InkBounds?
@@ -69,11 +70,7 @@ class PartialEraser(private val document: StrokeDocument, private val radius: Do
                 minOf(a.y, b.y) - r <= sweepBottom && maxOf(a.y, b.y) + r >= sweepTop &&
                 eraserSweepHitsSegment(ax, ay, bx, by, radius, a.x, a.y, b.x, b.y, r)
         }
-        var intersects = false
-        BasicPen.replay(stroke.samples, stroke.size, stroke.breaks, stroke.style,
-            dot = { p, w -> intersects = intersects || hit(p, p, w) },
-            segment = { a, b, w -> intersects = intersects || hit(a, b, w) })
-        if (!intersects) return stroke
+        if (!intersectsAny(stroke, ::hit)) return stroke
         val out = ArrayList<StrokeSample>(stroke.samples.size)
         val breaks = HashSet<Int>()
         var attached = false
@@ -119,47 +116,84 @@ class PartialEraser(private val document: StrokeDocument, private val radius: Do
     private fun at(a: StrokeSample, b: StrokeSample, t: Double) =
         b.copy(x = a.x * (1 - t) + b.x * t, y = a.y * (1 - t) + b.y * t)
 
-    /** Distance along a line to the swept segment is convex. Find its minimum, then both exit edges. */
-    private fun clippedInterval(a: StrokeSample, b: StrokeSample, ax: Double, ay: Double, bx: Double,
+    private inline fun intersectsAny(stroke: Stroke, hit: (StrokeSample, StrokeSample, Float) -> Boolean): Boolean {
+        BasicPen.replay(stroke.samples, stroke.size, stroke.breaks, stroke.style,
+            dot = { p, w -> if (hit(p, p, w)) return true },
+            segment = { a, b, w -> if (hit(a, b, w)) return true })
+        return false
+    }
+
+    /** Exact closed-form intersection of segment [a..b] with the convex capsule of radius [reach] around [ax,ay]..[bx,by]. */
+    internal fun clippedInterval(a: StrokeSample, b: StrokeSample, ax: Double, ay: Double, bx: Double,
         by: Double, reach: Double): Pair<Double, Double>? {
         val ex = bx - ax
         val ey = by - ay
         val length = hypot(ex, ey)
         if (!length.isFinite()) return null
-        val dx = if (length == 0.0) 0.0 else ex / length
-        val dy = if (length == 0.0) 0.0 else ey / length
-        fun distance(t: Double): Double {
-            val x = (a.x - ax) * (1 - t) + (b.x - ax) * t
-            val y = (a.y - ay) * (1 - t) + (b.y - ay) * t
-            val projection = (x * dx + y * dy).coerceIn(0.0, length)
-            return hypot(x - projection * dx, y - projection * dy)
-        }
-        val first = distance(0.0)
-        val last = distance(1.0)
-        if (first <= reach && last <= reach) return 0.0 to 1.0
-        var left = 0.0
-        var right = 1.0
-        repeat(48) {
-            val m = left + (right - left) / 3
-            val n = right - (right - left) / 3
-            if (distance(m) < distance(n)) right = n else left = m
-        }
-        val middle = when {
-            first <= reach -> 0.0
-            last <= reach -> 1.0
-            else -> (left + right) * .5
-        }
-        if (!(distance(middle) <= reach)) return null
-        fun edge(end: Double): Double {
-            if (distance(end) <= reach) return end
-            var outside = end
-            var inside = middle
-            repeat(40) {
-                val p = (outside + inside) * .5
-                if (distance(p) <= reach) inside = p else outside = p
+        val vx = b.x - a.x
+        val vy = b.y - a.y
+        val vv = vx * vx + vy * vy
+        val reachSq = reach * reach
+        var bestLo = 2.0
+        var bestHi = -1.0
+
+        fun include(lo: Double, hi: Double) {
+            val cLo = maxOf(0.0, lo)
+            val cHi = minOf(1.0, hi)
+            if (cLo <= cHi) {
+                if (cLo < bestLo) bestLo = cLo
+                if (cHi > bestHi) bestHi = cHi
             }
-            return outside
         }
-        return edge(0.0) to edge(1.0)
+
+        fun includeDisk(cx: Double, cy: Double) {
+            if (vv == 0.0) {
+                if (hypot(cx, cy) <= reach) include(0.0, 1.0)
+                return
+            }
+            val bHalf = cx * vx + cy * vy
+            val c = cx * cx + cy * cy - reachSq
+            val disc = bHalf * bHalf - vv * c
+            if (disc >= 0.0) {
+                val root = sqrt(disc)
+                include((-bHalf - root) / vv, (-bHalf + root) / vv)
+            } else {
+                // Guard 1-ULP tangency where disc rounds slightly below zero.
+                val tMin = (-bHalf / vv).coerceIn(0.0, 1.0)
+                if (hypot(cx + tMin * vx, cy + tMin * vy) <= reach) include(tMin, tMin)
+            }
+        }
+
+        includeDisk(a.x - ax, a.y - ay)
+        if (length > 0.0) {
+            includeDisk(a.x - bx, a.y - by)
+            val dx = ex / length
+            val dy = ey / length
+            val ox = a.x - ax
+            val oy = a.y - ay
+            var lo = 0.0
+            var hi = 1.0
+            fun clipLinear(c0: Double, cv: Double, low: Double, high: Double): Boolean {
+                if (cv == 0.0) return c0 >= low && c0 <= high
+                val t0 = (low - c0) / cv
+                val t1 = (high - c0) / cv
+                if (cv > 0.0) {
+                    if (t0 > lo) lo = t0
+                    if (t1 < hi) hi = t1
+                } else {
+                    if (t1 > lo) lo = t1
+                    if (t0 < hi) hi = t0
+                }
+                return lo <= hi
+            }
+            val s0 = ox * dx + oy * dy
+            val sv = vx * dx + vy * dy
+            val d0 = ox * dy - oy * dx
+            val dv = vx * dy - vy * dx
+            if (clipLinear(s0, sv, 0.0, length) && clipLinear(d0, dv, -reach, reach)) {
+                include(lo, hi)
+            }
+        }
+        return if (bestLo <= bestHi) bestLo to bestHi else null
     }
 }

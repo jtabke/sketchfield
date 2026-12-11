@@ -3,7 +3,9 @@ package org.sketchfield.prototype.editor
 import android.annotation.SuppressLint
 import android.content.Context
 import android.graphics.Canvas
+import android.os.Build
 import android.util.AttributeSet
+import android.view.InputDevice
 import android.view.MotionEvent
 import android.widget.FrameLayout
 import org.sketchfield.core.ink.InkBounds
@@ -29,6 +31,10 @@ internal class EditorSheet(context: Context, attrs: AttributeSet) : FrameLayout(
         setWillNotDraw(false)
         page.redrawDamage = ::redrawScene
         page.canRepairDraft = { fastInk?.let { !it.active && !it.androidOnly } == true }
+        page.onShapeRecognized = {
+            fastInk?.releaseForShape()
+            page.front?.finish()
+        }
     }
 
     private fun redrawScene(bounds: InkBounds?) {
@@ -70,6 +76,9 @@ internal class EditorSheet(context: Context, attrs: AttributeSet) : FrameLayout(
     }
     override fun onAttachedToWindow() {
         super.onAttachedToWindow()
+        // Pre-register unbuffered pointer dispatch once on API 30+ so stylus ACTION_DOWN and every
+        // tool bypass VSync batching without per-event calls.
+        if (Build.VERSION.SDK_INT >= 30) requestUnbufferedDispatch(InputDevice.SOURCE_CLASS_POINTER)
         fastInk?.attached(true)
     }
     override fun onDetachedFromWindow() {
@@ -92,6 +101,11 @@ internal class EditorSheet(context: Context, attrs: AttributeSet) : FrameLayout(
 
     @SuppressLint("ClickableViewAccessibility") // Continuous input; toolbar actions are Buttons.
     override fun onTouchEvent(event: MotionEvent) = fastInk?.touch(event) ?: page.touch(event)
+
+    override fun onHoverEvent(event: MotionEvent): Boolean {
+        fastInk?.hover(event)
+        return super.onHoverEvent(event)
+    }
 
     override fun onLayout(changed: Boolean, left: Int, top: Int, right: Int, bottom: Int) {
         super.onLayout(changed, left, top, right, bottom)

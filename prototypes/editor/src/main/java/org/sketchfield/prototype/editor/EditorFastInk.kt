@@ -12,9 +12,11 @@ internal interface EditorFastInk {
     fun menuVisible(value: Boolean)
     fun windowFocusRestored()
     fun interrupt()
+    fun releaseForShape() = interrupt()
     fun sceneChanged(bounds: InkBounds? = null)
     fun geometryChanged()
     fun touch(event: MotionEvent): Boolean
+    fun hover(event: MotionEvent) = Unit
     fun diagnostics(): String
     fun timingDiagnostics(): String? = null
 }

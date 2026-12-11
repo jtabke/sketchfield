@@ -61,4 +61,42 @@ class PartialEraserTest {
         PartialEraser(doc, 8.0).apply { moveTo(0.0, 0.0); commit() }
         assertFalse(PartialEraser(doc, 3.0).apply { moveTo(0.0, 0.0) }.commit())
     }
+
+    @Test fun analyticClippedIntervalMatchesNumericalOracleAcrossOrigins() {
+        val eraser = PartialEraser(StrokeDocument(), 8.0)
+        val rng = kotlin.random.Random(4207)
+        fun dist(a: StrokeSample, b: StrokeSample, t: Double, ax: Double, ay: Double, bx: Double, by: Double): Double {
+            val ex = bx - ax; val ey = by - ay
+            val len = kotlin.math.hypot(ex, ey)
+            val x = (a.x - ax) * (1 - t) + (b.x - ax) * t
+            val y = (a.y - ay) * (1 - t) + (b.y - ay) * t
+            if (len == 0.0) return kotlin.math.hypot(x, y)
+            val dx = ex / len; val dy = ey / len
+            val proj = (x * dx + y * dy).coerceIn(0.0, len)
+            return kotlin.math.hypot(x - proj * dx, y - proj * dy)
+        }
+        for (origin in listOf(0.0, -1e9, 1e9)) {
+            repeat(400) {
+                val ax = origin + (rng.nextDouble() - 0.5) * 80.0
+                val ay = origin + (rng.nextDouble() - 0.5) * 80.0
+                val bx = if (it % 7 == 0) ax else origin + (rng.nextDouble() - 0.5) * 80.0
+                val by = if (it % 7 == 0) ay else origin + (rng.nextDouble() - 0.5) * 80.0
+                val a = StrokeSample(origin + (rng.nextDouble() - 0.5) * 80.0, origin + (rng.nextDouble() - 0.5) * 80.0, 0, 0.5f)
+                val b = if (it % 11 == 0) a else StrokeSample(origin + (rng.nextDouble() - 0.5) * 80.0, origin + (rng.nextDouble() - 0.5) * 80.0, 0, 0.5f)
+                val reach = 1.0 + rng.nextDouble() * 15.0
+                val interval = eraser.clippedInterval(a, b, ax, ay, bx, by, reach)
+                if (interval != null) {
+                    val (lo, hi) = interval
+                    assertTrue(lo in 0.0..1.0 && hi in lo..1.0)
+                    assertTrue(dist(a, b, (lo + hi) * 0.5, ax, ay, bx, by) <= reach + 1e-6)
+                    if (lo > 1e-4) assertTrue(dist(a, b, lo - 1e-4, ax, ay, bx, by) >= reach - 1e-6)
+                    if (hi < 1.0 - 1e-4) assertTrue(dist(a, b, hi + 1e-4, ax, ay, bx, by) >= reach - 1e-6)
+                } else {
+                    for (k in 0..20) {
+                        assertTrue(dist(a, b, k / 20.0, ax, ay, bx, by) > reach - 1e-6)
+                    }
+                }
+            }
+        }
+    }
 }

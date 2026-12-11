@@ -27,6 +27,7 @@ internal class BooxSceneSurface(
     private val dirty = Rect()
     private val submittedDamage = Rect()
     private val lockArea = Rect()
+    private val projected = FloatArray(4)
     private var queued = false
     private var disabled = false
     val timings = if (BuildConfig.BOOX_INK_TIMINGS) InkStageTimings() else null
@@ -46,9 +47,9 @@ internal class BooxSceneSurface(
     private fun canPrepare(): Boolean {
         val page = sheet.page
         return ready && matchesSheetSize && allowed() && preparationAllowed() &&
-            hasWindowFocus() && isShown && page.document?.flatVisible == true && page.topDraft &&
-            page.penStyle.isTranslucent && !page.hasPenContact &&
-            !page.needsShapePreview && !page.eraseWithNib && !page.partialErase
+            hasWindowFocus() && isShown && page.topDraft &&
+            (page.penStyle.isTranslucent || page.lineTool || page.recognizeShapes) &&
+            !page.hasPenContact && !page.eraseWithNib && !page.partialErase && !page.imageSelection.enabled
     }
 
     fun schedulePreparation() {
@@ -83,12 +84,9 @@ internal class BooxSceneSurface(
     }
 
     private fun pixels(bounds: InkBounds): Rect {
-        val camera = sheet.page.camera
-        val l = bounds.left; val t = bounds.top; val r = bounds.right; val b = bounds.bottom
-        val x = floatArrayOf(camera.viewX(l, t), camera.viewX(l, b), camera.viewX(r, t), camera.viewX(r, b))
-        val y = floatArrayOf(camera.viewY(t, l), camera.viewY(t, r), camera.viewY(b, l), camera.viewY(b, r))
-        return Rect(floor(x.min() - 2).toInt(), floor(y.min() - 2).toInt(),
-            ceil(x.max() + 2).toInt(), ceil(y.max() + 2).toInt()).also {
+        sheet.page.camera.projectBounds(bounds, projected)
+        return Rect(floor(projected[0] - 2f).toInt(), floor(projected[1] - 2f).toInt(),
+            ceil(projected[2] + 2f).toInt(), ceil(projected[3] + 2f).toInt()).also {
             if (!it.intersect(0, 0, width, height)) it.setEmpty()
         }
     }

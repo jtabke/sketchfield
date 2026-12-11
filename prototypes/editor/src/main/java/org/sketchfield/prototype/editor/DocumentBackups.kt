@@ -7,6 +7,7 @@ import android.os.Handler
 import android.os.Looper
 import android.widget.Toast
 import org.sketchfield.core.document.StrokeDocument
+import org.sketchfield.core.ink.SvgExport
 import org.sketchfield.prototype.backup.PortableBackup
 import org.sketchfield.prototype.checkpoint.Draft0
 import java.io.IOException
@@ -48,6 +49,21 @@ internal class DocumentBackups(private val app: EditorApplication) {
         captureAndTransfer(entry, revision, uri, R.string.png_export_failed) { snapshot ->
             ViewPng.write(region, snapshot, { read(uri) }, { write(uri) })
             app.getString(R.string.png_export_ok, snapshot.revision)
+        }
+    }
+
+    fun exportSvg(entry: Sketchbook.Entry, revision: Long, uri: Uri) {
+        captureAndTransfer(entry, revision, uri, R.string.svg_export_failed) { snapshot ->
+            if (read(uri).use { it.read() } != -1) throw PortableBackup.NotEmpty()
+            write(uri).bufferedWriter(Charsets.UTF_8).use { writer -> SvgExport.write(snapshot, writer) }
+            app.getString(R.string.svg_export_ok, snapshot.revision)
+        }
+    }
+
+    fun exportViewPdf(entry: Sketchbook.Entry, revision: Long, region: ViewPng.Region, uri: Uri) {
+        captureAndTransfer(entry, revision, uri, R.string.pdf_export_failed) { snapshot ->
+            ViewPdf.write(region, snapshot, { read(uri) }, { write(uri) })
+            app.getString(R.string.pdf_export_ok, snapshot.revision)
         }
     }
 
@@ -136,6 +152,12 @@ internal class DocumentBackups(private val app: EditorApplication) {
 
         fun createPngPicker(revision: Long): Intent = picker(Intent.ACTION_CREATE_DOCUMENT, ViewPng.MIME)
             .putExtra(Intent.EXTRA_TITLE, "synthetic-r$revision-${System.currentTimeMillis()}.png")
+
+        fun createSvgPicker(revision: Long): Intent = picker(Intent.ACTION_CREATE_DOCUMENT, SvgExport.MIME)
+            .putExtra(Intent.EXTRA_TITLE, "sketch-r$revision-${System.currentTimeMillis()}.svg")
+
+        fun createPdfPicker(revision: Long): Intent = picker(Intent.ACTION_CREATE_DOCUMENT, ViewPdf.MIME)
+            .putExtra(Intent.EXTRA_TITLE, "sketch-r$revision-${System.currentTimeMillis()}.pdf")
 
         fun openPicker(): Intent = picker(Intent.ACTION_OPEN_DOCUMENT, "*/*")
 

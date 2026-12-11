@@ -8,6 +8,7 @@ import android.view.View
 import android.view.ViewConfiguration
 import org.sketchfield.prototype.editor.InkStageTimings.Stage.VECTOR_REPLAY
 import kotlin.math.hypot
+import org.sketchfield.core.canvas.PaperGrid
 import org.sketchfield.core.canvas.TwoFingerDoubleTap
 import org.sketchfield.core.ink.ShapeInk
 import org.sketchfield.core.ink.BasicPen
@@ -27,8 +28,17 @@ import org.sketchfield.core.ink.StrokeSample
 internal class EditorPage(private val view: View, val redraw: () -> Unit) {
     val camera = Viewport()
     val imageSelection = ImageSelection(view, camera, redraw)
+    val strokeSelection = StrokeSelection(view, camera, redraw)
     private val images = CanvasImages(camera)
+    private val grid = CanvasGrid(camera)
     private val navigation = TwoFingerNavigation(camera)
+    var paperGrid = PaperGrid.NONE
+        set(value) {
+            if (field != value) {
+                field = value
+                redraw()
+            }
+        }
     private val navPreview = NavigationPreview()
     val isNavigating get() = navPreview.isActive
     val hasEraser get() = eraser != null
@@ -91,7 +101,9 @@ internal class EditorPage(private val view: View, val redraw: () -> Unit) {
         if (this.document === document) return
         cancelGesture()
         this.document = document
-        if (imageSelection.enabled) imageSelection.setEnabled(false) else redraw()
+        if (imageSelection.enabled) imageSelection.setEnabled(false)
+        else if (strokeSelection.enabled) strokeSelection.setEnabled(false)
+        else redraw()
     }
 
     var front: LiveStrokeSurface? = null
@@ -103,7 +115,7 @@ internal class EditorPage(private val view: View, val redraw: () -> Unit) {
     private var penId = MotionEvent.INVALID_POINTER_ID
     private var penTool = MotionEvent.TOOL_TYPE_UNKNOWN
     val hasPenContact get() = penId != MotionEvent.INVALID_POINTER_ID
-    val topDraft get() = !imageSelection.enabled && document?.topDraft == true
+    val topDraft get() = !imageSelection.enabled && !strokeSelection.enabled && document?.topDraft == true
     var onLayerBlocked: (() -> Unit)? = null
     val hasTranslucentDraft get() = live.isNotEmpty() && !drawingLine && shape == null &&
         draftStyle.isTranslucent && topDraft
@@ -147,6 +159,7 @@ internal class EditorPage(private val view: View, val redraw: () -> Unit) {
 
     fun cancelGesture() {
         imageSelection.cancelDrag()
+        strokeSelection.cancelDrag()
         resetGesture(keepTap = false)
     }
 
@@ -174,6 +187,16 @@ internal class EditorPage(private val view: View, val redraw: () -> Unit) {
         val doc = document ?: return true // No editable page during (or after failed) recovery.
         if (imageSelection.enabled) {
             imageSelection.touch(event, doc) { id, bounds -> commitEdit { it.moveImage(id, bounds) } }
+            return true
+        }
+        if (strokeSelection.enabled) {
+            if (event.pointerCount == 2 && !strokeSelection.hasSelection) {
+                navigate(event)
+            } else {
+                strokeSelection.touch(event, doc) { ids, dx, dy, px, py, scale ->
+                    commitEdit { it.transformStrokes(ids, dx, dy, px, py, scale) }
+                }
+            }
             return true
         }
         val action = event.actionMasked
@@ -432,6 +455,7 @@ internal class EditorPage(private val view: View, val redraw: () -> Unit) {
 
     private fun drawCommitted(canvas: Canvas, document: StrokeDocument, sweep: EraseGesture?, insertDraftInStack: Boolean): Boolean {
         // SurfaceHolder may expand the requested damage; redraw its actual clip in painter order.
+        grid.draw(canvas, paperGrid)
         val clip = canvas.clipBounds
         val bounds = camera.worldBounds(clip.left - 1.0, clip.top - 1.0, clip.right + 1.0, clip.bottom + 1.0)
         var pendingDraft = insertDraftInStack
@@ -453,7 +477,7 @@ internal class EditorPage(private val view: View, val redraw: () -> Unit) {
             }, { stroke ->
                 beforeLayer(stroke.layerId)
                 val visible = if (sweep == null) stroke else sweep.preview(stroke)
-                if (visible != null) pen.draw(canvas, visible)
+                if (visible != null) pen.draw(canvas, if (strokeSelection.enabled) strokeSelection.preview(visible) else visible)
             })
         }
         return pendingDraft
@@ -474,5 +498,6 @@ internal class EditorPage(private val view: View, val redraw: () -> Unit) {
             if (!cached) pen.draw(canvas, draft(), draftSize, style = draftStyle, color = draftColor)
         }
         if (imageSelection.enabled) imageSelection.draw(canvas, document)
+        if (strokeSelection.enabled) strokeSelection.draw(canvas, document)
     }
 }

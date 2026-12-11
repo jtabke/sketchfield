@@ -78,6 +78,11 @@
     <string name="sketchbook_eraser">Eraser</string>
     <string name="sketchbook_line">Line</string>
     <string name="sketchbook_partial_erase">Partial eraser</string>
+    <string name="sketchbook_lasso">Lasso select</string>
+    <string name="selection_duplicate">Duplicate selection</string>
+    <string name="selection_delete">Delete selection</string>
+    <string name="selection_restyle">Apply current color &amp; width</string>
+    <string name="selection_clear">Clear selection</string>
     <string name="pen_thin">Thin ink</string>
     <string name="pen_medium">Medium ink</string>
     <string name="pen_thick">Thick ink</string>
@@ -106,4 +111,18 @@
     <string name="sketchbook_wait_open">Wait for the sketch to open, then go back.</string>
     <string name="sketchbook_wait_saved">Wait for Saved, then go back.</string>
     <string name="sketchbook_wait_retry">Save this sketch before going back. Check the Retry message.</string>
+    <string name="paper_grid">Paper grid</string>
+    <string name="grid_none">None</string>
+    <string name="grid_dots">Dot grid</string>
+    <string name="grid_square">Square grid</string>
+    <string name="grid_lined">Lined paper</string>
+    <string name="grid_isometric">Isometric grid</string>
+    <string name="saved_views">Saved views</string>
+    <string name="save_current_view">Save current view…</string>
+    <string name="save_view_title">Save current view</string>
+    <string name="save_view_hint">View name</string>
+    <string name="save_view_default">View %1$d</string>
+    <string name="save_view_action">Save</string>
+    <string name="delete_saved_view">Delete saved view…</string>
+    <string name="saved_view_limit">Saved view limit reached.</string>
 </resources>

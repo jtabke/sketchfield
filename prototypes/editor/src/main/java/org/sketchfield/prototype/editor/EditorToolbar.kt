@@ -95,10 +95,11 @@ internal class EditorToolbar(context: Context, attrs: AttributeSet) : FrameLayou
         showNibTool(eraseWithNib, false)
     }
 
-    fun showNibTool(eraser: Boolean, line: Boolean, partial: Boolean = false) {
+    fun showNibTool(eraser: Boolean, line: Boolean, partial: Boolean = false, lasso: Boolean = false) {
         val variants = namedTitles ?: return
         setTitle(if (eraser) variants.eraser else variants.pen)
         val tool = when {
+            lasso -> R.string.sketchbook_lasso
             partial -> R.string.sketchbook_partial_erase
             eraser -> R.string.sketchbook_eraser
             line -> R.string.sketchbook_line

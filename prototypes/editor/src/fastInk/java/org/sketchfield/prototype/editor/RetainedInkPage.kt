@@ -4,6 +4,7 @@ import android.graphics.Bitmap
 import android.graphics.Canvas
 import android.graphics.Color
 import android.graphics.Rect
+import org.sketchfield.core.canvas.PaperGrid
 import org.sketchfield.core.canvas.Viewport
 import org.sketchfield.core.document.DocumentImage
 import org.sketchfield.core.document.Stroke
@@ -18,9 +19,11 @@ internal class RetainedInkPage(private val page: EditorPage, private val timings
     private var document: StrokeDocument? = null
     private var revision = -1L
     private var center: Viewport.Center? = null
+    private var cachedGrid = PaperGrid.NONE
     private var prepared = false
     private var blocked = false
     private var clearedRows = 0
+    private var gridDrawn = false
     private var plannedStrokes: List<Stroke> = emptyList()
     private var plannedImages: List<DocumentImage> = emptyList()
     private var layerIndex = 0
@@ -30,6 +33,7 @@ internal class RetainedInkPage(private val page: EditorPage, private val timings
     private var bounds: InkBounds? = null
     private val pen = CanvasPen(page.camera)
     private val images = CanvasImages(page.camera)
+    private val grid = CanvasGrid(page.camera)
     var steps = 0L
         private set
     var builds = 0L
@@ -54,7 +58,7 @@ internal class RetainedInkPage(private val page: EditorPage, private val timings
 
     private fun sameKey(doc: StrokeDocument, rev: Long, width: Int, height: Int) =
         document === doc && revision == rev && keyWidth == width && keyHeight == height &&
-            center == page.camera.center(width, height)
+            cachedGrid == page.paperGrid && center == page.camera.center(width, height)
 
     fun ready(width: Int, height: Int): Boolean = page.document?.let {
         !page.imageSelection.enabled && page.topDraft && prepared && sameKey(it, it.revision, width, height)
@@ -79,12 +83,14 @@ internal class RetainedInkPage(private val page: EditorPage, private val timings
                 revision = doc.revision
                 keyWidth = width
                 keyHeight = height
+                cachedGrid = page.paperGrid
                 center = page.camera.center(width, height)
                 val visible = page.camera.worldBounds(-1.0, -1.0, width + 1.0, height + 1.0)
                 bounds = visible
                 plannedStrokes = doc.visibleStrokesIn(visible.left, visible.top, visible.right, visible.bottom)
                 plannedImages = if (doc.hasImages) doc.images else emptyList()
                 clearedRows = 0
+                gridDrawn = false
                 layerIndex = 0
                 imageIndex = 0
                 strokeIndex = 0
@@ -111,6 +117,11 @@ internal class RetainedInkPage(private val page: EditorPage, private val timings
                 } finally { canvas.restoreToCount(save) }
                 clearedRows = bottom
                 if (bottom < height || System.nanoTime() >= deadline) return
+            }
+            if (!gridDrawn) {
+                grid.draw(canvas, cachedGrid)
+                gridDrawn = true
+                if (cachedGrid != PaperGrid.NONE && System.nanoTime() >= deadline) return
             }
             val visible = checkNotNull(bounds)
             val layers = doc.layers

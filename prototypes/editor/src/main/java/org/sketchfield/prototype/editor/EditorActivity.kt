@@ -1,6 +1,7 @@
 package org.sketchfield.prototype.editor
 
 import android.app.Activity
+import android.app.AlertDialog
 import android.content.ActivityNotFoundException
 import android.content.ClipboardManager
 import android.content.ContentResolver
@@ -14,6 +15,7 @@ import android.view.MotionEvent
 import android.view.View
 import android.view.ViewTreeObserver
 import android.view.WindowInsetsController
+import android.widget.EditText
 import android.widget.FrameLayout
 import android.widget.ImageButton
 import android.widget.PopupMenu
@@ -22,6 +24,9 @@ import android.widget.Toast
 import java.io.FileDescriptor
 import java.io.PrintWriter
 import java.lang.ref.WeakReference
+import org.sketchfield.core.canvas.PaperGrid
+import org.sketchfield.core.canvas.ViewBookmark
+import org.sketchfield.core.canvas.ViewBookmarks
 import org.sketchfield.core.document.ImageAsset
 import org.sketchfield.core.document.StrokeDocument
 import org.sketchfield.core.ink.PenSize
@@ -148,6 +153,45 @@ open class EditorActivity : Activity() {
                     isEnabled = overview.isEnabled
                     setOnMenuItemClickListener { sheet.overview(); true }
                 }
+                addSubMenu(R.string.saved_views).apply {
+                    val saved = app.sketchbook.bookmarks(sketch)
+                    add(R.string.save_current_view).setOnMenuItemClickListener {
+                        promptSaveBookmark(sketch)
+                        true
+                    }
+                    for (bm in saved) {
+                        add(bm.name).setOnMenuItemClickListener {
+                            sheet.cancelGesture()
+                            if (sheet.page.restoreCenter(bm.center)) sheet.page.redraw()
+                            true
+                        }
+                    }
+                    if (saved.isNotEmpty()) {
+                        add(R.string.delete_saved_view).setOnMenuItemClickListener {
+                            promptDeleteBookmark(sketch)
+                            true
+                        }
+                    }
+                }
+                addSubMenu(R.string.paper_grid).apply {
+                    for ((grid, label) in listOf(
+                        PaperGrid.NONE to R.string.grid_none,
+                        PaperGrid.DOTS to R.string.grid_dots,
+                        PaperGrid.SQUARE to R.string.grid_square,
+                        PaperGrid.LINED to R.string.grid_lined,
+                        PaperGrid.ISOMETRIC to R.string.grid_isometric,
+                    )) {
+                        add(GRID_OPTIONS, Menu.NONE, Menu.NONE, label).apply {
+                            isChecked = sheet.page.paperGrid == grid
+                            setOnMenuItemClickListener {
+                                sheet.page.paperGrid = grid
+                                app.sketchbook.setPaperGrid(sketch, grid)
+                                true
+                            }
+                        }
+                    }
+                    setGroupCheckable(GRID_OPTIONS, true, true)
+                }
                 add(R.string.sketchbook_return).setOnMenuItemClickListener { returnToSketchbook(); true }
             }
             if (trial == null) {
@@ -174,6 +218,28 @@ open class EditorActivity : Activity() {
                     if (selected != null) add(R.string.image_delete).setOnMenuItemClickListener {
                         history { it.deleteImage(selected.id) }; true
                     }
+                    if (sheet.page.strokeSelection.enabled && sheet.page.strokeSelection.hasSelection) {
+                        val ids = sheet.page.strokeSelection.selected.toSet()
+                        add(R.string.selection_duplicate).setOnMenuItemClickListener {
+                            var copied: List<Long> = emptyList()
+                            history { copied = it.duplicateStrokes(ids, 24.0, 24.0).map { s -> s.id } }
+                            if (copied.isNotEmpty()) sheet.page.strokeSelection.setSelection(copied)
+                            true
+                        }
+                        add(R.string.selection_restyle).setOnMenuItemClickListener {
+                            history { it.restyleStrokes(ids, color = sheet.page.inkColor, size = sheet.page.penSize) }
+                            true
+                        }
+                        add(R.string.selection_delete).setOnMenuItemClickListener {
+                            history { it.deleteStrokes(ids) }
+                            sheet.page.strokeSelection.clearSelection()
+                            true
+                        }
+                        add(R.string.selection_clear).setOnMenuItemClickListener {
+                            sheet.page.strokeSelection.clearSelection()
+                            true
+                        }
+                    }
                 }
                 val transfers = app.backups
                 val revision = editor.document?.revision?.takeIf { editor.status == Status.SAVED }
@@ -187,6 +253,14 @@ open class EditorActivity : Activity() {
                     add(R.string.export_view_png).apply {
                         isEnabled = ready && revision != null
                         setOnMenuItemClickListener { pick(EXPORT_PNG, revision); true }
+                    }
+                    add(R.string.export_svg).apply {
+                        isEnabled = ready && revision != null
+                        setOnMenuItemClickListener { pick(EXPORT_SVG, revision); true }
+                    }
+                    add(R.string.export_view_pdf).apply {
+                        isEnabled = ready && revision != null
+                        setOnMenuItemClickListener { pick(EXPORT_PDF, revision); true }
                     }
                 } else {
                     if (slot == Sheet.ORIGINAL) {
@@ -204,6 +278,48 @@ open class EditorActivity : Activity() {
             }
         }
         showSheetPopup(popup)
+    }
+
+    private fun promptSaveBookmark(sketch: Sketchbook.Entry) {
+        val current = app.sketchbook.bookmarks(sketch)
+        if (current.size >= ViewBookmarks.MAX_COUNT) {
+            message(R.string.saved_view_limit)
+            return
+        }
+        val center = sheet.page.captureCenter() ?: return
+        val input = EditText(this).apply {
+            hint = getString(R.string.save_view_hint)
+            setSingleLine(true)
+            setText(getString(R.string.save_view_default, current.size + 1))
+            selectAll()
+        }
+        sheet.menuVisible(true)
+        AlertDialog.Builder(this)
+            .setTitle(R.string.save_view_title)
+            .setView(input)
+            .setPositiveButton(R.string.save_view_action) { _, _ ->
+                val name = ViewBookmarks.validName(input.text.toString()) ?: return@setPositiveButton
+                val updated = current.filterNot { it.name == name } + ViewBookmark(name, center)
+                app.sketchbook.setBookmarks(sketch, updated)
+            }
+            .setNegativeButton(android.R.string.cancel, null)
+            .setOnDismissListener { sheet.menuVisible(false) }
+            .show()
+    }
+
+    private fun promptDeleteBookmark(sketch: Sketchbook.Entry) {
+        val current = app.sketchbook.bookmarks(sketch)
+        if (current.isEmpty()) return
+        val names = current.map { it.name }.toTypedArray()
+        sheet.menuVisible(true)
+        AlertDialog.Builder(this)
+            .setTitle(R.string.delete_saved_view)
+            .setItems(names) { _, which ->
+                app.sketchbook.setBookmarks(sketch, current.filterIndexed { i, _ -> i != which })
+            }
+            .setNegativeButton(android.R.string.cancel, null)
+            .setOnDismissListener { sheet.menuVisible(false) }
+            .show()
     }
 
     private fun showLayers() {
@@ -252,15 +368,18 @@ open class EditorActivity : Activity() {
     private fun addNibTools(menu: Menu) {
         val page = sheet.page
         for (label in listOf(R.string.sketchbook_pen, R.string.sketchbook_line,
-            R.string.sketchbook_eraser, R.string.sketchbook_partial_erase)) {
+            R.string.sketchbook_lasso, R.string.sketchbook_eraser, R.string.sketchbook_partial_erase)) {
             menu.add(NIB_TOOLS, Menu.NONE, Menu.NONE, label).apply {
                 isChecked = when (label) {
+                    R.string.sketchbook_lasso -> page.strokeSelection.enabled
                     R.string.sketchbook_eraser -> page.eraseWithNib
                     R.string.sketchbook_line -> page.lineTool
                     R.string.sketchbook_partial_erase -> page.partialErase
-                    else -> !page.eraseWithNib && !page.lineTool && !page.partialErase
+                    else -> !page.strokeSelection.enabled && !page.eraseWithNib && !page.lineTool && !page.partialErase
                 }
                 setOnMenuItemClickListener {
+                    val lasso = label == R.string.sketchbook_lasso
+                    page.strokeSelection.setEnabled(lasso)
                     page.eraseWithNib = label == R.string.sketchbook_eraser
                     page.lineTool = label == R.string.sketchbook_line
                     page.partialErase = label == R.string.sketchbook_partial_erase
@@ -299,7 +418,9 @@ open class EditorActivity : Activity() {
             button.tooltipText = button.contentDescription
             button.setOnClickListener {
                 if (page.imageSelection.enabled) setImageMode(false)
-                if (page.penStyle != style || page.eraseWithNib || page.partialErase || page.lineTool) {
+                val wasLasso = page.strokeSelection.enabled
+                if (wasLasso) page.strokeSelection.setEnabled(false)
+                if (wasLasso || page.penStyle != style || page.eraseWithNib || page.partialErase || page.lineTool) {
                     sheet.cancelGesture()
                     page.eraseWithNib = false
                     page.partialErase = false
@@ -314,6 +435,7 @@ open class EditorActivity : Activity() {
         inkEraser.tooltipText = inkEraser.contentDescription
         inkEraser.setOnClickListener {
             if (page.imageSelection.enabled) setImageMode(false)
+            if (page.strokeSelection.enabled) page.strokeSelection.setEnabled(false)
             sheet.cancelGesture()
             page.eraseWithNib = !page.eraseWithNib
             page.partialErase = false
@@ -344,7 +466,7 @@ open class EditorActivity : Activity() {
 
     private fun updateInkStrip() {
         val page = sheet.page
-        val freehand = !page.eraseWithNib && !page.partialErase && !page.lineTool
+        val freehand = !page.strokeSelection.enabled && !page.eraseWithNib && !page.partialErase && !page.lineTool
         fun View.markActive(active: Boolean) {
             isActivated = active // The monochrome toolbar background draws a selection outline.
             isSelected = active
@@ -436,6 +558,7 @@ open class EditorActivity : Activity() {
 
     private fun setImageMode(enabled: Boolean, select: Long? = null) {
         sheet.cancelGesture()
+        if (enabled && sheet.page.strokeSelection.enabled) sheet.page.strokeSelection.setEnabled(false)
         sheet.page.imageSelection.setEnabled(enabled, select)
         syncImageTool()
     }
@@ -443,11 +566,11 @@ open class EditorActivity : Activity() {
     private fun syncImageTool() {
         if (namedSketch == null) return
         val page = sheet.page
-        drawingTool.isActivated = page.imageSelection.enabled
+        drawingTool.isActivated = page.imageSelection.enabled || page.strokeSelection.enabled
         if (page.imageSelection.enabled) {
             drawingTool.contentDescription = getText(R.string.image_done)
             drawingTool.tooltipText = drawingTool.contentDescription
-        } else toolbar.showNibTool(page.eraseWithNib, page.lineTool, page.partialErase)
+        } else toolbar.showNibTool(page.eraseWithNib, page.lineTool, page.partialErase, page.strokeSelection.enabled)
     }
 
     @Suppress("DEPRECATION") // Framework-only Activity, no Activity Result library in this APK.
@@ -456,19 +579,23 @@ open class EditorActivity : Activity() {
         if (picker != 0 || app.backups.busy) return
         val sketch = namedSketch
         val intent = when (request) {
-            EXPORT, EXPORT_PNG -> {
+            EXPORT, EXPORT_PNG, EXPORT_SVG, EXPORT_PDF -> {
                 if (revision == null || editor.status != Status.SAVED || editor.document?.revision != revision) {
                     app.backups.report(getString(R.string.export_changed)); return
                 }
-                val region = if (request == EXPORT_PNG) {
+                val region = if (request == EXPORT_PNG || request == EXPORT_PDF) {
                     if (sketch == null) return
                     sheet.page.captureView() ?: run {
                         app.backups.report(getString(R.string.png_region_unavailable)); return
                     }
                 } else null
                 selectedExport = SavedExport(revision, sketch?.id?.toString(), region)
-                if (request == EXPORT_PNG) DocumentBackups.createPngPicker(revision)
-                else DocumentBackups.createPicker(revision)
+                when (request) {
+                    EXPORT_PNG -> DocumentBackups.createPngPicker(revision)
+                    EXPORT_SVG -> DocumentBackups.createSvgPicker(revision)
+                    EXPORT_PDF -> DocumentBackups.createPdfPicker(revision)
+                    else -> DocumentBackups.createPicker(revision)
+                }
             }
             INSERT_IMAGE -> {
                 val doc = sheet.page.document ?: return
@@ -539,6 +666,12 @@ open class EditorActivity : Activity() {
             requestCode == EXPORT_PNG && selection?.region != null && sketch != null &&
                 selection.sketchId == sketch.id.toString() ->
                 app.backups.exportView(sketch, selection.revision, selection.region, uri)
+            requestCode == EXPORT_SVG && selection != null && sketch != null &&
+                selection.sketchId == sketch.id.toString() ->
+                app.backups.exportSvg(sketch, selection.revision, uri)
+            requestCode == EXPORT_PDF && selection?.region != null && sketch != null &&
+                selection.sketchId == sketch.id.toString() ->
+                app.backups.exportViewPdf(sketch, selection.revision, selection.region, uri)
             requestCode == EXPORT && selection != null && selection.sketchId == sketch?.id?.toString() -> {
                 // A named export must still belong to this Activity's immutable entry after recreation.
                 if (sketch == null) app.backups.export(slot, selection.revision, uri)
@@ -568,6 +701,7 @@ open class EditorActivity : Activity() {
         if (!namedViewPending) return true
         val view = app.sketchbook.lastView(sketch)
         if (view != null && !sheet.page.restoreCenter(view)) return false
+        sheet.page.paperGrid = app.sketchbook.paperGrid(sketch)
         namedViewPending = false
         return true
     }
@@ -670,6 +804,7 @@ open class EditorActivity : Activity() {
     private companion object {
         const val NIB_ERASER = "eraseWithNib"
         const val NIB_TOOLS = 1
+        const val GRID_OPTIONS = 2
         const val LINE_TOOL = "lineTool"
         const val PARTIAL_ERASE = "partialErase"
         const val PEN_SIZE = "penSize"
@@ -685,6 +820,8 @@ open class EditorActivity : Activity() {
         const val RESTORE = 11
         const val EXPORT_PNG = 13
         const val INSERT_IMAGE = 14
+        const val EXPORT_SVG = 15
+        const val EXPORT_PDF = 16
     }
 }
 

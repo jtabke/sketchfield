@@ -3,7 +3,9 @@ package org.sketchfield.prototype.editor
 import android.graphics.Bitmap
 import android.os.Handler
 import android.os.Looper
+import java.io.ByteArrayOutputStream
 import java.io.DataInputStream
+import java.io.DataOutputStream
 import java.io.IOException
 import java.nio.ByteBuffer
 import java.nio.file.Files
@@ -18,6 +20,9 @@ import java.util.Locale
 import java.util.UUID
 import java.util.concurrent.Executor
 import java.util.concurrent.Executors
+import org.sketchfield.core.canvas.PaperGrid
+import org.sketchfield.core.canvas.ViewBookmark
+import org.sketchfield.core.canvas.ViewBookmarks
 import org.sketchfield.core.canvas.Viewport
 import org.sketchfield.core.document.StrokeDocument
 import org.sketchfield.prototype.backup.PortableBackup
@@ -62,6 +67,10 @@ internal class Sketchbook(private val app: EditorApplication) {
         private val directory by lazy(LazyThreadSafetyMode.NONE) { entryDirectory(entry) }
         var lastView: Viewport.Center? = null
             private set
+        var paperGrid: PaperGrid = PaperGrid.NONE
+            private set
+        var bookmarks: List<ViewBookmark> = emptyList()
+            private set
 
         private var sqlite: SqliteStrokeStore? = null // Worker-owned, from recovery through release.
 
@@ -73,8 +82,10 @@ internal class Sketchbook(private val app: EditorApplication) {
                     Storage.SQLITE -> openSqlite()
                 }
                 val view = readLastView(directory)
+                val grid = readPaperGrid(directory)
+                val savedViews = readBookmarks(directory)
                 // Publish UI metadata to main before the session publishes the editable document.
-                main.post { lastView = view }
+                main.post { lastView = view; paperGrid = grid; bookmarks = savedViews }
                 document
             },
             trial = if (entry.storage == Storage.SQLITE) {
@@ -106,6 +117,22 @@ internal class Sketchbook(private val app: EditorApplication) {
             if (entry.storage == Storage.SQLITE) worker.execute {
                 sqlite?.close()
                 sqlite = null
+            }
+        }
+
+        fun rememberBookmarks(next: List<ViewBookmark>) {
+            bookmarks = next
+            val copy = next.toList()
+            worker.execute {
+                try { writeBookmarks(directory, copy) } catch (_: Exception) { }
+            }
+        }
+
+        fun rememberPaperGrid(grid: PaperGrid) {
+            if (grid == paperGrid) return
+            paperGrid = grid
+            worker.execute {
+                try { writePaperGrid(directory, grid) } catch (_: Exception) { }
             }
         }
 
@@ -322,6 +349,18 @@ internal class Sketchbook(private val app: EditorApplication) {
 
     fun lastView(entry: Entry): Viewport.Center? = active?.takeIf { it.entry == entry }?.lastView
 
+    fun paperGrid(entry: Entry): PaperGrid = active?.takeIf { it.entry == entry }?.paperGrid ?: PaperGrid.NONE
+
+    fun setPaperGrid(entry: Entry, grid: PaperGrid) {
+        active?.takeIf { it.entry == entry }?.rememberPaperGrid(grid)
+    }
+
+    fun bookmarks(entry: Entry): List<ViewBookmark> = active?.takeIf { it.entry == entry }?.bookmarks ?: emptyList()
+
+    fun setBookmarks(entry: Entry, next: List<ViewBookmark>) {
+        active?.takeIf { it.entry == entry }?.rememberBookmarks(next)
+    }
+
     fun release(entry: Entry, lastView: Viewport.Center?) {
         val current = active ?: return
         if (current.entry == entry && current.session.canRelease) {
@@ -330,6 +369,29 @@ internal class Sketchbook(private val app: EditorApplication) {
             active = null
         }
     }
+
+    private fun writeBookmarks(directory: Path, bookmarks: List<ViewBookmark>) {
+        val stage = directory.resolve("$BOOKMARKS.pending")
+        val bytes = ByteArrayOutputStream()
+        DataOutputStream(bytes).use { ViewBookmarks.encode(bookmarks, it) }
+        Files.write(stage, bytes.toByteArray())
+        Files.move(stage, directory.resolve(BOOKMARKS), ATOMIC_MOVE, REPLACE_EXISTING)
+    }
+
+    private fun readBookmarks(directory: Path): List<ViewBookmark> = try {
+        DataInputStream(Files.newInputStream(directory.resolve(BOOKMARKS))).use { ViewBookmarks.decode(it) }
+    } catch (_: Exception) { emptyList() }
+
+    private fun writePaperGrid(directory: Path, grid: PaperGrid) {
+        val stage = directory.resolve("$PAPER_GRID.pending")
+        Files.write(stage, byteArrayOf(grid.wire.toByte()))
+        Files.move(stage, directory.resolve(PAPER_GRID), ATOMIC_MOVE, REPLACE_EXISTING)
+    }
+
+    private fun readPaperGrid(directory: Path): PaperGrid = try {
+        val bytes = Files.readAllBytes(directory.resolve(PAPER_GRID))
+        if (bytes.size == 1) PaperGrid.decode(bytes[0].toInt() and 0xFF) else PaperGrid.NONE
+    } catch (_: Exception) { PaperGrid.NONE }
 
     private fun writeLastView(directory: Path, view: Viewport.Center) {
         val stage = directory.resolve("$LAST_VIEW.pending")
@@ -370,6 +432,8 @@ internal class Sketchbook(private val app: EditorApplication) {
     companion object {
         const val TITLE_LIMIT = 32
         private const val LAST_VIEW = "last-view"
+        private const val PAPER_GRID = "paper-grid"
+        private const val BOOKMARKS = "view-bookmarks"
         private const val PINNED = "pinned"
 
         fun validTitle(input: String): String? = input.trim().takeIf {

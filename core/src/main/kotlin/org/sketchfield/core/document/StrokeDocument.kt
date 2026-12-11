@@ -1,5 +1,6 @@
 package org.sketchfield.core.document
 
+import org.sketchfield.core.geometry.LassoSelection
 import org.sketchfield.core.ink.BasicPen
 import org.sketchfield.core.ink.InkBounds
 import org.sketchfield.core.ink.PenSize
@@ -274,14 +275,84 @@ class StrokeDocument() {
 
     /** Commit once at lift. The caller can immediately clear and reuse its input buffer. */
     fun addStroke(samples: List<StrokeSample>, size: PenSize = PenSize.MEDIUM,
-        style: InkStyle = InkStyle.PEN, color: InkColor = InkColor.BLACK): Stroke {
+        style: InkStyle = InkStyle.PEN, color: InkColor = InkColor.BLACK,
+        breaks: Set<Int> = emptySet()): Stroke {
         require(canEditActive) { "The active layer is hidden or locked" }
         require(samples.isNotEmpty()) { "An empty gesture is not a stroke" }
         check(nextId < Long.MAX_VALUE) { "Stroke IDs exhausted" }
-        val stroke = Stroke(nextId, samples, size, style = style, color = color, layerId = activeLayerId)
+        val stroke = Stroke(nextId, samples, size, breaks, style, color, activeLayerId)
         // Seed keys are below the seed revision. A newly appended mark uses its *base* revision.
         commit(Add(stroke, revision), nextId + 1)
         return stroke
+    }
+
+    /** Translate and/or uniformly scale selected strokes on the active layer as one Undo step. */
+    fun transformStrokes(
+        ids: Set<Long>,
+        dx: Double,
+        dy: Double,
+        pivotX: Double = 0.0,
+        pivotY: Double = 0.0,
+        scale: Double = 1.0,
+    ): Boolean {
+        if (!canEditActive || ids.isEmpty()) return false
+        if (dx == 0.0 && dy == 0.0 && scale == 1.0) return false
+        val replacements = LinkedHashMap<Stroke, Stroke?>()
+        for (stroke in strokes) {
+            if (stroke.id in ids && stroke.layerId == activeLayerId) {
+                val moved = LassoSelection.transform(stroke, dx, dy, pivotX, pivotY, scale) ?: return false
+                replacements[stroke] = moved
+            }
+        }
+        return clip(replacements)
+    }
+
+    /** Restyle color, width, or move selected strokes to another visible unlocked layer as one Undo step. */
+    fun restyleStrokes(
+        ids: Set<Long>,
+        color: InkColor? = null,
+        size: PenSize? = null,
+        targetLayerId: Long? = null,
+    ): Boolean {
+        if (!canEditActive || ids.isEmpty()) return false
+        if (targetLayerId != null) {
+            val target = layer(targetLayerId) ?: return false
+            if (!target.visible || target.locked) return false
+        }
+        val replacements = LinkedHashMap<Stroke, Stroke?>()
+        for (stroke in strokes) {
+            if (stroke.id in ids && stroke.layerId == activeLayerId) {
+                val nextColor = color ?: stroke.color
+                val nextSize = size ?: stroke.size
+                val nextLayer = targetLayerId ?: stroke.layerId
+                if (nextColor == stroke.color && nextSize == stroke.size && nextLayer == stroke.layerId) continue
+                replacements[stroke] = Stroke(stroke.id, stroke.samples, nextSize, stroke.breaks, stroke.style, nextColor, nextLayer)
+            }
+        }
+        return clip(replacements)
+    }
+
+    /** Remove selected strokes on the active layer as one Undo step. */
+    fun deleteStrokes(ids: Set<Long>): Boolean {
+        if (!canEditActive || ids.isEmpty()) return false
+        val hits = HashSet<Stroke>()
+        for (stroke in strokes) {
+            if (stroke.id in ids && stroke.layerId == activeLayerId) hits.add(stroke)
+        }
+        return erase(hits)
+    }
+
+    /** Duplicate selected strokes offset by (dx, dy), preserving painter order, breaks, and SQLite invariants. */
+    fun duplicateStrokes(ids: Set<Long>, dx: Double, dy: Double): List<Stroke> {
+        if (!canEditActive || ids.isEmpty() || !dx.isFinite() || !dy.isFinite()) return emptyList()
+        val sources = strokes.filter { it.id in ids && it.layerId == activeLayerId }
+        if (sources.isEmpty()) return emptyList()
+        val copies = ArrayList<Stroke>(sources.size)
+        for (source in sources) {
+            val shifted = LassoSelection.transform(source, dx, dy) ?: continue
+            copies.add(addStroke(shifted.samples, shifted.size, shifted.style, shifted.color, shifted.breaks))
+        }
+        return copies
     }
 
     /** One persisted add; session Undo steps back through the original ink, then removes it. */
@@ -322,7 +393,8 @@ class StrokeDocument() {
             if (!canEditActive || original.layerId != activeLayerId) return@mapNotNull null
             val key = spatial.keyOrNull(original) ?: return@mapNotNull null
             val index = strokes.binarySearchBy(key, selector = spatial::key)
-            check(index >= 0 && strokes[index] === original && (clipped == null || (clipped.id == original.id && clipped.layerId == original.layerId)))
+            check(index >= 0 && strokes[index] === original &&
+                (clipped == null || (clipped.id == original.id && clipped.layerId in ranks)))
             CutRow(index, PlacedStroke(key, original), clipped?.let { PlacedStroke(key, it) })
         }.sortedBy { it.index }
         if (changes.isEmpty()) return false

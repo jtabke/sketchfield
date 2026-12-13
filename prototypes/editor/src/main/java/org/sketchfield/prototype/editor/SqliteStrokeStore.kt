@@ -326,9 +326,18 @@ internal class SqliteStrokeStore private constructor(private val db: SQLiteDatab
                     val points = b.remaining() / SAMPLE_BYTES
                     totalSamples += points
                     if (totalSamples > sampleLimit) throw BackupLimit("samples", totalSamples)
-                    add(PlacedStroke(c.readLong(1), Stroke(c.readLong(0), List(points) {
-                        StrokeSample(Double.fromBits(b.long), Double.fromBits(b.long), b.long, Float.fromBits(b.int))
-                    }, size, breaks, style, color, layer)))
+                    val xs = DoubleArray(points)
+                    val ys = DoubleArray(points)
+                    val times = LongArray(points)
+                    val pressures = FloatArray(points)
+                    for (k in 0 until points) {
+                        xs[k] = Double.fromBits(b.long)
+                        ys[k] = Double.fromBits(b.long)
+                        times[k] = b.long
+                        pressures[k] = Float.fromBits(b.int)
+                    }
+                    add(PlacedStroke(c.readLong(1), Stroke.fromArrays(c.readLong(0), xs, ys, times, pressures,
+                        size, breaks, style, color, layer)))
                 }
             }
         }
@@ -348,7 +357,6 @@ internal class SqliteStrokeStore private constructor(private val db: SQLiteDatab
     }
 
     private fun sampleBlob(stroke: Stroke): ByteArray {
-        val samples = stroke.samples
         val hasColorStyle = stroke.style != InkStyle.PEN || stroke.color != InkColor.BLACK
         val layered = stroke.layerId != DocumentLayer.BASE_ID
         val header = when {
@@ -357,7 +365,8 @@ internal class SqliteStrokeStore private constructor(private val db: SQLiteDatab
             stroke.size != PenSize.MEDIUM || stroke.breaks.isNotEmpty() -> 5
             else -> 0
         }
-        val bytes = samples.size * SAMPLE_BYTES.toLong() + header + stroke.breaks.size * 4L
+        val count = stroke.sampleCount
+        val bytes = count * SAMPLE_BYTES.toLong() + header + stroke.breaks.size * 4L
         require(bytes <= MAX_PENDING_BYTES) { "Stroke blob outside supported size" }
         val blob = ByteBuffer.allocate(bytes.toInt())
         if (header != 0) {
@@ -370,7 +379,10 @@ internal class SqliteStrokeStore private constructor(private val db: SQLiteDatab
             blob.putInt(stroke.breaks.size)
             for (index in stroke.breaks) blob.putInt(index)
         }
-        for (p in samples) blob.putLong(p.x.toRawBits()).putLong(p.y.toRawBits()).putLong(p.timeMs).putInt(p.pressure.toRawBits())
+        for (i in 0 until count) {
+            blob.putLong(stroke.x(i).toRawBits()).putLong(stroke.y(i).toRawBits())
+                .putLong(stroke.timeMs(i)).putInt(stroke.pressure(i).toRawBits())
+        }
         return blob.array()
     }
 

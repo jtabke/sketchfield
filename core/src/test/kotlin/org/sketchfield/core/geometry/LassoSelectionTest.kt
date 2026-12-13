@@ -87,4 +87,26 @@ class LassoSelectionTest {
         doc.selectLayer(bottom.layerId)
         assertEquals(setOf(bottom.id), LassoSelection.select(doc, listOf(p(50.0, 50.0)), tapRadius = 8.0))
     }
+
+    @Test fun rotateSelectionAndMoveToLayerUndoCleanly() {
+        val doc = StrokeDocument()
+        val s = doc.addStroke(listOf(p(10.0, 0.0), p(20.0, 0.0)))
+        assertTrue(doc.transformStrokes(setOf(s.id), dx = 0.0, dy = 0.0, pivotX = 0.0, pivotY = 0.0, scale = 1.0, angleRad = Math.PI / 2))
+        assertEquals(0.0, doc[0].x(0), 1e-9)
+        assertEquals(10.0, doc[0].y(0), 1e-9)
+        assertEquals(0.0, doc[0].x(1), 1e-9)
+        assertEquals(20.0, doc[0].y(1), 1e-9)
+        doc.undo()
+        assertEquals(10.0, doc[0].x(0), 1e-9)
+        assertEquals(0.0, doc[0].y(0), 1e-9)
+
+        val baseId = doc.activeLayerId
+        doc.addLayer("Overlay")
+        val overlayId = doc.activeLayerId
+        doc.selectLayer(baseId)
+        assertTrue(doc.restyleStrokes(setOf(s.id), targetLayerId = overlayId))
+        assertEquals(overlayId, doc[0].layerId)
+        doc.undo()
+        assertEquals(baseId, doc[0].layerId)
+    }
 }

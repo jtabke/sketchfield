@@ -79,6 +79,21 @@ object BasicPen {
         return InkBounds(left - radius, top - radius, right + radius, bottom + radius)
     }
 
+    fun bounds(xs: DoubleArray, ys: DoubleArray, size: PenSize = PenSize.MEDIUM,
+        style: InkStyle = InkStyle.PEN): InkBounds {
+        var left = xs[0]; var right = xs[0]
+        var top = ys[0]; var bottom = ys[0]
+        for (i in 1 until xs.size) {
+            val x = xs[i]; val y = ys[i]
+            if (x < left) left = x
+            if (x > right) right = x
+            if (y < top) top = y
+            if (y > bottom) bottom = y
+        }
+        val radius = width(1f, size, style) * 0.5
+        return InkBounds(left - radius, top - radius, right + radius, bottom + radius)
+    }
+
     inline fun replay(
         samples: List<StrokeSample>,
         size: PenSize = PenSize.MEDIUM,

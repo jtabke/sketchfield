@@ -115,4 +115,41 @@ class StrokeDocumentTest {
         assertEquals(a, doc[0].samples)
         assertEquals(c, doc[1].samples)
     }
+
+    @Test fun packedStrokeArraysMatchSampleViewAndBounds() {
+        val xs = doubleArrayOf(-10.0, 25.5, 40.0)
+        val ys = doubleArrayOf(5.0, -12.25, 30.0)
+        val ts = longArrayOf(1L, 2L, 3L)
+        val ps = floatArrayOf(0.2f, 0.7f, 1.0f)
+        val packed = Stroke.fromArrays(7L, xs, ys, ts, ps)
+        assertEquals(3, packed.sampleCount)
+        assertEquals(3, packed.samples.size)
+        for (i in 0 until 3) {
+            assertEquals(xs[i], packed.x(i), 0.0)
+            assertEquals(ys[i], packed.y(i), 0.0)
+            assertEquals(ts[i], packed.timeMs(i))
+            assertEquals(ps[i], packed.pressure(i), 0f)
+            assertEquals(StrokeSample(xs[i], ys[i], ts[i], ps[i]), packed.samples[i])
+        }
+    }
+
+    @Test fun boundedHistoryEvictsOldestEditsWhilePreservingLatestUndo() {
+        val doc = StrokeDocument()
+        doc.setHistoryBounds(maxEdits = 3, maxBytes = 1024L * 1024L)
+        repeat(5) { i -> doc.addStroke(listOf(StrokeSample(i.toDouble(), 0.0, i.toLong(), 0.5f))) }
+        assertEquals(5, doc.strokeCount)
+        assertEquals(3, doc.historyCount)
+        repeat(3) { assertTrue(doc.canUndo); doc.undo() }
+        assertFalse(doc.canUndo)
+        assertEquals(2, doc.strokeCount) // Oldest 2 strokes remain committed after bounded undo.
+
+        // Byte budget still preserves at least the single latest oversized edit.
+        doc.setHistoryBounds(maxEdits = 50, maxBytes = 256L)
+        val big = List(50) { i -> StrokeSample(i.toDouble(), i.toDouble(), i.toLong(), 0.5f) }
+        doc.addStroke(big)
+        assertEquals(1, doc.historyCount)
+        assertTrue(doc.canUndo)
+        doc.undo()
+        assertEquals(2, doc.strokeCount)
+    }
 }

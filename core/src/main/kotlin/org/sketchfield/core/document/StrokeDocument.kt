@@ -9,15 +9,80 @@ import org.sketchfield.core.ink.InkColor
 import org.sketchfield.core.ink.StrokeSample
 import java.util.Collections
 
-/** Stable identity within one document. Only the list needs a snapshot: its samples are values. */
-class Stroke(val id: Long, input: List<StrokeSample>, val size: PenSize = PenSize.MEDIUM,
-    contourBreaks: Set<Int> = emptySet(), val style: InkStyle = InkStyle.PEN,
-    val color: InkColor = InkColor.BLACK, val layerId: Long = DocumentLayer.BASE_ID) {
-    val samples: List<StrokeSample> = Collections.unmodifiableList(ArrayList(input))
-    val breaks: Set<Int> = if (contourBreaks.isEmpty()) emptySet()
-        else Collections.unmodifiableSet(LinkedHashSet(contourBreaks.sorted()))
-    init { require(breaks.all { it in 1 until samples.size }) }
-    val inkBounds = BasicPen.bounds(samples, size, style)
+/** Stable identity within one document. Stores packed primitive arrays (~28 B/sample) to avoid GC churn. */
+class Stroke private constructor(
+    val id: Long,
+    private val xs: DoubleArray,
+    private val ys: DoubleArray,
+    private val times: LongArray,
+    private val pressures: FloatArray,
+    val size: PenSize,
+    val breaks: Set<Int>,
+    val style: InkStyle,
+    val color: InkColor,
+    val layerId: Long,
+) {
+    constructor(
+        id: Long,
+        input: List<StrokeSample>,
+        size: PenSize = PenSize.MEDIUM,
+        contourBreaks: Set<Int> = emptySet(),
+        style: InkStyle = InkStyle.PEN,
+        color: InkColor = InkColor.BLACK,
+        layerId: Long = DocumentLayer.BASE_ID,
+    ) : this(
+        id = id,
+        xs = DoubleArray(input.size) { input[it].x },
+        ys = DoubleArray(input.size) { input[it].y },
+        times = LongArray(input.size) { input[it].timeMs },
+        pressures = FloatArray(input.size) { input[it].pressure },
+        size = size,
+        breaks = if (contourBreaks.isEmpty()) emptySet()
+            else Collections.unmodifiableSet(LinkedHashSet(contourBreaks.sorted())),
+        style = style,
+        color = color,
+        layerId = layerId,
+    )
+
+    init {
+        require(xs.isNotEmpty() && ys.size == xs.size && times.size == xs.size && pressures.size == xs.size)
+        for (i in xs.indices) require(xs[i].isFinite() && ys[i].isFinite() && pressures[i].isFinite())
+        require(breaks.all { it in 1 until xs.size })
+    }
+
+    val sampleCount: Int get() = xs.size
+    fun x(index: Int): Double = xs[index]
+    fun y(index: Int): Double = ys[index]
+    fun timeMs(index: Int): Long = times[index]
+    fun pressure(index: Int): Float = pressures[index]
+
+    /** Zero-copy RandomAccess list view over the packed primitive arrays. */
+    val samples: List<StrokeSample> = object : AbstractList<StrokeSample>(), RandomAccess {
+        override val size: Int get() = xs.size
+        override fun get(index: Int): StrokeSample = StrokeSample(xs[index], ys[index], times[index], pressures[index])
+    }
+
+    val inkBounds: InkBounds = BasicPen.bounds(xs, ys, size, style)
+
+    companion object {
+        /** Build directly from freshly owned primitive arrays without boxing StrokeSamples. */
+        fun fromArrays(
+            id: Long,
+            xs: DoubleArray,
+            ys: DoubleArray,
+            times: LongArray,
+            pressures: FloatArray,
+            size: PenSize = PenSize.MEDIUM,
+            contourBreaks: Set<Int> = emptySet(),
+            style: InkStyle = InkStyle.PEN,
+            color: InkColor = InkColor.BLACK,
+            layerId: Long = DocumentLayer.BASE_ID,
+        ): Stroke = Stroke(
+            id, xs, ys, times, pressures, size,
+            if (contourBreaks.isEmpty()) emptySet() else Collections.unmodifiableSet(LinkedHashSet(contourBreaks.sorted())),
+            style, color, layerId,
+        )
+    }
 }
 
 /** A stable painter-order key, not the current list index and not the stroke ID. */
@@ -55,6 +120,38 @@ class StrokeDocument() {
         private set
     private val history = ArrayList<Edit>()
     private var cursor = 0 // Next edit to redo.
+    private var historyBytes = 0L
+    private var maxHistoryEdits = DEFAULT_MAX_HISTORY_EDITS
+    private var maxHistoryBytes = DEFAULT_MAX_HISTORY_BYTES
+    val historyCount: Int get() = history.size
+    val historyMemoryBytes: Long get() = historyBytes
+
+    /** Configure session Undo retention bounds. Always keeps at least the latest applied edit. */
+    fun setHistoryBounds(maxEdits: Int, maxBytes: Long) {
+        require(maxEdits >= 1 && maxBytes >= 64L)
+        maxHistoryEdits = maxEdits
+        maxHistoryBytes = maxBytes
+        trimHistory()
+    }
+
+    private fun trimHistory() {
+        while (cursor > 1 && (history.size > maxHistoryEdits || historyBytes > maxHistoryBytes)) {
+            historyBytes -= history.removeAt(0).estimatedBytes()
+            cursor--
+        }
+    }
+
+    private fun truncateRedo() {
+        if (!canRedo) return
+        for (i in cursor until history.size) historyBytes -= history[i].estimatedBytes()
+        history.subList(cursor, history.size).clear()
+    }
+
+    private fun pushHistory(edit: Edit) {
+        history.add(edit)
+        historyBytes += edit.estimatedBytes()
+        cursor++
+    }
     private var nextId = 1L
     private var order: MutableMap<Stroke, Long>? = null // Only an ordered store needs persistent keys.
     private var recording: Recording? = null
@@ -105,6 +202,9 @@ class StrokeDocument() {
     }
 
     companion object {
+        const val DEFAULT_MAX_HISTORY_EDITS = 500
+        const val DEFAULT_MAX_HISTORY_BYTES = 16L * 1024 * 1024
+
         /** Recover keys from the ordered store. Gaps from removed strokes are significant. */
         fun restoreOrdered(revision: Long, nextId: Long, rows: List<PlacedStroke>,
             layers: List<DocumentLayer> = DocumentLayer.DEFAULT, images: List<DocumentImage> = emptyList()): StrokeDocument {
@@ -286,7 +386,7 @@ class StrokeDocument() {
         return stroke
     }
 
-    /** Translate and/or uniformly scale selected strokes on the active layer as one Undo step. */
+    /** Translate, uniformly scale, and/or rotate selected strokes on the active layer as one Undo step. */
     fun transformStrokes(
         ids: Set<Long>,
         dx: Double,
@@ -294,13 +394,14 @@ class StrokeDocument() {
         pivotX: Double = 0.0,
         pivotY: Double = 0.0,
         scale: Double = 1.0,
+        angleRad: Double = 0.0,
     ): Boolean {
         if (!canEditActive || ids.isEmpty()) return false
-        if (dx == 0.0 && dy == 0.0 && scale == 1.0) return false
+        if (dx == 0.0 && dy == 0.0 && scale == 1.0 && angleRad == 0.0) return false
         val replacements = LinkedHashMap<Stroke, Stroke?>()
         for (stroke in strokes) {
             if (stroke.id in ids && stroke.layerId == activeLayerId) {
-                val moved = LassoSelection.transform(stroke, dx, dy, pivotX, pivotY, scale) ?: return false
+                val moved = LassoSelection.transform(stroke, dx, dy, pivotX, pivotY, scale, angleRad) ?: return false
                 replacements[stroke] = moved
             }
         }
@@ -364,10 +465,10 @@ class StrokeDocument() {
         val shape = Stroke(nextId, fitted, size, style = style, color = color, layerId = activeLayerId)
         val key = revision
         change(Add(shape, key), true, nextId + 1) {
-            if (canRedo) history.subList(cursor, history.size).clear()
-            history.add(Add(raw, key))
-            history.add(Substitute(raw, shape, key))
-            cursor += 2
+            truncateRedo()
+            pushHistory(Add(raw, key))
+            pushHistory(Substitute(raw, shape, key))
+            trimHistory()
         }
     }
 
@@ -431,9 +532,9 @@ class StrokeDocument() {
     }
 
     private fun commit(edit: Edit, allocated: Long = nextId) = change(edit, edit.forwardInserts, allocated) {
-        if (canRedo) history.subList(cursor, history.size).clear()
-        history.add(edit)
-        cursor++
+        truncateRedo()
+        pushHistory(edit)
+        trimHistory()
     }
 
     fun undo() {
@@ -470,12 +571,14 @@ class StrokeDocument() {
         fun writesRows(inserts: Boolean): Boolean = inserts
         fun layerState(inserts: Boolean): List<DocumentLayer>? = null
         fun imageState(inserts: Boolean): ImageDelta? = null
+        fun estimatedBytes(): Long = 64L
     }
 
     private class ImageEdit(private val before: DocumentImage?, private val after: DocumentImage?) : Edit {
         override val forwardInserts = true
         override fun apply(document: StrokeDocument, inserts: Boolean) = Unit
         override fun touched(inserts: Boolean): List<PlacedStroke> = emptyList()
+        override fun estimatedBytes(): Long = 64L + (before?.asset?.byteCount ?: 0) + (after?.asset?.byteCount ?: 0)
         override fun imageState(inserts: Boolean): ImageDelta {
             val image = if (inserts) after else before
             return if (image != null) ImageDelta(listOf(image), emptyList())
@@ -489,6 +592,7 @@ class StrokeDocument() {
         private val next = Collections.unmodifiableList(ArrayList(after))
         private val erase = Erase(removed)
         override val forwardInserts = false
+        override fun estimatedBytes(): Long = 64L + erase.estimatedBytes() + removedImages.sumOf { it.asset.byteCount.toLong() }
         override fun layerState(inserts: Boolean) = if (inserts) old else next
         override fun apply(document: StrokeDocument, inserts: Boolean) {
             erase.apply(document, inserts)
@@ -504,6 +608,7 @@ class StrokeDocument() {
 
     private class Add(val stroke: Stroke, val order: Long) : Edit {
         override val forwardInserts get() = true
+        override fun estimatedBytes(): Long = strokeBytes(stroke)
         override fun apply(document: StrokeDocument, inserts: Boolean) {
             val size = document.strokeCount
             if (inserts) document.insert(size, stroke, order) else document.remove(size - 1)
@@ -514,6 +619,7 @@ class StrokeDocument() {
 
     private class Substitute(val raw: Stroke, val shape: Stroke, val order: Long) : Edit {
         override val forwardInserts get() = true
+        override fun estimatedBytes(): Long = strokeBytes(raw) + strokeBytes(shape)
         override fun apply(document: StrokeDocument, inserts: Boolean) {
             val last = document.strokeCount - 1
             check(document[last] === if (inserts) raw else shape)
@@ -531,13 +637,18 @@ class StrokeDocument() {
     private class Cut(val rows: List<CutRow>) : Edit {
         override val forwardInserts = true
         private val clippedIndices = IntArray(rows.size)
+        private val bytes: Long
         init {
             var deleted = 0
+            var total = 64L
             rows.forEachIndexed { i, row ->
                 clippedIndices[i] = row.index - deleted
                 if (row.clipped == null) deleted++
+                total += strokeBytes(row.original.stroke) + (row.clipped?.let { strokeBytes(it.stroke) } ?: 0L)
             }
+            bytes = total
         }
+        override fun estimatedBytes(): Long = bytes
 
         override fun apply(document: StrokeDocument, inserts: Boolean) {
             for (i in rows.indices.reversed()) {
@@ -560,6 +671,8 @@ class StrokeDocument() {
 
     private class Erase(val removed: List<Removed>) : Edit {
         override val forwardInserts get() = false
+        private val bytes = 64L + removed.sumOf { strokeBytes(it.stroke) }
+        override fun estimatedBytes(): Long = bytes
         override fun apply(document: StrokeDocument, inserts: Boolean) {
             if (inserts) {
                 for ((index, stroke, order) in removed) document.insert(index, stroke, order)
@@ -572,3 +685,5 @@ class StrokeDocument() {
         override fun touched(inserts: Boolean) = removed.map { PlacedStroke(it.order, it.stroke) }
     }
 }
+
+private fun strokeBytes(stroke: Stroke): Long = 64L + 28L * stroke.sampleCount + 4L * stroke.breaks.size

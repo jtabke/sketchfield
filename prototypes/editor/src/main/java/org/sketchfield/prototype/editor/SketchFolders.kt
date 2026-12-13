@@ -53,6 +53,28 @@ internal class SketchFolders(private val root: Path) {
         store(id, folder.parent, title)
     }
 
+    fun move(id: UUID, targetParent: UUID?) {
+        val folder = read(slots.resolve(id.toString()), id)
+        if (folder.parent == targetParent) return
+        val existing = all()
+        var ancestor = targetParent
+        val seen = HashSet<UUID>()
+        while (ancestor != null) {
+            require(ancestor != id && seen.add(ancestor)) { "Cannot move a folder into itself" }
+            val node = existing[ancestor] ?: throw IllegalArgumentException("Unknown destination folder")
+            ancestor = node.parent
+        }
+        store(id, targetParent, folder.title)
+    }
+
+    fun delete(id: UUID, sketchDirectories: Collection<Path>) {
+        val file = slots.resolve(id.toString())
+        read(file, id)
+        check(all().values.none { it.parent == id }) { "Folder contains subfolders" }
+        check(sketchDirectories.none { membership(it) == id }) { "Folder contains sketches" }
+        Files.delete(file)
+    }
+
     private fun store(id: UUID, parent: UUID?, title: String) {
         require(validTitle(title) == title)
         require(all().values.none { it.id != id && it.parent == parent && it.title.equals(title, ignoreCase = true) })

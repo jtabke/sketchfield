@@ -618,8 +618,78 @@ class SketchbookActivity : Activity() {
                 }
                 true
             }
+            menu.add(R.string.sketchbook_move_folder).apply {
+                isEnabled = folderMoveTargets(item).isNotEmpty()
+                setOnMenuItemClickListener { chooseFolderParent(item); true }
+            }
+            menu.add(R.string.sketchbook_delete_folder).setOnMenuItemClickListener {
+                confirmDeleteFolder(item)
+                true
+            }
             show()
         }
+    }
+
+    private fun folderMoveTargets(item: SketchFolders.Folder): List<Pair<UUID?, String>> {
+        val current = listing ?: return emptyList()
+        fun isSelfOrDescendant(candidate: UUID): Boolean {
+            var cur: UUID? = candidate
+            val seen = HashSet<UUID>()
+            while (cur != null && seen.add(cur)) {
+                if (cur == item.id) return true
+                cur = current.folders[cur]?.parent
+            }
+            return false
+        }
+        val paths = current.folders.keys.filterNot(::isSelfOrDescendant)
+            .map { it to current.path(it) }.sortedBy { it.second }
+        return (listOf(null to getString(R.string.sketchbook_root)) + paths).filter { it.first != item.parent }
+    }
+
+    private fun chooseFolderParent(item: SketchFolders.Folder) {
+        val targets = folderMoveTargets(item)
+        if (targets.isEmpty()) return
+        val dialog = AlertDialog.Builder(this).setTitle(R.string.sketchbook_move_folder)
+            .setItems(targets.map { it.second }.toTypedArray()) { _, which ->
+                changeRow(R.string.sketchbook_moving_folder, R.string.sketchbook_folder_failed,
+                    start = { book.moveFolder(item, targets[which].first, it) }) { reload() }
+            }.setNegativeButton(android.R.string.cancel, null).create()
+        moving = dialog
+        dialog.setOnDismissListener { if (moving === dialog) moving = null }
+        dialog.show()
+    }
+
+    private fun confirmDeleteFolder(item: SketchFolders.Folder) {
+        val dialog = AlertDialog.Builder(this)
+            .setTitle(R.string.sketchbook_delete_folder_title)
+            .setMessage(getString(R.string.sketchbook_delete_folder_message, item.title))
+            .setPositiveButton(R.string.sketchbook_delete_confirm) { _, _ ->
+                changeRow(R.string.sketchbook_deleting_folder, R.string.sketchbook_delete_folder_failed,
+                    start = { book.deleteFolder(item, it) }) { reload() }
+            }
+            .setNegativeButton(android.R.string.cancel, null)
+            .create()
+        moving = dialog
+        dialog.setOnDismissListener { if (moving === dialog) moving = null }
+        dialog.show()
+    }
+
+    private fun confirmDeleteSketch(item: Sketchbook.Row) {
+        val dialog = AlertDialog.Builder(this)
+            .setTitle(R.string.sketchbook_delete_title)
+            .setMessage(getString(R.string.sketchbook_delete_message, item.entry.title))
+            .setPositiveButton(R.string.sketchbook_delete_confirm) { _, _ ->
+                changeRow(R.string.sketchbook_deleting, R.string.sketchbook_delete_failed,
+                    start = { book.delete(item.entry, it) }) {
+                    previews.invalidate(item.entry)
+                    reload()
+                }
+            }
+            .setNegativeButton(android.R.string.cancel, null)
+            .create()
+        moving = dialog
+        dialog.setOnDismissListener { if (moving === dialog) moving = null }
+        dialog.show()
     }
 
     private fun showRowActions(anchor: View, item: Sketchbook.Row) {
@@ -646,6 +716,10 @@ class SketchbookActivity : Activity() {
             menu.add(if (item.pinned) R.string.sketchbook_unpin else R.string.sketchbook_pin).setOnMenuItemClickListener {
                 changeRow(R.string.sketchbook_updating_pin, R.string.sketchbook_pin_failed,
                     start = { book.setPinned(item.entry, !item.pinned, it) }) { reload() }
+                true
+            }
+            menu.add(R.string.sketchbook_delete).setOnMenuItemClickListener {
+                confirmDeleteSketch(item)
                 true
             }
             show()

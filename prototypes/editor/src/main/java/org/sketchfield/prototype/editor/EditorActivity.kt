@@ -230,6 +230,13 @@ open class EditorActivity : Activity() {
                             history { it.restyleStrokes(ids, color = sheet.page.inkColor, size = sheet.page.penSize) }
                             true
                         }
+                        val layerTargets = doc.layers.filter { it.id != doc.activeLayerId && it.visible && !it.locked }
+                        if (layerTargets.isNotEmpty()) {
+                            add(R.string.selection_move_layer).setOnMenuItemClickListener {
+                                promptMoveSelectionToLayer(ids, layerTargets)
+                                true
+                            }
+                        }
                         add(R.string.selection_delete).setOnMenuItemClickListener {
                             history { it.deleteStrokes(ids) }
                             sheet.page.strokeSelection.clearSelection()
@@ -301,6 +308,21 @@ open class EditorActivity : Activity() {
                 val name = ViewBookmarks.validName(input.text.toString()) ?: return@setPositiveButton
                 val updated = current.filterNot { it.name == name } + ViewBookmark(name, center)
                 app.sketchbook.setBookmarks(sketch, updated)
+            }
+            .setNegativeButton(android.R.string.cancel, null)
+            .setOnDismissListener { sheet.menuVisible(false) }
+            .show()
+    }
+
+    private fun promptMoveSelectionToLayer(ids: Set<Long>, targets: List<org.sketchfield.core.document.DocumentLayer>) {
+        val names = targets.map { it.name }.toTypedArray()
+        sheet.menuVisible(true)
+        AlertDialog.Builder(this)
+            .setTitle(R.string.selection_move_layer)
+            .setItems(names) { _, which ->
+                val destination = targets[which]
+                history { it.restyleStrokes(ids, targetLayerId = destination.id) }
+                sheet.page.strokeSelection.clearSelection()
             }
             .setNegativeButton(android.R.string.cancel, null)
             .setOnDismissListener { sheet.menuVisible(false) }

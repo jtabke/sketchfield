@@ -1,6 +1,7 @@
 package org.sketchfield.prototype.editor
 
 import android.graphics.Bitmap
+import android.graphics.BitmapFactory
 import android.os.Handler
 import android.os.Looper
 import java.io.ByteArrayOutputStream
@@ -228,6 +229,28 @@ internal class Sketchbook(private val app: EditorApplication) {
         folders().rename(folder.id, title)
     }
 
+    fun moveFolder(folder: SketchFolders.Folder, targetParent: UUID?, done: (Result<Unit>) -> Unit) = changeEntry(done) {
+        folders().move(folder.id, targetParent)
+    }
+
+    fun deleteFolder(folder: SketchFolders.Folder, done: (Result<Unit>) -> Unit) = changeEntry(done) {
+        val dirs = ArrayList<Path>()
+        val rootDir = root()
+        if (Files.isDirectory(rootDir)) {
+            Files.newDirectoryStream(rootDir).use { stream ->
+                for (path in stream) if (parseId(path.fileName.toString()) != null) dirs.add(path)
+            }
+        }
+        folders().delete(folder.id, dirs)
+    }
+
+    fun delete(entry: Entry, done: (Result<Unit>) -> Unit): Boolean = changeEntry(done) {
+        val directory = publishedDirectory(entry)
+        // Remove the publication title first so the sketch vanishes atomically even if cleanup is interrupted.
+        Files.delete(directory.resolve(entry.storage.titleFile))
+        directory.toFile().deleteRecursively()
+    }
+
     fun move(entry: Entry, target: UUID?, done: (Result<Unit>) -> Unit) = changeEntry(done) {
         folders().assign(publishedDirectory(entry), target)
     }
@@ -255,7 +278,14 @@ internal class Sketchbook(private val app: EditorApplication) {
         val directory = publishedDirectory(entry)
         // Read a committed snapshot via the source backend. Never clone a live DB or its WAL files.
         val folder = folders().let { index -> index.membership(directory)?.takeIf { it in index.all() } }
-        publish(title, readCommitted(directory, entry).snapshot(), readLastView(directory), folder)
+        publish(
+            title,
+            readCommitted(directory, entry).snapshot(),
+            readLastView(directory),
+            folder,
+            readPaperGrid(directory),
+            readBookmarks(directory),
+        )
     }
 
     fun setPinned(entry: Entry, pinned: Boolean, done: (Result<Unit>) -> Unit): Boolean = changeEntry(done) {
@@ -280,8 +310,42 @@ internal class Sketchbook(private val app: EditorApplication) {
         io(done) { publish(title, snapshot, folder = folder) }
 
     fun preview(entry: Entry, done: (Result<Bitmap>) -> Unit) = io(done) {
-        try { SketchPreview.render(readCommitted(publishedDirectory(entry), entry)) }
-        catch (e: OutOfMemoryError) { throw IOException("Could not allocate sketch preview", e) }
+        try {
+            val directory = publishedDirectory(entry)
+            val stamp = previewStamp(directory.resolve(entry.storage.dataFile))
+            if (stamp != null) readCachedPreview(directory, stamp)?.let { return@io it }
+            val rendered = SketchPreview.render(readCommitted(directory, entry))
+            if (stamp != null) writeCachedPreview(directory, stamp, rendered)
+            rendered
+        } catch (e: OutOfMemoryError) { throw IOException("Could not allocate sketch preview", e) }
+    }
+
+    private fun previewStamp(dataFile: Path): String? = try {
+        "${Files.getLastModifiedTime(dataFile).toMillis()}:${Files.size(dataFile)}"
+    } catch (_: IOException) { null }
+
+    private fun readCachedPreview(directory: Path, expectedStamp: String): Bitmap? = try {
+        val meta = directory.resolve(PREVIEW_META)
+        val png = directory.resolve(PREVIEW_PNG)
+        if (!Files.isRegularFile(meta) || !Files.isRegularFile(png)) null
+        else if (Files.readAllBytes(meta).toString(Charsets.UTF_8) != expectedStamp) null
+        else BitmapFactory.decodeFile(png.toFile().path)
+    } catch (_: Exception) { null }
+
+    private fun writeCachedPreview(directory: Path, stamp: String, bitmap: Bitmap) {
+        val pngStage = directory.resolve("$PREVIEW_PNG.pending")
+        val metaStage = directory.resolve("$PREVIEW_META.pending")
+        try {
+            Files.newOutputStream(pngStage).use { out ->
+                if (!bitmap.compress(Bitmap.CompressFormat.PNG, 100, out)) return
+            }
+            Files.move(pngStage, directory.resolve(PREVIEW_PNG), ATOMIC_MOVE, REPLACE_EXISTING)
+            Files.write(metaStage, stamp.toByteArray(Charsets.UTF_8))
+            Files.move(metaStage, directory.resolve(PREVIEW_META), ATOMIC_MOVE, REPLACE_EXISTING)
+        } catch (_: Exception) {
+            runCatching { Files.deleteIfExists(pngStage) }
+            runCatching { Files.deleteIfExists(metaStage) }
+        }
     }
 
     private fun readCommitted(directory: Path, entry: Entry) = when (entry.storage) {
@@ -289,14 +353,22 @@ internal class Sketchbook(private val app: EditorApplication) {
         Storage.SQLITE -> SqliteStrokeStore.openSketch(sqliteFile(directory)).use { it.readOnWriter().first }
     }
 
-    private fun publish(title: String, snapshot: StrokeDocument.Snapshot, view: Viewport.Center? = null,
-        folder: UUID? = null): Entry {
+    private fun publish(
+        title: String,
+        snapshot: StrokeDocument.Snapshot,
+        view: Viewport.Center? = null,
+        folder: UUID? = null,
+        grid: PaperGrid = PaperGrid.NONE,
+        bookmarks: List<ViewBookmark> = emptyList(),
+    ): Entry {
         require(validTitle(title) == title)
         val entry = Entry(UUID.randomUUID(), title, Storage.SQLITE)
         val directory = Files.createDirectory(Files.createDirectories(root()).resolve(entry.id.toString()))
         try {
             SqliteStrokeStore.seedSketch(sqliteFile(directory), snapshot)
             if (view != null) writeLastView(directory, view)
+            if (grid != PaperGrid.NONE) writePaperGrid(directory, grid)
+            if (bookmarks.isNotEmpty()) writeBookmarks(directory, bookmarks)
             if (folder != null) folders().assign(directory, folder)
             // Publish only after the new DB and its metadata are complete.
             val name = entry.storage.titleFile
@@ -434,6 +506,8 @@ internal class Sketchbook(private val app: EditorApplication) {
         private const val LAST_VIEW = "last-view"
         private const val PAPER_GRID = "paper-grid"
         private const val BOOKMARKS = "view-bookmarks"
+        private const val PREVIEW_PNG = "preview-cache.png"
+        private const val PREVIEW_META = "preview-cache.meta"
         private const val PINNED = "pinned"
 
         fun validTitle(input: String): String? = input.trim().takeIf {

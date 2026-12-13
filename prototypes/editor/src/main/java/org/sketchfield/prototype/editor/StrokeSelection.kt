@@ -8,7 +8,10 @@ import android.graphics.Path
 import android.os.Build
 import android.view.MotionEvent
 import android.view.View
+import kotlin.math.atan2
+import kotlin.math.cos
 import kotlin.math.hypot
+import kotlin.math.sin
 import org.sketchfield.core.canvas.Viewport
 import org.sketchfield.core.document.Stroke
 import org.sketchfield.core.document.StrokeDocument
@@ -16,7 +19,7 @@ import org.sketchfield.core.geometry.LassoSelection
 import org.sketchfield.core.ink.InkBounds
 import org.sketchfield.core.ink.StrokeSample
 
-/** Freehand lasso selection with static E Ink frame, drag move, and uniform corner scale. */
+/** Freehand lasso selection with static E Ink frame, drag move, corner scale, and top rotation handle. */
 internal class StrokeSelection(
     private val view: View,
     private val camera: Viewport,
@@ -28,12 +31,14 @@ internal class StrokeSelection(
     val selected: Set<Long> get() = selectedIds
     val hasSelection: Boolean get() = selectedIds.isNotEmpty()
 
+    private enum class DragMode { MOVE, SCALE, ROTATE }
     private val lasso = ArrayList<StrokeSample>()
-    private data class Drag(val x0: Double, val y0: Double, val bounds: InkBounds, val resize: Boolean)
+    private data class Drag(val x0: Double, val y0: Double, val bounds: InkBounds, val mode: DragMode)
     private var drag: Drag? = null
     private var dx = 0.0
     private var dy = 0.0
     private var scale = 1.0
+    private var angleRad = 0.0
     private val density get() = view.resources.displayMetrics.density
     private val lassoPath = Path()
     private val lassoPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
@@ -51,7 +56,7 @@ internal class StrokeSelection(
         selectedIds.clear()
         lasso.clear()
         drag = null
-        dx = 0.0; dy = 0.0; scale = 1.0
+        resetTransform()
         redraw()
     }
 
@@ -60,7 +65,7 @@ internal class StrokeSelection(
         selectedIds.addAll(ids)
         lasso.clear()
         drag = null
-        dx = 0.0; dy = 0.0; scale = 1.0
+        resetTransform()
         redraw()
     }
 
@@ -69,7 +74,7 @@ internal class StrokeSelection(
         selectedIds.clear()
         lasso.clear()
         drag = null
-        dx = 0.0; dy = 0.0; scale = 1.0
+        resetTransform()
         redraw()
     }
 
@@ -77,15 +82,26 @@ internal class StrokeSelection(
         val active = lasso.isNotEmpty() || drag != null
         lasso.clear()
         drag = null
-        dx = 0.0; dy = 0.0; scale = 1.0
+        resetTransform()
         if (active) redraw()
     }
 
-    /** Returns transformed stroke during an active drag/scale preview, or the original stroke. */
+    private fun resetTransform() {
+        dx = 0.0; dy = 0.0; scale = 1.0; angleRad = 0.0
+    }
+
+    private fun pivotOf(d: Drag): Pair<Double, Double> = when (d.mode) {
+        DragMode.ROTATE -> ((d.bounds.left + d.bounds.right) * 0.5) to ((d.bounds.top + d.bounds.bottom) * 0.5)
+        DragMode.SCALE -> d.bounds.left to d.bounds.top
+        DragMode.MOVE -> 0.0 to 0.0
+    }
+
+    /** Returns transformed stroke during an active drag/scale/rotate preview, or the original stroke. */
     fun preview(stroke: Stroke): Stroke {
         val current = drag ?: return stroke
         if (stroke.id !in selectedIds) return stroke
-        return LassoSelection.transform(stroke, dx, dy, current.bounds.left, current.bounds.top, scale) ?: stroke
+        val (px, py) = pivotOf(current)
+        return LassoSelection.transform(stroke, dx, dy, px, py, scale, angleRad) ?: stroke
     }
 
     fun activeStrokes(doc: StrokeDocument): List<Stroke> {
@@ -99,10 +115,22 @@ internal class StrokeSelection(
         return out
     }
 
+    /** Screen coordinates of the rotation handle stem above top-center of [bounds]. */
+    private fun rotateHandleScreen(bounds: InkBounds): Pair<Float, Float> {
+        val midX = (bounds.left + bounds.right) * 0.5
+        val topX = camera.viewX(midX, bounds.top)
+        val topY = camera.viewY(bounds.top, midX)
+        val stem = 26f * density
+        // "Up" in selection frame is rotated by camera.angle: (sin(a), -cos(a)).
+        val hx = topX + (stem * sin(camera.angle)).toFloat()
+        val hy = topY - (stem * cos(camera.angle)).toFloat()
+        return hx to hy
+    }
+
     fun touch(
         event: MotionEvent,
         doc: StrokeDocument,
-        commitTransform: (ids: Set<Long>, dx: Double, dy: Double, pivotX: Double, pivotY: Double, scale: Double) -> Unit,
+        commitTransform: (ids: Set<Long>, dx: Double, dy: Double, pivotX: Double, pivotY: Double, scale: Double, angleRad: Double) -> Unit,
     ) {
         val action = event.actionMasked
         if (action == MotionEvent.ACTION_CANCEL || event.pointerCount != 1 ||
@@ -123,19 +151,25 @@ internal class StrokeSelection(
         if (action == MotionEvent.ACTION_DOWN) {
             lasso.clear()
             drag = null
-            dx = 0.0; dy = 0.0; scale = 1.0
+            resetTransform()
             val currentStrokes = activeStrokes(doc)
             val bounds = LassoSelection.boundsOf(currentStrokes)
             if (bounds != null) {
+                val (rx, ry) = rotateHandleScreen(bounds)
+                if (hypot(px - rx, py - ry) <= 24 * density) {
+                    drag = Drag(wx, wy, bounds, DragMode.ROTATE)
+                    redraw()
+                    return
+                }
                 val handleDist = hypot(px - camera.viewX(bounds.right, bounds.bottom),
                     py - camera.viewY(bounds.bottom, bounds.right))
                 if (handleDist <= 24 * density) {
-                    drag = Drag(wx, wy, bounds, resize = true)
+                    drag = Drag(wx, wy, bounds, DragMode.SCALE)
                     redraw()
                     return
                 }
                 if (wx in bounds.left..bounds.right && wy in bounds.top..bounds.bottom) {
-                    drag = Drag(wx, wy, bounds, resize = false)
+                    drag = Drag(wx, wy, bounds, DragMode.MOVE)
                     redraw()
                     return
                 }
@@ -151,25 +185,38 @@ internal class StrokeSelection(
         } else if (action == MotionEvent.ACTION_MOVE || action == MotionEvent.ACTION_UP) {
             val activeDrag = drag
             if (activeDrag != null) {
-                val deltaX = wx - activeDrag.x0
-                val deltaY = wy - activeDrag.y0
-                if (activeDrag.resize) {
-                    val w = (activeDrag.bounds.right - activeDrag.bounds.left).coerceAtLeast(1.0)
-                    val h = (activeDrag.bounds.bottom - activeDrag.bounds.top).coerceAtLeast(1.0)
-                    val diag = hypot(w, h)
-                    val proj = (deltaX * (w / diag) + deltaY * (h / diag)) / diag
-                    scale = (1.0 + proj).coerceIn(0.15, 8.0)
-                    dx = 0.0; dy = 0.0
-                } else {
-                    dx = deltaX; dy = deltaY; scale = 1.0
+                when (activeDrag.mode) {
+                    DragMode.ROTATE -> {
+                        val (cx, cy) = pivotOf(activeDrag)
+                        val startAngle = atan2(activeDrag.y0 - cy, activeDrag.x0 - cx)
+                        val curAngle = atan2(wy - cy, wx - cx)
+                        angleRad = curAngle - startAngle
+                        dx = 0.0; dy = 0.0; scale = 1.0
+                    }
+                    DragMode.SCALE -> {
+                        val deltaX = wx - activeDrag.x0
+                        val deltaY = wy - activeDrag.y0
+                        val w = (activeDrag.bounds.right - activeDrag.bounds.left).coerceAtLeast(1.0)
+                        val h = (activeDrag.bounds.bottom - activeDrag.bounds.top).coerceAtLeast(1.0)
+                        val diag = hypot(w, h)
+                        val proj = (deltaX * (w / diag) + deltaY * (h / diag)) / diag
+                        scale = (1.0 + proj).coerceIn(0.15, 8.0)
+                        dx = 0.0; dy = 0.0; angleRad = 0.0
+                    }
+                    DragMode.MOVE -> {
+                        dx = wx - activeDrag.x0
+                        dy = wy - activeDrag.y0
+                        scale = 1.0; angleRad = 0.0
+                    }
                 }
                 if (action == MotionEvent.ACTION_UP) {
                     val commitIds = selectedIds.toSet()
-                    val finalDx = dx; val finalDy = dy; val finalScale = scale
+                    val (pivotX, pivotY) = pivotOf(activeDrag)
+                    val finalDx = dx; val finalDy = dy; val finalScale = scale; val finalAngle = angleRad
                     drag = null
-                    dx = 0.0; dy = 0.0; scale = 1.0
-                    if (finalDx != 0.0 || finalDy != 0.0 || finalScale != 1.0) {
-                        commitTransform(commitIds, finalDx, finalDy, activeDrag.bounds.left, activeDrag.bounds.top, finalScale)
+                    resetTransform()
+                    if (finalDx != 0.0 || finalDy != 0.0 || finalScale != 1.0 || finalAngle != 0.0) {
+                        commitTransform(commitIds, finalDx, finalDy, pivotX, pivotY, finalScale, finalAngle)
                     }
                 }
                 redraw()
@@ -217,26 +264,41 @@ internal class StrokeSelection(
         }
         val baseBounds = LassoSelection.boundsOf(currentStrokes) ?: return
         val activeDrag = drag
-        val l = if (activeDrag != null) activeDrag.bounds.left + (baseBounds.left - activeDrag.bounds.left) * scale + dx else baseBounds.left
-        val t = if (activeDrag != null) activeDrag.bounds.top + (baseBounds.top - activeDrag.bounds.top) * scale + dy else baseBounds.top
-        val r = if (activeDrag != null) activeDrag.bounds.left + (baseBounds.right - activeDrag.bounds.left) * scale + dx else baseBounds.right
-        val b = if (activeDrag != null) activeDrag.bounds.top + (baseBounds.bottom - activeDrag.bounds.top) * scale + dy else baseBounds.bottom
+        val l = if (activeDrag != null && activeDrag.mode != DragMode.ROTATE)
+            activeDrag.bounds.left + (baseBounds.left - activeDrag.bounds.left) * scale + dx else baseBounds.left
+        val t = if (activeDrag != null && activeDrag.mode != DragMode.ROTATE)
+            activeDrag.bounds.top + (baseBounds.top - activeDrag.bounds.top) * scale + dy else baseBounds.top
+        val r = if (activeDrag != null && activeDrag.mode != DragMode.ROTATE)
+            activeDrag.bounds.left + (baseBounds.right - activeDrag.bounds.left) * scale + dx else baseBounds.right
+        val b = if (activeDrag != null && activeDrag.mode != DragMode.ROTATE)
+            activeDrag.bounds.top + (baseBounds.bottom - activeDrag.bounds.top) * scale + dy else baseBounds.bottom
         val saved = canvas.save()
+        if (activeDrag?.mode == DragMode.ROTATE && angleRad != 0.0) {
+            val (cx, cy) = pivotOf(activeDrag)
+            canvas.rotate(Math.toDegrees(angleRad).toFloat(), camera.viewX(cx, cy), camera.viewY(cy, cx))
+        }
         canvas.translate(camera.viewX(l, t), camera.viewY(t, l))
         canvas.rotate(Math.toDegrees(camera.angle).toFloat())
         val w = camera.viewLength(r - l)
         val h = camera.viewLength(b - t)
+        val stem = 26f * d
+        // Selection box + top rotation handle stem.
         framePaint.style = Paint.Style.STROKE
         framePaint.color = Color.WHITE
         framePaint.strokeWidth = 4f * d
         canvas.drawRect(0f, 0f, w, h, framePaint)
+        canvas.drawLine(w * 0.5f, 0f, w * 0.5f, -stem, framePaint)
         framePaint.color = Color.BLACK
         framePaint.strokeWidth = 2f * d
         canvas.drawRect(0f, 0f, w, h, framePaint)
+        canvas.drawLine(w * 0.5f, 0f, w * 0.5f, -stem, framePaint)
+        // Corner scale handle (bottom-right) and top rotation handle.
         framePaint.style = Paint.Style.FILL
         canvas.drawCircle(w, h, 9f * d, framePaint)
+        canvas.drawCircle(w * 0.5f, -stem, 9f * d, framePaint)
         framePaint.color = Color.WHITE
         canvas.drawCircle(w, h, 6f * d, framePaint)
+        canvas.drawCircle(w * 0.5f, -stem, 6f * d, framePaint)
         canvas.restoreToCount(saved)
     }
 }

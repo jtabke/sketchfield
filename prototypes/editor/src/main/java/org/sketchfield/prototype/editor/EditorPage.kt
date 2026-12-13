@@ -193,8 +193,8 @@ internal class EditorPage(private val view: View, val redraw: () -> Unit) {
             if (event.pointerCount == 2 && !strokeSelection.hasSelection) {
                 navigate(event)
             } else {
-                strokeSelection.touch(event, doc) { ids, dx, dy, px, py, scale ->
-                    commitEdit { it.transformStrokes(ids, dx, dy, px, py, scale) }
+                strokeSelection.touch(event, doc) { ids, dx, dy, px, py, scale, angleRad ->
+                    commitEdit { it.transformStrokes(ids, dx, dy, px, py, scale, angleRad) }
                 }
             }
             return true

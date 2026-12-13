@@ -1,6 +1,10 @@
 package org.sketchfield.core.geometry
 
+import kotlin.math.cos
+import kotlin.math.sin
 import org.sketchfield.core.document.Stroke
+import kotlin.math.cos
+import kotlin.math.sin
 import org.sketchfield.core.document.StrokeDocument
 import org.sketchfield.core.ink.BasicPen
 import org.sketchfield.core.ink.InkBounds
@@ -62,9 +66,10 @@ object LassoSelection {
         val selected = LinkedHashSet<Long>()
         for (stroke in candidates) {
             if (stroke.layerId != activeLayer) continue
-            for (sample in stroke.samples) {
-                if (sample.x in minX..maxX && sample.y in minY..maxY &&
-                    pointInPolygon(sample.x, sample.y, lasso)) {
+            for (i in 0 until stroke.sampleCount) {
+                val sx = stroke.x(i); val sy = stroke.y(i)
+                if (sx in minX..maxX && sy in minY..maxY &&
+                    pointInPolygon(sx, sy, lasso)) {
                     selected.add(stroke.id)
                     break
                 }
@@ -92,7 +97,7 @@ object LassoSelection {
         return acc
     }
 
-    /** Translate and/or uniformly scale a stroke about (pivotX, pivotY). Returns null if non-finite. */
+    /** Translate, uniformly scale, and/or rotate a stroke about (pivotX, pivotY). Returns null if non-finite. */
     fun transform(
         stroke: Stroke,
         dx: Double,
@@ -100,16 +105,28 @@ object LassoSelection {
         pivotX: Double = 0.0,
         pivotY: Double = 0.0,
         scale: Double = 1.0,
+        angleRad: Double = 0.0,
     ): Stroke? {
         if (!dx.isFinite() || !dy.isFinite() || !pivotX.isFinite() || !pivotY.isFinite() ||
-            !scale.isFinite() || scale <= 0.0) return null
-        val samples = ArrayList<StrokeSample>(stroke.samples.size)
-        for (p in stroke.samples) {
-            val nx = pivotX + (p.x - pivotX) * scale + dx
-            val ny = pivotY + (p.y - pivotY) * scale + dy
+            !scale.isFinite() || scale <= 0.0 || !angleRad.isFinite()) return null
+        val n = stroke.sampleCount
+        val xs = DoubleArray(n)
+        val ys = DoubleArray(n)
+        val times = LongArray(n)
+        val pressures = FloatArray(n)
+        val c = if (angleRad == 0.0) 1.0 else cos(angleRad)
+        val s = if (angleRad == 0.0) 0.0 else sin(angleRad)
+        for (i in 0 until n) {
+            val rx = (stroke.x(i) - pivotX) * scale
+            val ry = (stroke.y(i) - pivotY) * scale
+            val nx = pivotX + (c * rx - s * ry) + dx
+            val ny = pivotY + (s * rx + c * ry) + dy
             if (!nx.isFinite() || !ny.isFinite()) return null
-            samples.add(StrokeSample(nx, ny, p.timeMs, p.pressure))
+            xs[i] = nx
+            ys[i] = ny
+            times[i] = stroke.timeMs(i)
+            pressures[i] = stroke.pressure(i)
         }
-        return Stroke(stroke.id, samples, stroke.size, stroke.breaks, stroke.style, stroke.color, stroke.layerId)
+        return Stroke.fromArrays(stroke.id, xs, ys, times, pressures, stroke.size, stroke.breaks, stroke.style, stroke.color, stroke.layerId)
     }
 }

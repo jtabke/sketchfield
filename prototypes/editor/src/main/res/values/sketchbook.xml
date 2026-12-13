@@ -57,6 +57,19 @@
     <string name="sketchbook_move">Move to folder…</string>
     <string name="sketchbook_moving">Moving sketch…</string>
     <string name="sketchbook_move_failed">Could not move the sketch. Try again.</string>
+    <string name="sketchbook_delete">Delete…</string>
+    <string name="sketchbook_delete_title">Delete sketch</string>
+    <string name="sketchbook_delete_message">Permanently delete “%1$s” from this device?</string>
+    <string name="sketchbook_delete_confirm">Delete</string>
+    <string name="sketchbook_deleting">Deleting sketch…</string>
+    <string name="sketchbook_delete_failed">Could not delete the sketch. Try again.</string>
+    <string name="sketchbook_move_folder">Move folder…</string>
+    <string name="sketchbook_moving_folder">Moving folder…</string>
+    <string name="sketchbook_delete_folder">Delete folder…</string>
+    <string name="sketchbook_delete_folder_title">Delete folder</string>
+    <string name="sketchbook_delete_folder_message">Delete empty folder “%1$s”?</string>
+    <string name="sketchbook_deleting_folder">Deleting folder…</string>
+    <string name="sketchbook_delete_folder_failed">Empty this folder before deleting it.</string>
     <string name="sketchbook_folders">Folders</string>
     <string name="sketchbook_show_folders">Show folders</string>
     <string name="sketchbook_active_folder">%1$s, current section</string>
@@ -82,6 +95,7 @@
     <string name="selection_duplicate">Duplicate selection</string>
     <string name="selection_delete">Delete selection</string>
     <string name="selection_restyle">Apply current color &amp; width</string>
+    <string name="selection_move_layer">Move selection to layer…</string>
     <string name="selection_clear">Clear selection</string>
     <string name="pen_thin">Thin ink</string>
     <string name="pen_medium">Medium ink</string>

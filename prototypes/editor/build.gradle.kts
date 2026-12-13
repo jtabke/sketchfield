@@ -8,9 +8,11 @@ plugins {
 // The existing SDK opt-in also gates its allowlisted repository in settings.gradle.kts.
 val booxSdk = providers.gradleProperty("booxEditorLab").orNull == "true"
 val fastInk = providers.gradleProperty("booxFastInk").orNull == "true"
+val touchHelper = providers.gradleProperty("booxTouchHelper").orNull == "true"
 val retainedInk = providers.gradleProperty("booxRetainedInk").orNull == "true"
 val inkTimings = providers.gradleProperty("booxInkTimings").orNull == "true"
 require(!fastInk || booxSdk) { "BOOX fast ink requires -PbooxEditorLab=true" }
+require(!touchHelper || fastInk) { "BOOX TouchHelper requires -PbooxFastInk=true" }
 require(!retainedInk || fastInk) { "Retained pixels require -PbooxFastInk=true" }
 require(!inkTimings || fastInk) { "Ink timings require -PbooxFastInk=true" }
 val booxEditorLab = booxSdk && !fastInk
@@ -51,11 +53,15 @@ android {
     if (booxEditorLab) sourceSets["booxEditor"].java.srcDir("src/noFastInk/java")
     if (fastInk) {
         buildFeatures.buildConfig = true
+        defaultConfig.buildConfigField("boolean", "BOOX_TOUCH_HELPER", touchHelper.toString())
         defaultConfig.buildConfigField("boolean", "BOOX_RETAINED_INK", retainedInk.toString())
         defaultConfig.buildConfigField("boolean", "BOOX_INK_TIMINGS", inkTimings.toString())
-        // The host-local display commands are Java only. Neither native library from the pen
-        // AAR participates; retain AndroidX graphics-core for the separate Android fallback.
-        packaging.jniLibs.excludes += setOf("**/libonyx_pen_touch_reader.so", "**/libc++_shared.so")
+        sourceSets["debug"].java.srcDir(if (touchHelper) "src/touchHelper/java" else "src/noTouchHelper/java")
+        if (!touchHelper) {
+            // The host-local display commands are Java only. Neither native library from the pen
+            // AAR participates; retain AndroidX graphics-core for the separate Android fallback.
+            packaging.jniLibs.excludes += setOf("**/libonyx_pen_touch_reader.so", "**/libc++_shared.so")
+        }
         sourceSets["debug"].manifest.srcFile("src/fastInk/AndroidManifest.xml")
         sourceSets["androidTestDebug"].java.srcDir("src/androidTestFastInk/java")
     }
@@ -78,18 +84,21 @@ dependencies {
         val config = if (fastInk) "debugImplementation" else "booxEditorImplementation"
         val direct = listOf("pen:1.5.9", "device:1.3.7")
         val raw = listOf("base:1.8.10", "baselite:1.1.2", "penbrush:1.1.2", "geometry:1.1.8")
-        (if (fastInk) direct else direct + raw).forEach {
+        val needsRaw = !fastInk || touchHelper
+        (if (needsRaw) direct + raw else direct).forEach {
             add(config, "com.onyx.android.sdk:onyxsdk-$it") { isTransitive = false }
         }
         if (fastInk) {
             // 6.2 requires compileSdk 37; 6.1 provides the same exemption API on this toolchain.
             add(config, "org.lsposed.hiddenapibypass:hiddenapibypass:6.1") { isTransitive = false }
         }
-        if (booxEditorLab) {
+        if (needsRaw) {
             add(config, "org.greenrobot:eventbus:3.0.0")
             add(config, "io.reactivex.rxjava2:rxjava:2.2.0")
             add(config, "io.reactivex.rxjava2:rxandroid:2.1.0")
             add(config, "com.alibaba.fastjson2:fastjson2:2.0.48.android8")
+        }
+        if (booxEditorLab) {
             add("testBooxEditorImplementation", "junit:junit:4.13.2")
         }
     }

@@ -14,6 +14,9 @@ import org.sketchfield.prototype.editor.InkStageTimings.Stage.INPUT_OLDEST_AGE
 import org.sketchfield.prototype.editor.InkStageTimings.Stage.PAGE_INPUT
 
 internal fun editorFastInk(sheet: EditorSheet): EditorFastInk {
+    if (BuildConfig.BOOX_TOUCH_HELPER) {
+        createTouchHelperFastInk(sheet)?.let { return it }
+    }
     val selection = try { selectDirectPen() }
     catch (e: Exception) { DirectSelection("init-" + e.javaClass.simpleName) }
     catch (e: LinkageError) { DirectSelection("init-" + e.javaClass.simpleName) }

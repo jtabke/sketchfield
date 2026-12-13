@@ -18,6 +18,7 @@ kotlin.sourceSets.test {
 // Exercise the raw editor's callback-to-samples path without loading Android or the vendor SDK.
 tasks.compileTestKotlin {
     source(rootProject.file("prototypes/editor/src/booxEditor/java/org/sketchfield/prototype/editor/RawContact.kt"))
+    source(rootProject.file("prototypes/editor/src/touchHelper/java/org/sketchfield/prototype/editor/RawStrokeCollector.kt"))
 }
 sourceSets.test { resources.srcDir(rootProject.file("prototypes/editor/backup/fixtures")) }
 

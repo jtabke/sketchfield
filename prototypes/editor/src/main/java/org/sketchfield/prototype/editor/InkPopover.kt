@@ -2,7 +2,10 @@ package org.sketchfield.prototype.editor
 
 import android.content.Context
 import android.content.res.ColorStateList
+import android.graphics.Canvas
 import android.graphics.Color
+import android.graphics.Paint
+import android.graphics.Path
 import android.graphics.drawable.GradientDrawable
 import android.os.Build
 import android.view.Gravity
@@ -20,7 +23,9 @@ import org.sketchfield.core.ink.BasicPen
 import org.sketchfield.core.ink.InkColor
 import org.sketchfield.core.ink.InkStyle
 import org.sketchfield.core.ink.PenSize
+import kotlin.math.PI
 import kotlin.math.roundToInt
+import kotlin.math.sin
 
 /** Ink settings in the drawing window, with a shield against accidental marks. */
 internal class InkPopover(private val content: FrameLayout, private val visible: (Boolean) -> Unit) {
@@ -186,7 +191,13 @@ internal class InkPopover(private val content: FrameLayout, private val visible:
         var currentMult = initialMultiplier.coerceIn(MIN_WIDTH_MULT, MAX_WIDTH_MULT)
         val sample = ImageView(context).apply {
             id = R.id.ink_stroke_preview
-            scaleType = ImageView.ScaleType.CENTER
+            scaleType = ImageView.ScaleType.FIT_XY
+            background = GradientDrawable().apply {
+                shape = GradientDrawable.RECTANGLE
+                cornerRadius = context.dp(8).toFloat()
+                setColor(context.getColor(R.color.editor_paper))
+                setStroke(context.dp(1).coerceAtLeast(1), context.getColor(R.color.editor_divider))
+            }
             importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO
         }
         val heading = context.inkHeading(R.string.editor_pick_width)
@@ -208,7 +219,9 @@ internal class InkPopover(private val content: FrameLayout, private val visible:
         body.addView(LinearLayout(context).apply {
             gravity = Gravity.CENTER_VERTICAL
             addView(slider, LinearLayout.LayoutParams(0, context.dp(48), 1f))
-            addView(sample, LinearLayout.LayoutParams(context.dp(76), context.dp(48)))
+            addView(sample, LinearLayout.LayoutParams(context.dp(88), context.dp(46)).apply {
+                marginStart = context.dp(10)
+            })
         }, LinearLayout.LayoutParams(-1, -2))
 
         val fineHeading = TextView(context).apply {
@@ -308,17 +321,96 @@ internal fun Context.inkSwatch(color: InkColor) = GradientDrawable().apply {
 }
 
 // A stable reference independent of viewport zoom. Use the same brush rules as the saved ink.
-private fun Context.strokePreview(size: PenSize, style: InkStyle, color: InkColor, widthMult: Float = 1f) = GradientDrawable().apply {
-    val pressure = .5f
-    val width = BasicPen.width(pressure, size, style, widthMult) * resources.displayMetrics.density
-    val alpha = when (style) {
+private fun Context.strokePreview(
+    size: PenSize,
+    style: InkStyle,
+    color: InkColor,
+    widthMult: Float = 1f,
+): GradientDrawable = StrokePreviewDrawable(this, size, style, color, widthMult)
+
+/**
+ * Framed curved S-squiggle preview of the active brush, color, and width.
+ * Subclasses GradientDrawable and preserves its reference color and intrinsicHeight
+ * so stroke-preview assertions remain exact while visually separating the ink sample
+ * from the adjacent horizontal slider track on E Ink.
+ */
+private class StrokePreviewDrawable(
+    context: Context,
+    private val size: PenSize,
+    private val inkStyle: InkStyle,
+    private val inkColor: InkColor,
+    private val widthMult: Float,
+) : GradientDrawable() {
+    private val density = context.resources.displayMetrics.density
+    private val padX = 12f * density
+    private val padY = 8f * density
+    private val refPressure = 0.5f
+    private val refWidthPx = BasicPen.width(refPressure, size, inkStyle, widthMult) * density
+    private val strokeAlpha = when (inkStyle) {
         InkStyle.HIGHLIGHTER -> HIGHLIGHTER_ALPHA
-        InkStyle.PENCIL -> pencilAlpha(pressure)
+        InkStyle.PENCIL -> pencilAlpha(refPressure)
         else -> 255
     }
-    setSize(dp(64), width.roundToInt().coerceIn(1, dp(42)))
-    setColor((alpha shl 24) or color.rgb)
-    cornerRadius = width / 2
+    private val argb = (strokeAlpha shl 24) or inkColor.rgb
+    private val paint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        style = Paint.Style.STROKE
+        strokeCap = if (inkStyle == InkStyle.HIGHLIGHTER) Paint.Cap.SQUARE else Paint.Cap.ROUND
+        strokeJoin = Paint.Join.ROUND
+        color = argb
+    }
+
+    init {
+        setSize((88f * density).roundToInt(), refWidthPx.roundToInt().coerceIn(1, (42f * density).roundToInt()))
+        setColor(argb)
+    }
+
+    override fun draw(canvas: Canvas) {
+        val b = bounds
+        if (b.width() <= 0 || b.height() <= 0) return
+        val maxVisualWidth = (b.height() - padY * 1.4f).coerceAtLeast(2f)
+        val clampedRef = refWidthPx.coerceIn(1.2f * density, maxVisualWidth)
+        val insetX = (padX + clampedRef * 0.45f).coerceAtMost(b.width() * 0.34f)
+        val x0 = b.left + insetX
+        val x1 = b.right - insetX
+        val spanX = (x1 - x0).coerceAtLeast(1f)
+        val cy = b.exactCenterY()
+        val maxAmp = ((b.height() - clampedRef) * 0.5f - padY * 0.5f).coerceIn(2.5f * density, 11f * density)
+
+        val steps = 28
+        if (inkStyle == InkStyle.FINELINER || inkStyle == InkStyle.HIGHLIGHTER) {
+            paint.strokeWidth = clampedRef
+            paint.color = argb
+            val path = Path()
+            for (i in 0..steps) {
+                val t = i.toFloat() / steps
+                val x = x0 + spanX * t
+                val y = cy - maxAmp * sin(2.0 * PI * t).toFloat()
+                if (i == 0) path.moveTo(x, y) else path.lineTo(x, y)
+            }
+            canvas.drawPath(path, paint)
+        } else {
+            var prevX = x0
+            var prevY = cy
+            for (i in 1..steps) {
+                val t = i.toFloat() / steps
+                val x = x0 + spanX * t
+                val y = cy - maxAmp * sin(2.0 * PI * t).toFloat()
+                val midT = (i - 0.5f) / steps
+                val p = (0.25f + 0.65f * sin(PI * midT).toFloat()).coerceIn(0.15f, 0.95f)
+                val segWidth = (BasicPen.width(p, size, inkStyle, widthMult) * density)
+                    .coerceIn(1.1f * density, maxVisualWidth)
+                paint.strokeWidth = segWidth
+                paint.color = if (inkStyle == InkStyle.PENCIL) {
+                    (pencilAlpha(p) shl 24) or inkColor.rgb
+                } else {
+                    argb
+                }
+                canvas.drawLine(prevX, prevY, x, y, paint)
+                prevX = x
+                prevY = y
+            }
+        }
+    }
 }
 
 private const val MIN_WIDTH_MULT = 0.4f

@@ -171,16 +171,16 @@ class SketchbookActivity : Activity() {
 
     private fun showMenu(anchor: View) {
         openMenu(anchor) {
-            item(R.string.sketchbook_new_folder, enabled = ready && pendingRestoreTitle == null) {
+            item(R.string.sketchbook_new_folder, iconRes = R.drawable.ic_folder, enabled = ready && pendingRestoreTitle == null) {
                 newFolder(folder)
             }
-            item(R.string.sketchbook_restore, enabled = ready && pendingRestoreTitle == null) {
+            item(R.string.sketchbook_restore, iconRes = R.drawable.ic_export, enabled = ready && pendingRestoreTitle == null) {
                 if (backups.busy) backups.report(getString(R.string.backup_busy))
                 else nameSketch(R.string.sketchbook_restore_title, R.string.sketchbook_choose_file,
                     explanation = getText(R.string.sketchbook_import_note), done = ::pickBackup)
             }
             divider()
-            item(R.string.sketchbook_open_original) {
+            item(R.string.sketchbook_open_original, iconRes = R.drawable.ic_edit) {
                 // Ignore an in-flight New callback as soon as we leave the list.
                 ++visit
                 allowActions(false)
@@ -703,18 +703,18 @@ class SketchbookActivity : Activity() {
 
     private fun showFolderActions(anchor: View, item: SketchFolders.Folder) {
         openMenu(anchor) {
-            item(R.string.sketchbook_rename) {
+            item(R.string.sketchbook_rename, iconRes = R.drawable.ic_edit) {
                 nameSketch(R.string.sketchbook_rename_folder, R.string.sketchbook_rename, item.title,
                     validate = SketchFolders::validTitle) { title ->
                     changeRow(R.string.sketchbook_renaming, R.string.sketchbook_folder_failed,
                         start = { book.renameFolder(item, title, it) }) { reload() }
                 }
             }
-            item(R.string.sketchbook_move_folder, enabled = folderMoveTargets(item).isNotEmpty()) {
+            item(R.string.sketchbook_move_folder, iconRes = R.drawable.ic_folder, enabled = folderMoveTargets(item).isNotEmpty()) {
                 chooseFolderParent(item)
             }
             divider()
-            item(R.string.sketchbook_delete_folder, destructive = true) {
+            item(R.string.sketchbook_delete_folder, iconRes = R.drawable.ic_trash, destructive = true) {
                 confirmDeleteFolder(item)
             }
         }
@@ -789,12 +789,12 @@ class SketchbookActivity : Activity() {
 
     private fun showRowActions(anchor: View, item: Sketchbook.Row) {
         openMenu(anchor) {
-            item(R.string.sketchbook_rename) {
+            item(R.string.sketchbook_rename, iconRes = R.drawable.ic_edit) {
                 nameSketch(R.string.sketchbook_rename_title, R.string.sketchbook_rename, item.entry.title) {
                     rename(item.entry, it)
                 }
             }
-            item(R.string.sketchbook_duplicate) {
+            item(R.string.sketchbook_duplicate, iconRes = R.drawable.ic_add) {
                 val title = getString(R.string.sketchbook_copy_name, item.entry.title)
                     .take(Sketchbook.TITLE_LIMIT).trimEnd { it.isHighSurrogate() || it.isWhitespace() }
                 nameSketch(R.string.sketchbook_duplicate_title, R.string.sketchbook_make_copy, title) { name ->
@@ -802,15 +802,15 @@ class SketchbookActivity : Activity() {
                         start = { book.duplicate(item.entry, name, it) }, complete = ::open)
                 }
             }
-            item(R.string.sketchbook_move, enabled = listing?.folders?.isNotEmpty() == true || item.folder != null) {
+            item(R.string.sketchbook_move, iconRes = R.drawable.ic_folder, enabled = listing?.folders?.isNotEmpty() == true || item.folder != null) {
                 chooseFolder(item)
             }
-            item(if (item.pinned) R.string.sketchbook_unpin else R.string.sketchbook_pin) {
+            item(if (item.pinned) R.string.sketchbook_unpin else R.string.sketchbook_pin, iconRes = R.drawable.ic_bookmark) {
                 changeRow(R.string.sketchbook_updating_pin, R.string.sketchbook_pin_failed,
                     start = { book.setPinned(item.entry, !item.pinned, it) }) { reload() }
             }
             divider()
-            item(R.string.sketchbook_delete, destructive = true) {
+            item(R.string.sketchbook_delete, iconRes = R.drawable.ic_trash, destructive = true) {
                 confirmDeleteSketch(item)
             }
         }

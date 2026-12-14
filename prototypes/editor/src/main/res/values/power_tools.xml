@@ -33,4 +33,6 @@
     <string name="menu_section_insert">Insert</string>
     <string name="menu_section_selection">Selection</string>
     <string name="menu_section_export">Export</string>
+    <string name="export_svg_short">Vector SVG</string>
+    <string name="export_pdf_short">View PDF</string>
 </resources>

@@ -165,16 +165,16 @@ internal class LayerPanel(
         handle = EInkMenu.show(context, anchor, onDismiss = {
             if (rowMenu === handle) rowMenu = null
         }) {
-            item(R.string.layer_rename) {
+            item(R.string.layer_rename, iconRes = R.drawable.ic_edit) {
                 post {
                     if (isAttachedToWindow) name(R.string.layer_rename, layer.name) { value -> edit { it.renameLayer(layer.id, value) } }
                 }
             }
             divider()
-            item(R.string.layer_up, enabled = index < stack.lastIndex) { edit { it.moveLayer(layer.id, 1) } }
-            item(R.string.layer_down, enabled = index > 0) { edit { it.moveLayer(layer.id, -1) } }
+            item(R.string.layer_up, iconRes = R.drawable.ic_folder_up, enabled = index < stack.lastIndex) { edit { it.moveLayer(layer.id, 1) } }
+            item(R.string.layer_down, iconRes = R.drawable.ic_sort, enabled = index > 0) { edit { it.moveLayer(layer.id, -1) } }
             divider()
-            item(R.string.layer_delete, enabled = !layer.locked && stack.size > 1, destructive = true) {
+            item(R.string.layer_delete, iconRes = R.drawable.ic_trash, enabled = !layer.locked && stack.size > 1, destructive = true) {
                 post {
                     if (isAttachedToWindow) confirmDelete(layer)
                 }

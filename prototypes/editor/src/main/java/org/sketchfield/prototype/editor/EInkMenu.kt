@@ -1,6 +1,7 @@
 package org.sketchfield.prototype.editor
 
 import android.content.Context
+import android.content.res.ColorStateList
 import android.graphics.Color
 import android.graphics.Rect
 import android.graphics.Typeface
@@ -13,6 +14,7 @@ import android.view.Gravity
 import android.view.View
 import android.view.ViewGroup
 import android.widget.FrameLayout
+import android.widget.ImageView
 import android.widget.LinearLayout
 import android.widget.PopupWindow
 import android.widget.ScrollView
@@ -21,9 +23,8 @@ import kotlin.math.roundToInt
 
 /**
  * Crisp high-contrast monochrome dropdown menu tuned for E Ink screens.
- * Replaces stock Material PopupMenu with zero-animation bordered cards,
- * Geist typography, compact 48dp touch targets, subtle section labels,
- * right-aligned current-value hints, and inline submenu navigation.
+ * Supports leading monochrome icons, shaded section bands, compact 2-up action
+ * pill rows, live right-aligned value hints, checkmarks, and inline submenus.
  */
 internal class EInkMenu private constructor(private val popup: PopupWindow) {
 
@@ -31,9 +32,18 @@ internal class EInkMenu private constructor(private val popup: PopupWindow) {
         if (popup.isShowing) popup.dismiss()
     }
 
+    data class Tile(
+        val label: CharSequence,
+        val iconRes: Int? = null,
+        val enabled: Boolean = true,
+        val contentDescription: CharSequence? = null,
+        val onClick: () -> Unit,
+    )
+
     sealed class Entry {
         data class Item(
             val label: CharSequence,
+            val iconRes: Int?,
             val enabled: Boolean,
             val checked: Boolean?,
             val detail: CharSequence?,
@@ -43,10 +53,13 @@ internal class EInkMenu private constructor(private val popup: PopupWindow) {
 
         data class SubMenu(
             val label: CharSequence,
+            val iconRes: Int?,
             val enabled: Boolean,
             val detail: CharSequence?,
             val entries: List<Entry>,
         ) : Entry()
+
+        data class ActionRow(val tiles: List<Tile>) : Entry()
 
         data class Section(val title: CharSequence) : Entry()
 
@@ -55,45 +68,82 @@ internal class EInkMenu private constructor(private val popup: PopupWindow) {
         data object Divider : Entry()
     }
 
+    class ActionRowBuilder(private val context: Context) {
+        internal val tiles = mutableListOf<Tile>()
+
+        fun tile(
+            label: CharSequence,
+            iconRes: Int? = null,
+            enabled: Boolean = true,
+            contentDescription: CharSequence? = null,
+            onClick: () -> Unit,
+        ) {
+            tiles += Tile(label, iconRes, enabled, contentDescription, onClick)
+        }
+
+        fun tile(
+            labelRes: Int,
+            iconRes: Int? = null,
+            enabled: Boolean = true,
+            contentDescriptionRes: Int? = null,
+            onClick: () -> Unit,
+        ) = tile(
+            label = context.getText(labelRes),
+            iconRes = iconRes,
+            enabled = enabled,
+            contentDescription = contentDescriptionRes?.let(context::getText),
+            onClick = onClick,
+        )
+    }
+
     class Builder(private val context: Context) {
         internal val entries = mutableListOf<Entry>()
 
         fun item(
             label: CharSequence,
+            iconRes: Int? = null,
             enabled: Boolean = true,
             checked: Boolean? = null,
             detail: CharSequence? = null,
             destructive: Boolean = false,
             onClick: () -> Unit,
         ) {
-            entries += Entry.Item(label, enabled, checked, detail, destructive, onClick)
+            entries += Entry.Item(label, iconRes, enabled, checked, detail, destructive, onClick)
         }
 
         fun item(
             labelRes: Int,
+            iconRes: Int? = null,
             enabled: Boolean = true,
             checked: Boolean? = null,
             detail: CharSequence? = null,
             destructive: Boolean = false,
             onClick: () -> Unit,
-        ) = item(context.getText(labelRes), enabled, checked, detail, destructive, onClick)
+        ) = item(context.getText(labelRes), iconRes, enabled, checked, detail, destructive, onClick)
 
         fun subMenu(
             label: CharSequence,
+            iconRes: Int? = null,
             enabled: Boolean = true,
             detail: CharSequence? = null,
             build: Builder.() -> Unit,
         ) {
             val child = Builder(context).apply(build)
-            entries += Entry.SubMenu(label, enabled, detail, child.entries.toList())
+            entries += Entry.SubMenu(label, iconRes, enabled, detail, child.entries.toList())
         }
 
         fun subMenu(
             labelRes: Int,
+            iconRes: Int? = null,
             enabled: Boolean = true,
             detail: CharSequence? = null,
             build: Builder.() -> Unit,
-        ) = subMenu(context.getText(labelRes), enabled, detail, build)
+        ) = subMenu(context.getText(labelRes), iconRes, enabled, detail, build)
+
+        fun actionRow(build: ActionRowBuilder.() -> Unit) {
+            val row = ActionRowBuilder(context).apply(build)
+            if (row.tiles.isNotEmpty()) entries += Entry.ActionRow(row.tiles.toList())
+        }
 
         fun section(title: CharSequence) {
             entries += Entry.Section(title)
@@ -131,12 +181,14 @@ internal class EInkMenu private constructor(private val popup: PopupWindow) {
             val muted = context.getColor(R.color.editor_disabled)
             val subtleBg = context.getColor(R.color.editor_surface_subtle)
             val dividerColor = context.getColor(R.color.editor_divider)
+            val inkTint = ColorStateList.valueOf(ink)
+            val mutedTint = ColorStateList.valueOf(muted)
             val edgeMargin = context.dp(12)
             val gap = context.dp(6)
-            val minWidth = context.dp(232)
+            val minWidth = context.dp(236)
             val maxWidth = minOf(
                 context.resources.displayMetrics.widthPixels - edgeMargin * 2,
-                context.dp(308),
+                context.dp(320),
             ).coerceAtLeast(minWidth)
             val screenHeight = context.resources.displayMetrics.heightPixels
 
@@ -173,7 +225,11 @@ internal class EInkMenu private constructor(private val popup: PopupWindow) {
                     textSize = TypedValue.applyDimension(TypedValue.COMPLEX_UNIT_SP, 12.5f, dm)
                     typeface = regular
                 }
-                val baseChrome = context.dp(6 * 2 + 14 * 2 + 12)
+                val tilePaint = TextPaint().apply {
+                    textSize = TypedValue.applyDimension(TypedValue.COMPLEX_UNIT_SP, 13.5f, dm)
+                    typeface = medium
+                }
+                val baseChrome = context.dp(6 * 2 + 12 * 2 + 12)
                 var widest = minWidth
                 if (heading != null) {
                     val w = labelPaint.measureText(heading.toString()).roundToInt() + baseChrome + context.dp(24)
@@ -182,15 +238,24 @@ internal class EInkMenu private constructor(private val popup: PopupWindow) {
                 for (entry in entries) {
                     val w = when (entry) {
                         is Entry.Item -> {
+                            val iconW = if (entry.iconRes != null) context.dp(28) else 0
                             val labelW = labelPaint.measureText(entry.label.toString()).roundToInt()
                             val detailW = entry.detail?.let { detailPaint.measureText(it.toString()).roundToInt() + context.dp(12) } ?: 0
                             val checkW = if (entry.checked != null) context.dp(24) else 0
-                            labelW + detailW + checkW + baseChrome
+                            iconW + labelW + detailW + checkW + baseChrome
                         }
                         is Entry.SubMenu -> {
+                            val iconW = if (entry.iconRes != null) context.dp(28) else 0
                             val labelW = labelPaint.measureText(entry.label.toString()).roundToInt()
                             val detailW = entry.detail?.let { detailPaint.measureText(it.toString()).roundToInt() + context.dp(10) } ?: 0
-                            labelW + detailW + context.dp(20) + baseChrome
+                            iconW + labelW + detailW + context.dp(20) + baseChrome
+                        }
+                        is Entry.ActionRow -> {
+                            val perTile = entry.tiles.maxOf { t ->
+                                val iconW = if (t.iconRes != null) context.dp(24) else 0
+                                iconW + tilePaint.measureText(t.label.toString()).roundToInt() + context.dp(20)
+                            }
+                            perTile * entry.tiles.size + context.dp(6) * (entry.tiles.size - 1) + context.dp(6 * 2 + 8 * 2)
                         }
                         is Entry.Note -> labelPaint.measureText(entry.label.toString()).roundToInt() + baseChrome
                         is Entry.Section, is Entry.Divider -> 0
@@ -210,7 +275,7 @@ internal class EInkMenu private constructor(private val popup: PopupWindow) {
                 val frameBottom = if (displayFrame.height() > 0) displayFrame.bottom else screenHeight
                 val availWidth = (frameRight - frameLeft - edgeMargin * 2).coerceAtLeast(context.dp(180))
                 val cappedMaxWidth = minOf(maxWidth, availWidth)
-                val maxHeight = ((frameBottom - frameTop) * 0.72f).roundToInt()
+                val maxHeight = ((frameBottom - frameTop) * 0.76f).roundToInt()
                     .coerceAtLeast(context.dp(160))
 
                 val w = measureIdealWidth(heading, entries, cappedMaxWidth)
@@ -249,6 +314,14 @@ internal class EInkMenu private constructor(private val popup: PopupWindow) {
                 }
             }
 
+            fun makeIcon(iconRes: Int, enabled: Boolean, sizeDp: Int = 18): ImageView = ImageView(context).apply {
+                setImageResource(iconRes)
+                imageTintList = if (enabled) inkTint else mutedTint
+                scaleType = ImageView.ScaleType.FIT_CENTER
+                importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO
+                layoutParams = LinearLayout.LayoutParams(context.dp(sizeDp), context.dp(sizeDp))
+            }
+
             fun render(isInitial: Boolean) {
                 val (heading, entries) = stack.last()
                 val list = LinearLayout(context).apply {
@@ -266,7 +339,7 @@ internal class EInkMenu private constructor(private val popup: PopupWindow) {
                         gravity = Gravity.CENTER_VERTICAL
                         minimumHeight = context.dp(48)
                         background = headerBg
-                        setPadding(context.dp(14), context.dp(6), context.dp(14), context.dp(6))
+                        setPadding(context.dp(12), context.dp(6), context.dp(12), context.dp(6))
                         isClickable = true
                         isFocusable = true
                         setOnClickListener {
@@ -278,7 +351,7 @@ internal class EInkMenu private constructor(private val popup: PopupWindow) {
                     }
                     val chevron = TextView(context).apply {
                         text = "\u2039"
-                        textSize = 18f
+                        textSize = 19f
                         typeface = bold
                         setTextColor(ink)
                         includeFontPadding = false
@@ -309,6 +382,7 @@ internal class EInkMenu private constructor(private val popup: PopupWindow) {
                 }
 
                 val trimmed = entries.dropLastWhile { it === Entry.Divider }
+                var seenSection = false
                 for (entry in trimmed) {
                     when (entry) {
                         is Entry.Divider -> {
@@ -320,26 +394,104 @@ internal class EInkMenu private constructor(private val popup: PopupWindow) {
                             ).apply {
                                 topMargin = context.dp(4)
                                 bottomMargin = context.dp(4)
-                                marginStart = context.dp(14)
-                                marginEnd = context.dp(14)
+                                marginStart = context.dp(10)
+                                marginEnd = context.dp(10)
                             })
                         }
 
                         is Entry.Section -> {
+                            val bandBg = GradientDrawable().apply {
+                                shape = GradientDrawable.RECTANGLE
+                                cornerRadius = context.dp(6).toFloat()
+                                setColor(subtleBg)
+                            }
                             val sectionView = TextView(context).apply {
                                 text = entry.title.toString().uppercase()
                                 textSize = 11f
-                                typeface = semibold
+                                typeface = bold
                                 letterSpacing = 0.08f
-                                setTextColor(muted)
+                                setTextColor(ink)
                                 includeFontPadding = false
-                                setPadding(context.dp(14), context.dp(6), context.dp(14), context.dp(2))
+                                background = bandBg
+                                setPadding(context.dp(10), context.dp(5), context.dp(10), context.dp(5))
                                 importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO
                             }
                             list.addView(sectionView, LinearLayout.LayoutParams(
                                 ViewGroup.LayoutParams.MATCH_PARENT,
                                 ViewGroup.LayoutParams.WRAP_CONTENT,
-                            ))
+                            ).apply {
+                                topMargin = if (seenSection) context.dp(6) else context.dp(2)
+                                bottomMargin = context.dp(3)
+                                marginStart = context.dp(4)
+                                marginEnd = context.dp(4)
+                            })
+                            seenSection = true
+                        }
+
+                        is Entry.ActionRow -> {
+                            val row = LinearLayout(context).apply {
+                                orientation = LinearLayout.HORIZONTAL
+                                gravity = Gravity.CENTER_VERTICAL
+                                isBaselineAligned = false
+                            }
+                            entry.tiles.forEachIndexed { idx, tile ->
+                                val pill = LinearLayout(context).apply {
+                                    orientation = LinearLayout.HORIZONTAL
+                                    gravity = Gravity.CENTER
+                                    minimumHeight = context.dp(48)
+                                    isEnabled = tile.enabled
+                                    setBackgroundResource(R.drawable.editor_pill_background)
+                                    setPadding(context.dp(10), context.dp(6), context.dp(10), context.dp(6))
+                                    alpha = if (tile.enabled) 1f else 0.45f
+                                    if (tile.contentDescription != null) {
+                                        contentDescription = tile.contentDescription
+                                    }
+                                    if (tile.enabled) {
+                                        isClickable = true
+                                        isFocusable = true
+                                        setOnClickListener {
+                                            popup.dismiss()
+                                            tile.onClick()
+                                        }
+                                    }
+                                }
+                                if (tile.iconRes != null) {
+                                    pill.addView(makeIcon(tile.iconRes, tile.enabled, sizeDp = 16),
+                                        LinearLayout.LayoutParams(context.dp(16), context.dp(16)).apply {
+                                            marginEnd = context.dp(6)
+                                        })
+                                }
+                                val labelView = TextView(context).apply {
+                                    text = tile.label
+                                    textSize = 13.5f
+                                    typeface = medium
+                                    setTextColor(if (tile.enabled) ink else muted)
+                                    includeFontPadding = false
+                                    maxLines = 1
+                                    ellipsize = TextUtils.TruncateAt.END
+                                    isEnabled = tile.enabled
+                                }
+                                pill.addView(labelView, LinearLayout.LayoutParams(
+                                    ViewGroup.LayoutParams.WRAP_CONTENT,
+                                    ViewGroup.LayoutParams.WRAP_CONTENT,
+                                ))
+                                row.addView(pill, LinearLayout.LayoutParams(
+                                    0,
+                                    ViewGroup.LayoutParams.WRAP_CONTENT,
+                                    1f,
+                                ).apply {
+                                    if (idx > 0) marginStart = context.dp(6)
+                                })
+                            }
+                            list.addView(row, LinearLayout.LayoutParams(
+                                ViewGroup.LayoutParams.MATCH_PARENT,
+                                ViewGroup.LayoutParams.WRAP_CONTENT,
+                            ).apply {
+                                topMargin = context.dp(4)
+                                bottomMargin = context.dp(4)
+                                marginStart = context.dp(6)
+                                marginEnd = context.dp(6)
+                            })
                         }
 
                         is Entry.Note -> {
@@ -349,7 +501,7 @@ internal class EInkMenu private constructor(private val popup: PopupWindow) {
                                 typeface = regular
                                 setTextColor(muted)
                                 includeFontPadding = false
-                                setPadding(context.dp(14), context.dp(6), context.dp(14), context.dp(6))
+                                setPadding(context.dp(12), context.dp(6), context.dp(12), context.dp(6))
                                 isEnabled = false
                             }
                             list.addView(noteView, LinearLayout.LayoutParams(
@@ -373,7 +525,13 @@ internal class EInkMenu private constructor(private val popup: PopupWindow) {
                                         entry.onClick()
                                     }
                                 }
-                                setPadding(context.dp(14), context.dp(6), context.dp(14), context.dp(6))
+                                setPadding(context.dp(12), context.dp(6), context.dp(12), context.dp(6))
+                            }
+                            if (entry.iconRes != null) {
+                                row.addView(makeIcon(entry.iconRes, entry.enabled),
+                                    LinearLayout.LayoutParams(context.dp(18), context.dp(18)).apply {
+                                        marginEnd = context.dp(10)
+                                    })
                             }
                             val labelView = TextView(context).apply {
                                 text = entry.label
@@ -444,7 +602,13 @@ internal class EInkMenu private constructor(private val popup: PopupWindow) {
                                         render(isInitial = false)
                                     }
                                 }
-                                setPadding(context.dp(14), context.dp(6), context.dp(14), context.dp(6))
+                                setPadding(context.dp(12), context.dp(6), context.dp(12), context.dp(6))
+                            }
+                            if (entry.iconRes != null) {
+                                row.addView(makeIcon(entry.iconRes, entry.enabled),
+                                    LinearLayout.LayoutParams(context.dp(18), context.dp(18)).apply {
+                                        marginEnd = context.dp(10)
+                                    })
                             }
                             val labelView = TextView(context).apply {
                                 text = entry.label

@@ -253,130 +253,158 @@ open class EditorActivity : Activity() {
         showSheetMenu(anchor) {
             val sketch = namedSketch
             if (sketch == null) {
-                item(R.string.redo, enabled = editor.document?.canRedo == true) {
+                item(R.string.redo, iconRes = R.drawable.ic_redo, enabled = editor.document?.canRedo == true) {
                     history(StrokeDocument::redo)
                 }
             } else {
                 section(R.string.menu_section_canvas)
-                item(R.string.overview, enabled = overview.isEnabled) { sheet.overview() }
+                item(R.string.overview, iconRes = R.drawable.ic_overview, enabled = overview.isEnabled) { sheet.overview() }
                 val saved = app.sketchbook.bookmarks(sketch)
                 subMenu(
                     labelRes = R.string.saved_views,
+                    iconRes = R.drawable.ic_bookmark,
                     detail = if (saved.isNotEmpty()) saved.size.toString() else null,
                 ) {
-                    item(R.string.save_current_view) { promptSaveBookmark(sketch) }
+                    item(R.string.save_current_view, iconRes = R.drawable.ic_add) { promptSaveBookmark(sketch) }
                     if (saved.isNotEmpty()) divider()
                     for (bm in saved) {
-                        item(bm.name) {
+                        item(bm.name, iconRes = R.drawable.ic_bookmark) {
                             sheet.cancelGesture()
                             if (sheet.page.restoreCenter(bm.center)) sheet.page.redraw()
                         }
                     }
                     if (saved.isNotEmpty()) {
                         divider()
-                        item(R.string.delete_saved_view, destructive = true) { promptDeleteBookmark(sketch) }
+                        item(R.string.delete_saved_view, iconRes = R.drawable.ic_trash, destructive = true) {
+                            promptDeleteBookmark(sketch)
+                        }
                     }
                 }
-                val gridLabels = listOf(
-                    PaperGrid.NONE to R.string.grid_none,
-                    PaperGrid.DOTS to R.string.grid_dots,
-                    PaperGrid.SQUARE to R.string.grid_square,
-                    PaperGrid.LINED to R.string.grid_lined,
-                    PaperGrid.ISOMETRIC to R.string.grid_isometric,
+                val gridOptions = listOf(
+                    Triple(PaperGrid.NONE, R.string.grid_none, R.drawable.ic_template_blank),
+                    Triple(PaperGrid.DOTS, R.string.grid_dots, R.drawable.ic_template_dot),
+                    Triple(PaperGrid.SQUARE, R.string.grid_square, R.drawable.ic_template_square),
+                    Triple(PaperGrid.LINED, R.string.grid_lined, R.drawable.ic_template_lined),
+                    Triple(PaperGrid.ISOMETRIC, R.string.grid_isometric, R.drawable.ic_template_isometric),
                 )
-                val activeGridLabel = gridLabels.firstOrNull { it.first == sheet.page.paperGrid }?.second
+                val activeGrid = gridOptions.firstOrNull { it.first == sheet.page.paperGrid } ?: gridOptions.first()
                 subMenu(
                     labelRes = R.string.paper_grid,
-                    detail = activeGridLabel?.let(::getText),
+                    iconRes = activeGrid.third,
+                    detail = getText(activeGrid.second),
                 ) {
-                    for ((grid, label) in gridLabels) {
-                        item(label, checked = sheet.page.paperGrid == grid) {
+                    for ((grid, label, icon) in gridOptions) {
+                        item(label, iconRes = icon, checked = sheet.page.paperGrid == grid) {
                             sheet.page.paperGrid = grid
                             app.sketchbook.setPaperGrid(sketch, grid)
                         }
                     }
                 }
-                item(if (railOnRight) R.string.editor_rail_to_left else R.string.editor_rail_to_right) {
+                item(
+                    labelRes = if (railOnRight) R.string.editor_rail_to_left else R.string.editor_rail_to_right,
+                    iconRes = R.drawable.ic_swap_rail,
+                ) {
                     railOnRight = !railOnRight
                     toolPreferences.edit().putBoolean(RAIL_ON_RIGHT, railOnRight).apply()
                     applyRailSide()
                 }
-                item(R.string.sketchbook_return) { returnToSketchbook() }
             }
             if (trial == null) {
                 val doc = editor.document
                 if (doc != null) {
-                    divider()
                     section(R.string.menu_section_insert)
                     val ready = picker == 0 && !loadingImage
-                    item(R.string.image_paste, enabled = ready) { pasteImage() }
-                    item(R.string.image_insert, enabled = ready) { pick(INSERT_IMAGE) }
+                    actionRow {
+                        tile(R.string.image_paste, iconRes = R.drawable.ic_clipboard, enabled = ready) { pasteImage() }
+                        tile(R.string.image_insert, iconRes = R.drawable.ic_image, enabled = ready) { pick(INSERT_IMAGE) }
+                    }
                     val editing = sheet.page.imageSelection.enabled
                     if (doc.hasImages || editing) {
-                        item(if (editing) R.string.image_done else R.string.image_edit) {
+                        item(if (editing) R.string.image_done else R.string.image_edit, iconRes = R.drawable.ic_image) {
                             setImageMode(!editing)
                             if (!editing) message(R.string.image_edit_help)
                         }
                     }
                     val selected = sheet.page.imageSelection.selected(doc)
                     if (selected != null) {
-                        item(R.string.image_delete, destructive = true) { history { it.deleteImage(selected.id) } }
+                        item(R.string.image_delete, iconRes = R.drawable.ic_trash, destructive = true) {
+                            history { it.deleteImage(selected.id) }
+                        }
                     }
                     if (SketchClipboard.hasContent && doc.canEditActive) {
-                        item(R.string.selection_paste_menu) { pasteFromClipboard() }
+                        item(R.string.selection_paste_menu, iconRes = R.drawable.ic_clipboard) { pasteFromClipboard() }
                     }
                     if (sheet.page.strokeSelection.enabled && sheet.page.strokeSelection.hasSelection) {
-                        divider()
                         section(R.string.menu_section_selection)
                         val ids = sheet.page.strokeSelection.selected.toSet()
-                        item(R.string.selection_duplicate) {
+                        item(R.string.selection_duplicate, iconRes = R.drawable.ic_add) {
                             var copied: List<Long> = emptyList()
                             history { copied = it.duplicateStrokes(ids, 24.0, 24.0).map { s -> s.id } }
                             if (copied.isNotEmpty()) sheet.page.strokeSelection.setSelection(copied)
                         }
-                        item(R.string.selection_restyle) {
+                        item(R.string.selection_restyle, iconRes = R.drawable.ic_edit) {
                             history { it.restyleStrokes(ids, color = sheet.page.inkColor, size = sheet.page.penSize) }
                         }
                         val layerTargets = doc.layers.filter { it.id != doc.activeLayerId && it.visible && !it.locked }
                         if (layerTargets.isNotEmpty()) {
-                            item(R.string.selection_move_layer) { promptMoveSelectionToLayer(ids, layerTargets) }
+                            item(R.string.selection_move_layer, iconRes = R.drawable.ic_layers) {
+                                promptMoveSelectionToLayer(ids, layerTargets)
+                            }
                         }
-                        item(R.string.selection_delete, destructive = true) {
+                        item(R.string.selection_delete, iconRes = R.drawable.ic_trash, destructive = true) {
                             history { it.deleteStrokes(ids) }
                             sheet.page.strokeSelection.clearSelection()
                         }
-                        item(R.string.selection_clear) {
+                        item(R.string.selection_clear, iconRes = R.drawable.ic_close) {
                             sheet.page.strokeSelection.clearSelection()
                         }
                     }
                 }
-                divider()
                 val transfers = app.backups
                 val revision = editor.document?.revision?.takeIf { editor.status == Status.SAVED }
                 val ready = !transfers.busy && picker == 0
                 if (sketch == null) note(R.string.backup_heading) else section(R.string.menu_section_export)
                 item(
                     label = revision?.let { getString(R.string.export_saved, it) } ?: getString(R.string.export_disabled),
+                    iconRes = R.drawable.ic_export,
                     enabled = ready && revision != null,
                 ) { pick(EXPORT, revision) }
                 if (sketch != null) {
-                    item(R.string.export_view_png, enabled = ready && revision != null) { pick(EXPORT_PNG, revision) }
-                    item(R.string.export_svg, enabled = ready && revision != null) { pick(EXPORT_SVG, revision) }
-                    item(R.string.export_view_pdf, enabled = ready && revision != null) { pick(EXPORT_PDF, revision) }
+                    item(R.string.export_view_png, iconRes = R.drawable.ic_image, enabled = ready && revision != null) {
+                        pick(EXPORT_PNG, revision)
+                    }
+                    actionRow {
+                        tile(
+                            labelRes = R.string.export_svg_short,
+                            iconRes = R.drawable.ic_export,
+                            enabled = ready && revision != null,
+                            contentDescriptionRes = R.string.export_svg,
+                        ) { pick(EXPORT_SVG, revision) }
+                        tile(
+                            labelRes = R.string.export_pdf_short,
+                            iconRes = R.drawable.ic_export,
+                            enabled = ready && revision != null,
+                            contentDescriptionRes = R.string.export_view_pdf,
+                        ) { pick(EXPORT_PDF, revision) }
+                    }
                 } else {
                     if (slot == Sheet.ORIGINAL) {
-                        item(R.string.restore_copy, enabled = ready) { pick(RESTORE) }
-                        item(R.string.open_copy, enabled = ready) {
+                        item(R.string.restore_copy, iconRes = R.drawable.ic_export, enabled = ready) { pick(RESTORE) }
+                        item(R.string.open_copy, iconRes = R.drawable.ic_folder, enabled = ready) {
                             startActivity(Intent(this@EditorActivity, RecoveredActivity::class.java))
                         }
                     } else {
-                        item(R.string.back_to_original) { finish() }
+                        item(R.string.back_to_original, iconRes = R.drawable.ic_back) { finish() }
                     }
                 }
                 transfers.notice?.let {
                     divider()
                     note(it)
                 }
+            }
+            if (sketch != null) {
+                divider()
+                item(R.string.sketchbook_return, iconRes = R.drawable.ic_back) { returnToSketchbook() }
             }
         }
     }

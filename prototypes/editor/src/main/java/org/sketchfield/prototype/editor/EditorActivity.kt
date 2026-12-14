@@ -414,7 +414,7 @@ open class EditorActivity : Activity() {
             return
         }
         val center = sheet.page.captureCenter() ?: return
-        val input = EditText(this).apply {
+        val input = EInkDialogs.styleInput(this, EditText(this)).apply {
             hint = getString(R.string.save_view_hint)
             setSingleLine(true)
             setText(getString(R.string.save_view_default, current.size + 1))
@@ -722,14 +722,12 @@ open class EditorActivity : Activity() {
             message(R.string.text_limit_reached)
             return
         }
-        val input = EditText(this).apply {
+        val input = EInkDialogs.styleInput(this, EditText(this), multiline = true).apply {
             setHint(R.string.text_dialog_hint)
             setText(existing?.text ?: "")
             setSelection(text.length)
             minLines = 2
             maxLines = 6
-            textSize = 16f
-            setTextColor(getColor(R.color.editor_ink))
             gravity = Gravity.TOP or Gravity.START
         }
         val sizes = listOf(
@@ -742,7 +740,7 @@ open class EditorActivity : Activity() {
         val pills = ArrayList<TextView>(sizes.size)
         val sizeRow = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
-            setPadding(0, dp(10), 0, 0)
+            setPadding(0, dp(14), 0, 0)
         }
         fun refreshPills() {
             for (i in sizes.indices) {
@@ -765,7 +763,9 @@ open class EditorActivity : Activity() {
                 }
             }
             pills.add(pill)
-            sizeRow.addView(pill, LinearLayout.LayoutParams(0, dp(36), 1f).apply { marginEnd = dp(6) })
+            sizeRow.addView(pill, LinearLayout.LayoutParams(0, dp(38), 1f).apply {
+                if (pills.size < sizes.size) marginEnd = dp(8)
+            })
         }
         refreshPills()
         val container = LinearLayout(this).apply {

@@ -26,7 +26,6 @@ import android.widget.ArrayAdapter
 import android.widget.Button
 import android.widget.EditText
 import android.widget.GridView
-import android.widget.HorizontalScrollView
 import android.widget.ImageView
 import android.widget.LinearLayout
 import android.widget.ListView
@@ -923,7 +922,7 @@ class SketchbookActivity : Activity() {
     }
 
     private fun templatePillBackground(): StateListDrawable {
-        val radius = dp(14).toFloat()
+        val radius = dp(10).toFloat()
         val ink = getColor(R.color.editor_ink)
         val paper = getColor(R.color.editor_paper)
         val divider = getColor(R.color.editor_divider)
@@ -967,49 +966,59 @@ class SketchbookActivity : Activity() {
         container.addView(heading, LinearLayout.LayoutParams(
             LinearLayout.LayoutParams.MATCH_PARENT,
             LinearLayout.LayoutParams.WRAP_CONTENT,
-        ).apply { bottomMargin = dp(8) })
+        ).apply { bottomMargin = dp(10) })
 
         val row = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
+            isBaselineAligned = false
         }
-        val buttons = mutableListOf<Pair<PaperGrid, Button>>()
+        val tiles = mutableListOf<Triple<PaperGrid, LinearLayout, TextView>>()
         fun updateSelection() {
-            for ((grid, button) in buttons) {
+            for ((grid, tile, labelView) in tiles) {
                 val active = grid == selected
-                button.isActivated = active
-                button.isSelected = active
-                button.typeface = if (active) semibold else regular
+                tile.isActivated = active
+                tile.isSelected = active
+                labelView.typeface = if (active) semibold else regular
             }
         }
 
-        val pillHeight = dp(38)
-        val pillGap = dp(5)
-        val pillPadH = dp(9)
-        val iconGap = dp(4)
+        val tileHeight = dp(60)
+        val tileGap = dp(8)
+        val iconSize = dp(20)
         val iconTint = ColorStateList.valueOf(ink)
         PaperGrid.entries.forEachIndexed { index, grid ->
             val label = getText(paperTemplateLabel(grid))
             val desc = getText(paperTemplateDescription(grid))
-            val button = Button(this).apply {
+            val icon = ImageView(this).apply {
+                setImageResource(paperTemplateIcon(grid))
+                imageTintList = iconTint
+                scaleType = ImageView.ScaleType.FIT_CENTER
+                importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO
+            }
+            val labelView = TextView(this).apply {
                 text = label
-                contentDescription = desc
-                tooltipText = desc
-                textSize = 13f
-                isAllCaps = false
+                textSize = 12f
+                typeface = regular
+                setTextColor(ink)
                 maxLines = 1
                 includeFontPadding = false
                 gravity = Gravity.CENTER
-                minWidth = 0
-                minHeight = 0
-                stateListAnimator = null
-                elevation = 0f
-                setTextColor(ink)
+            }
+            val tile = LinearLayout(this).apply {
+                orientation = LinearLayout.VERTICAL
+                gravity = Gravity.CENTER
+                contentDescription = desc
+                tooltipText = desc
+                isClickable = true
+                isFocusable = true
                 background = templatePillBackground()
-                setPadding(pillPadH, 0, pillPadH, 0)
-                setCompoundDrawablesRelativeWithIntrinsicBounds(paperTemplateIcon(grid), 0, 0, 0)
-                compoundDrawableTintList = iconTint
-                compoundDrawablePadding = iconGap
+                setPadding(dp(4), dp(8), dp(4), dp(8))
+                addView(icon, LinearLayout.LayoutParams(iconSize, iconSize))
+                addView(labelView, LinearLayout.LayoutParams(
+                    LinearLayout.LayoutParams.WRAP_CONTENT,
+                    LinearLayout.LayoutParams.WRAP_CONTENT,
+                ).apply { topMargin = dp(6) })
                 setOnClickListener {
                     if (selected != grid) {
                         selected = grid
@@ -1018,25 +1027,14 @@ class SketchbookActivity : Activity() {
                     }
                 }
             }
-            buttons += grid to button
-            row.addView(button, LinearLayout.LayoutParams(
-                LinearLayout.LayoutParams.WRAP_CONTENT,
-                pillHeight,
-            ).apply {
-                if (index > 0) marginStart = pillGap
+            tiles += Triple(grid, tile, labelView)
+            row.addView(tile, LinearLayout.LayoutParams(0, tileHeight, 1f).apply {
+                if (index > 0) marginStart = tileGap
             })
         }
         updateSelection()
 
-        val scroller = HorizontalScrollView(this).apply {
-            isHorizontalScrollBarEnabled = false
-            overScrollMode = View.OVER_SCROLL_NEVER
-            addView(row, ViewGroup.LayoutParams(
-                ViewGroup.LayoutParams.WRAP_CONTENT,
-                ViewGroup.LayoutParams.WRAP_CONTENT,
-            ))
-        }
-        container.addView(scroller, LinearLayout.LayoutParams(
+        container.addView(row, LinearLayout.LayoutParams(
             LinearLayout.LayoutParams.MATCH_PARENT,
             LinearLayout.LayoutParams.WRAP_CONTENT,
         ))
@@ -1046,17 +1044,11 @@ class SketchbookActivity : Activity() {
     private fun nameSketch(heading: Int, action: Int, initial: String = "",
         validate: (String) -> String? = Sketchbook::validTitle, explanation: CharSequence? = null,
         extraContent: View? = null, done: (String) -> Unit) {
-        val target = dp(48)
-        val input = EditText(this).apply {
+        val input = EInkDialogs.styleInput(this, EditText(this)).apply {
             hint = getText(R.string.sketchbook_name)
             inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_FLAG_CAP_SENTENCES
             imeOptions = EditorInfo.IME_ACTION_DONE or EditorInfo.IME_FLAG_NO_EXTRACT_UI
             setSingleLine()
-            typeface = regular
-            textSize = 16f
-            setTextColor(getColor(R.color.editor_ink))
-            setHintTextColor(getColor(R.color.editor_disabled))
-            minHeight = target
             filters = arrayOf(InputFilter.LengthFilter(Sketchbook.TITLE_LIMIT))
             if (initial.isNotEmpty()) {
                 setText(initial)
@@ -1073,16 +1065,18 @@ class SketchbookActivity : Activity() {
                 addView(extraContent, LinearLayout.LayoutParams(
                     LinearLayout.LayoutParams.MATCH_PARENT,
                     LinearLayout.LayoutParams.WRAP_CONTENT,
-                ).apply { topMargin = dp(14) })
+                ).apply { topMargin = dp(20) })
             }
         }
         var submitted = false
+        var dialogRef: Dialog? = null
         val dialog = EInkDialogs.show(
             context = this,
             title = getString(heading),
             message = explanation,
             contentView = content,
             positiveText = getString(action),
+            dismissOnPositive = false,
             onPositive = {
                 if (!submitted) {
                     val title = validate(input.text.toString())
@@ -1091,12 +1085,14 @@ class SketchbookActivity : Activity() {
                         showStatus(R.string.sketchbook_name_required)
                     } else {
                         submitted = true
+                        dialogRef?.dismiss()
                         done(title)
                     }
                 }
             },
             negativeText = getString(android.R.string.cancel),
         )
+        dialogRef = dialog
         input.setOnEditorActionListener { _, actionId, _ ->
             if (actionId != EditorInfo.IME_ACTION_DONE) false else {
                 val title = validate(input.text.toString())

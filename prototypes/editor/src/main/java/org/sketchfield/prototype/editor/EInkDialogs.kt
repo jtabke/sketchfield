@@ -12,6 +12,7 @@ import android.view.ViewGroup
 import android.view.Window
 import android.view.WindowManager
 import android.widget.Button
+import android.widget.EditText
 import android.widget.FrameLayout
 import android.widget.LinearLayout
 import android.widget.ScrollView
@@ -20,6 +21,20 @@ import kotlin.math.roundToInt
 
 /** Unified high-contrast monochrome dialogs tuned for E Ink screens. */
 internal object EInkDialogs {
+    /** Style an EditText with Sketchfield's crisp rounded E Ink input frame. */
+    fun styleInput(context: Context, input: EditText, multiline: Boolean = false): EditText = input.apply {
+        val geist = context.resources.getFont(R.font.geist)
+        typeface = Typeface.create(geist, 400, false)
+        textSize = 15.5f
+        setTextColor(context.getColor(R.color.editor_ink))
+        setHintTextColor(context.getColor(R.color.editor_disabled))
+        setBackgroundResource(R.drawable.eink_input_background)
+        val padH = context.dp(14)
+        val padV = context.dp(if (multiline) 12 else 11)
+        setPadding(padH, padV, padH, padV)
+        minHeight = context.dp(46)
+    }
+
     fun show(
         context: Context,
         title: CharSequence,
@@ -27,6 +42,7 @@ internal object EInkDialogs {
         contentView: View? = null,
         positiveText: CharSequence? = null,
         onPositive: (() -> Unit)? = null,
+        dismissOnPositive: Boolean = true,
         negativeText: CharSequence? = null,
         onNegative: (() -> Unit)? = null,
         neutralText: CharSequence? = null,
@@ -47,21 +63,23 @@ internal object EInkDialogs {
         val muted = context.getColor(R.color.editor_disabled)
 
         val screenWidth = context.resources.displayMetrics.widthPixels
-        val cardWidth = minOf(screenWidth - context.dp(48), context.dp(512))
+        val cardWidth = minOf(screenWidth - context.dp(48), context.dp(488))
             .coerceAtLeast(minOf(screenWidth, context.dp(240)))
-        val cardPadding = context.dp(20)
+        val padH = context.dp(24)
+        val padV = context.dp(22)
 
         val card = LinearLayout(context).apply {
             orientation = LinearLayout.VERTICAL
             setBackgroundResource(R.drawable.eink_dialog_background)
-            setPadding(cardPadding, cardPadding, cardPadding, cardPadding)
+            setPadding(padH, padV, padH, padV)
         }
 
         val titleView = TextView(context).apply {
             text = title
-            textSize = 18f
+            textSize = 19f
             typeface = semibold
             setTextColor(ink)
+            includeFontPadding = false
         }
         card.addView(
             titleView,
@@ -74,10 +92,11 @@ internal object EInkDialogs {
         if (!message.isNullOrEmpty()) {
             val messageView = TextView(context).apply {
                 text = message
-                textSize = 14f
+                textSize = 13.5f
                 typeface = regular
                 setTextColor(muted)
-                setLineSpacing(0f, 1.2f)
+                setLineSpacing(0f, 1.25f)
+                includeFontPadding = false
             }
             card.addView(
                 messageView,
@@ -85,7 +104,7 @@ internal object EInkDialogs {
                     ViewGroup.LayoutParams.MATCH_PARENT,
                     ViewGroup.LayoutParams.WRAP_CONTENT,
                 ).apply {
-                    topMargin = context.dp(8)
+                    topMargin = context.dp(5)
                 },
             )
         }
@@ -103,7 +122,7 @@ internal object EInkDialogs {
                     ViewGroup.LayoutParams.MATCH_PARENT,
                     ViewGroup.LayoutParams.WRAP_CONTENT,
                 ).apply {
-                    topMargin = context.dp(12)
+                    topMargin = context.dp(18)
                 },
             )
         }
@@ -171,7 +190,7 @@ internal object EInkDialogs {
                 ).apply {
                     setOnClickListener {
                         onPositive?.invoke()
-                        if (dialog.isShowing) dialog.dismiss()
+                        if (dismissOnPositive && dialog.isShowing) dialog.dismiss()
                     }
                 }
                 buttonBar.addView(
@@ -180,7 +199,7 @@ internal object EInkDialogs {
                         ViewGroup.LayoutParams.WRAP_CONTENT,
                         ViewGroup.LayoutParams.WRAP_CONTENT,
                     ).apply {
-                        if (negativeText != null || neutralText != null) marginStart = context.dp(8)
+                        if (negativeText != null || neutralText != null) marginStart = context.dp(10)
                     },
                 )
             }
@@ -191,7 +210,7 @@ internal object EInkDialogs {
                     ViewGroup.LayoutParams.MATCH_PARENT,
                     ViewGroup.LayoutParams.WRAP_CONTENT,
                 ).apply {
-                    topMargin = context.dp(16)
+                    topMargin = context.dp(24)
                 },
             )
         }
@@ -313,13 +332,13 @@ internal object EInkDialogs {
         isFocusable = true
         stateListAnimator = null
         elevation = 0f
-        val minH = dp(38)
-        val minW = dp(48)
+        val minH = dp(42)
+        val minW = dp(68)
         minHeight = minH
         minimumHeight = minH
         minWidth = minW
         minimumWidth = minW
-        setPadding(dp(16), dp(8), dp(16), dp(8))
+        setPadding(dp(20), dp(8), dp(20), dp(8))
         setBackgroundResource(backgroundRes)
     }
 

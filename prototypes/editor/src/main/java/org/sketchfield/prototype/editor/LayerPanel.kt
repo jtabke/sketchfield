@@ -1,6 +1,6 @@
 package org.sketchfield.prototype.editor
 
-import android.app.AlertDialog
+import android.app.Dialog
 import android.content.Context
 import android.os.Build
 import android.text.InputFilter
@@ -14,7 +14,6 @@ import android.widget.EditText
 import android.widget.ImageButton
 import android.widget.LinearLayout
 import android.widget.ListView
-import android.widget.PopupMenu
 import android.widget.SeekBar
 import android.widget.TextView
 import kotlin.math.roundToInt
@@ -36,8 +35,8 @@ internal class LayerPanel(
     private var stack = document.layers
     private var active = document.activeLayerId
     private var syncingOpacity = false
-    private var child: AlertDialog? = null
-    private var rowMenu: PopupMenu? = null
+    private var child: Dialog? = null
+    private var rowMenu: EInkMenu? = null
 
     init {
         orientation = VERTICAL
@@ -121,65 +120,79 @@ internal class LayerPanel(
         if (layer.opacity != target) edit { it.setLayerOpacity(layer.id, target) }
     }
 
-    private fun showPrompt(prompt: AlertDialog) {
+    private fun trackPrompt(prompt: Dialog) {
         child = prompt
         prompt.setOnDismissListener {
             if (child === prompt) child = null
         }
-        prompt.show()
     }
 
     private fun name(title: Int, initial: String, accept: (String) -> Unit) {
-        val entry = EditText(context).apply {
+        val entry = EInkDialogs.styleInput(context, EditText(context)).apply {
             setSingleLine()
             setText(initial)
             setSelectAllOnFocus(true)
             filters = arrayOf(InputFilter.LengthFilter(DocumentLayer.NAME_LIMIT))
         }
-        val prompt = AlertDialog.Builder(context).setTitle(title).setView(entry)
-            .setNegativeButton(android.R.string.cancel, null).setPositiveButton(android.R.string.ok, null).create()
+        var dialogRef: Dialog? = null
+        val prompt = EInkDialogs.show(
+            context = context,
+            title = context.getString(title),
+            contentView = entry,
+            positiveText = context.getString(android.R.string.ok),
+            dismissOnPositive = false,
+            onPositive = {
+                val value = DocumentLayer.validName(entry.text.toString())
+                if (value == null) entry.error = context.getString(R.string.layer_name_required)
+                else {
+                    dialogRef?.dismiss()
+                    accept(value)
+                }
+            },
+            negativeText = context.getString(android.R.string.cancel),
+        )
+        dialogRef = prompt
         prompt.window?.setSoftInputMode(WindowManager.LayoutParams.SOFT_INPUT_STATE_ALWAYS_VISIBLE)
-        showPrompt(prompt)
+        trackPrompt(prompt)
         entry.requestFocus()
         entry.selectAll()
-        prompt.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener {
-            val value = DocumentLayer.validName(entry.text.toString())
-            if (value == null) entry.error = context.getString(R.string.layer_name_required)
-            else { prompt.dismiss(); accept(value) }
-        }
     }
 
     private fun actions(anchor: View, layer: DocumentLayer) {
         val index = stack.indexOfFirst { it.id == layer.id }
         if (index < 0) return
-        val popup = PopupMenu(context, anchor).apply {
-            fun action(label: Int, enabled: Boolean = true, run: () -> Unit) {
-                menu.add(label).apply {
-                    isEnabled = enabled
-                    setOnMenuItemClickListener { run(); true }
+        var handle: EInkMenu? = null
+        handle = EInkMenu.show(context, anchor, onDismiss = {
+            if (rowMenu === handle) rowMenu = null
+        }) {
+            item(R.string.layer_rename) {
+                post {
+                    if (isAttachedToWindow) name(R.string.layer_rename, layer.name) { value -> edit { it.renameLayer(layer.id, value) } }
                 }
             }
-            action(R.string.layer_rename) { post {
-                if (isAttachedToWindow) name(R.string.layer_rename, layer.name) { value -> edit { it.renameLayer(layer.id, value) } }
-            } }
-            action(R.string.layer_up, index < stack.lastIndex) { edit { it.moveLayer(layer.id, 1) } }
-            action(R.string.layer_down, index > 0) { edit { it.moveLayer(layer.id, -1) } }
-            action(R.string.layer_delete, !layer.locked && stack.size > 1) { post {
-                if (isAttachedToWindow) confirmDelete(layer)
-            } }
+            divider()
+            item(R.string.layer_up, enabled = index < stack.lastIndex) { edit { it.moveLayer(layer.id, 1) } }
+            item(R.string.layer_down, enabled = index > 0) { edit { it.moveLayer(layer.id, -1) } }
+            divider()
+            item(R.string.layer_delete, enabled = !layer.locked && stack.size > 1, destructive = true) {
+                post {
+                    if (isAttachedToWindow) confirmDelete(layer)
+                }
+            }
         }
-        rowMenu = popup
-        popup.setOnDismissListener {
-            if (rowMenu === popup) rowMenu = null
-        }
-        popup.show()
+        rowMenu = handle
     }
 
     private fun confirmDelete(layer: DocumentLayer) {
-        showPrompt(AlertDialog.Builder(context).setTitle(R.string.layer_delete)
-            .setMessage(context.getString(R.string.layer_delete_question, layer.name))
-            .setNegativeButton(android.R.string.cancel, null)
-            .setPositiveButton(R.string.layer_delete) { _, _ -> edit { it.deleteLayer(layer.id) } }.create())
+        val prompt = EInkDialogs.show(
+            context = context,
+            title = context.getString(R.string.layer_delete),
+            message = context.getString(R.string.layer_delete_question, layer.name),
+            positiveText = context.getString(R.string.layer_delete),
+            onPositive = { edit { it.deleteLayer(layer.id) } },
+            negativeText = context.getString(android.R.string.cancel),
+        )
+        trackPrompt(prompt)
     }
 
     private fun ImageButton.control(icon: Int, label: Int, layer: DocumentLayer, onClick: (View) -> Unit) {
@@ -199,6 +212,7 @@ internal class LayerPanel(
             val row = convertView ?: LayoutInflater.from(context).inflate(R.layout.layer_item, parent, false)
             val layer = getItem(position)
             val selected = layer.id == active
+            row.setBackgroundResource(if (selected) R.drawable.layer_row_active else 0)
             row.findViewById<View>(R.id.layer_active_mark).visibility = if (selected) VISIBLE else INVISIBLE
             row.findViewById<Button>(R.id.layer_select).apply {
                 text = layer.name

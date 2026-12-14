@@ -2,8 +2,8 @@
     <string name="layers_title">Layers</string>
     <string name="layer_new">New layer</string>
     <string name="layer_close">Close Layers</string>
-    <dimen name="layer_popover_width">304dp</dimen>
-    <dimen name="layer_popover_height">304dp</dimen>
+    <dimen name="layer_popover_width">316dp</dimen>
+    <dimen name="layer_popover_height">348dp</dimen>
     <dimen name="layer_popover_gap">4dp</dimen>
     <string name="layer_opacity">Opacity</string>
     <string name="layer_opacity_value">Opacity: %1$d%%</string>

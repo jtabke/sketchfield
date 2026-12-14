@@ -1,0 +1,23 @@
+<selector xmlns:android="http://schemas.android.com/apk/res/android">
+    <item android:state_enabled="false">
+        <shape android:shape="oval">
+            <size android:width="20dp" android:height="20dp" />
+            <solid android:color="@color/editor_surface_subtle" />
+            <stroke android:width="2dp" android:color="@color/editor_disabled" />
+        </shape>
+    </item>
+    <item android:state_pressed="true">
+        <shape android:shape="oval">
+            <size android:width="22dp" android:height="22dp" />
+            <solid android:color="@color/editor_ink" />
+            <stroke android:width="2dp" android:color="@color/editor_paper" />
+        </shape>
+    </item>
+    <item>
+        <shape android:shape="oval">
+            <size android:width="20dp" android:height="20dp" />
+            <solid android:color="@color/editor_paper" />
+            <stroke android:width="2.5dp" android:color="@color/editor_ink" />
+        </shape>
+    </item>
+</selector>

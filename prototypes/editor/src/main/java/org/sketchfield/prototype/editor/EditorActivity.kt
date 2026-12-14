@@ -13,7 +13,6 @@ import android.net.Uri
 import android.os.Bundle
 import android.os.Build
 import android.view.Gravity
-import android.view.Menu
 import android.view.MotionEvent
 import android.view.View
 import android.view.ViewTreeObserver
@@ -23,7 +22,6 @@ import android.widget.EditText
 import android.widget.FrameLayout
 import android.widget.ImageButton
 import android.widget.LinearLayout
-import android.widget.PopupMenu
 import android.widget.PopupWindow
 import android.widget.TextView
 import android.widget.Toast
@@ -82,6 +80,8 @@ open class EditorActivity : Activity() {
     private lateinit var selectionDone: View
     private lateinit var sheetHost: FrameLayout
     private lateinit var modeHintChip: TextView
+    private lateinit var toastPill: TextView
+    private val hideToastPill = Runnable { if (::toastPill.isInitialized) toastPill.visibility = View.GONE }
     private lateinit var floatingSelectionPill: LinearLayout
     private lateinit var floatingEdit: TextView
     private lateinit var floatingDup: TextView
@@ -112,6 +112,7 @@ open class EditorActivity : Activity() {
     private var namedViewPending = true
     private var layerPanel: LayerPanel? = null
     private var layerPopup: PopupWindow? = null
+    private var activeMenu: EInkMenu? = null
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -146,6 +147,7 @@ open class EditorActivity : Activity() {
         selectionDone = findViewById(R.id.selection_done)
         sheetHost = findViewById(R.id.sheet_host)
         modeHintChip = findViewById(R.id.mode_hint_chip)
+        toastPill = findViewById(R.id.editor_toast_pill)
         floatingSelectionPill = findViewById(R.id.floating_selection_pill)
         floatingEdit = findViewById(R.id.floating_edit)
         floatingDup = findViewById(R.id.floating_dup)
@@ -241,170 +243,142 @@ open class EditorActivity : Activity() {
         findViewById<View>(R.id.more).setOnClickListener(::showMenu)
         if (namedSketch != null) (sheet as? EditorSheet)?.enableNamedInk()
         sheet.page.commitEdit = ::edit
-        sheet.page.onLayerBlocked = { Toast.makeText(this, R.string.layer_not_editable, Toast.LENGTH_SHORT).show() }
+        sheet.page.onLayerBlocked = { showNotice(R.string.layer_not_editable) }
         toolbar.onRetry = { attachment?.retry() }
         undo.setOnClickListener { history(StrokeDocument::undo) }
     }
 
     private fun showMenu(anchor: View) {
         val editor = attachment ?: return
-        val popup = PopupMenu(this, anchor)
-        with(popup.menu) {
+        showSheetMenu(anchor) {
             val sketch = namedSketch
             if (sketch == null) {
-                add(R.string.redo).apply {
-                    isEnabled = editor.document?.canRedo == true
-                    setOnMenuItemClickListener { history(StrokeDocument::redo); true }
+                item(R.string.redo, enabled = editor.document?.canRedo == true) {
+                    history(StrokeDocument::redo)
                 }
             } else {
-                add(R.string.overview).apply {
-                    isEnabled = overview.isEnabled
-                    setOnMenuItemClickListener { sheet.overview(); true }
-                }
-                addSubMenu(R.string.saved_views).apply {
-                    val saved = app.sketchbook.bookmarks(sketch)
-                    add(R.string.save_current_view).setOnMenuItemClickListener {
-                        promptSaveBookmark(sketch)
-                        true
-                    }
+                section(R.string.menu_section_canvas)
+                item(R.string.overview, enabled = overview.isEnabled) { sheet.overview() }
+                val saved = app.sketchbook.bookmarks(sketch)
+                subMenu(
+                    labelRes = R.string.saved_views,
+                    detail = if (saved.isNotEmpty()) saved.size.toString() else null,
+                ) {
+                    item(R.string.save_current_view) { promptSaveBookmark(sketch) }
+                    if (saved.isNotEmpty()) divider()
                     for (bm in saved) {
-                        add(bm.name).setOnMenuItemClickListener {
+                        item(bm.name) {
                             sheet.cancelGesture()
                             if (sheet.page.restoreCenter(bm.center)) sheet.page.redraw()
-                            true
                         }
                     }
                     if (saved.isNotEmpty()) {
-                        add(R.string.delete_saved_view).setOnMenuItemClickListener {
-                            promptDeleteBookmark(sketch)
-                            true
+                        divider()
+                        item(R.string.delete_saved_view, destructive = true) { promptDeleteBookmark(sketch) }
+                    }
+                }
+                val gridLabels = listOf(
+                    PaperGrid.NONE to R.string.grid_none,
+                    PaperGrid.DOTS to R.string.grid_dots,
+                    PaperGrid.SQUARE to R.string.grid_square,
+                    PaperGrid.LINED to R.string.grid_lined,
+                    PaperGrid.ISOMETRIC to R.string.grid_isometric,
+                )
+                val activeGridLabel = gridLabels.firstOrNull { it.first == sheet.page.paperGrid }?.second
+                subMenu(
+                    labelRes = R.string.paper_grid,
+                    detail = activeGridLabel?.let(::getText),
+                ) {
+                    for ((grid, label) in gridLabels) {
+                        item(label, checked = sheet.page.paperGrid == grid) {
+                            sheet.page.paperGrid = grid
+                            app.sketchbook.setPaperGrid(sketch, grid)
                         }
                     }
                 }
-                addSubMenu(R.string.paper_grid).apply {
-                    for ((grid, label) in listOf(
-                        PaperGrid.NONE to R.string.grid_none,
-                        PaperGrid.DOTS to R.string.grid_dots,
-                        PaperGrid.SQUARE to R.string.grid_square,
-                        PaperGrid.LINED to R.string.grid_lined,
-                        PaperGrid.ISOMETRIC to R.string.grid_isometric,
-                    )) {
-                        add(GRID_OPTIONS, Menu.NONE, Menu.NONE, label).apply {
-                            isChecked = sheet.page.paperGrid == grid
-                            setOnMenuItemClickListener {
-                                sheet.page.paperGrid = grid
-                                app.sketchbook.setPaperGrid(sketch, grid)
-                                true
-                            }
-                        }
-                    }
-                    setGroupCheckable(GRID_OPTIONS, true, true)
-                }
-                add(if (railOnRight) R.string.editor_rail_to_left else R.string.editor_rail_to_right).setOnMenuItemClickListener {
+                item(if (railOnRight) R.string.editor_rail_to_left else R.string.editor_rail_to_right) {
                     railOnRight = !railOnRight
                     toolPreferences.edit().putBoolean(RAIL_ON_RIGHT, railOnRight).apply()
                     applyRailSide()
-                    true
                 }
-                add(R.string.sketchbook_return).setOnMenuItemClickListener { returnToSketchbook(); true }
+                item(R.string.sketchbook_return) { returnToSketchbook() }
             }
             if (trial == null) {
                 val doc = editor.document
                 if (doc != null) {
+                    divider()
+                    section(R.string.menu_section_insert)
                     val ready = picker == 0 && !loadingImage
-                    add(R.string.image_paste).apply {
-                        isEnabled = ready
-                        setOnMenuItemClickListener { pasteImage(); true }
-                    }
-                    add(R.string.image_insert).apply {
-                        isEnabled = ready
-                        setOnMenuItemClickListener { pick(INSERT_IMAGE); true }
-                    }
+                    item(R.string.image_paste, enabled = ready) { pasteImage() }
+                    item(R.string.image_insert, enabled = ready) { pick(INSERT_IMAGE) }
                     val editing = sheet.page.imageSelection.enabled
                     if (doc.hasImages || editing) {
-                        add(if (editing) R.string.image_done else R.string.image_edit).setOnMenuItemClickListener {
+                        item(if (editing) R.string.image_done else R.string.image_edit) {
                             setImageMode(!editing)
                             if (!editing) message(R.string.image_edit_help)
-                            true
                         }
                     }
                     val selected = sheet.page.imageSelection.selected(doc)
-                    if (selected != null) add(R.string.image_delete).setOnMenuItemClickListener {
-                        history { it.deleteImage(selected.id) }; true
+                    if (selected != null) {
+                        item(R.string.image_delete, destructive = true) { history { it.deleteImage(selected.id) } }
                     }
                     if (SketchClipboard.hasContent && doc.canEditActive) {
-                        add(R.string.selection_paste_menu).setOnMenuItemClickListener {
-                            pasteFromClipboard()
-                            true
-                        }
+                        item(R.string.selection_paste_menu) { pasteFromClipboard() }
                     }
                     if (sheet.page.strokeSelection.enabled && sheet.page.strokeSelection.hasSelection) {
+                        divider()
+                        section(R.string.menu_section_selection)
                         val ids = sheet.page.strokeSelection.selected.toSet()
-                        add(R.string.selection_duplicate).setOnMenuItemClickListener {
+                        item(R.string.selection_duplicate) {
                             var copied: List<Long> = emptyList()
                             history { copied = it.duplicateStrokes(ids, 24.0, 24.0).map { s -> s.id } }
                             if (copied.isNotEmpty()) sheet.page.strokeSelection.setSelection(copied)
-                            true
                         }
-                        add(R.string.selection_restyle).setOnMenuItemClickListener {
+                        item(R.string.selection_restyle) {
                             history { it.restyleStrokes(ids, color = sheet.page.inkColor, size = sheet.page.penSize) }
-                            true
                         }
                         val layerTargets = doc.layers.filter { it.id != doc.activeLayerId && it.visible && !it.locked }
                         if (layerTargets.isNotEmpty()) {
-                            add(R.string.selection_move_layer).setOnMenuItemClickListener {
-                                promptMoveSelectionToLayer(ids, layerTargets)
-                                true
-                            }
+                            item(R.string.selection_move_layer) { promptMoveSelectionToLayer(ids, layerTargets) }
                         }
-                        add(R.string.selection_delete).setOnMenuItemClickListener {
+                        item(R.string.selection_delete, destructive = true) {
                             history { it.deleteStrokes(ids) }
                             sheet.page.strokeSelection.clearSelection()
-                            true
                         }
-                        add(R.string.selection_clear).setOnMenuItemClickListener {
+                        item(R.string.selection_clear) {
                             sheet.page.strokeSelection.clearSelection()
-                            true
                         }
                     }
                 }
+                divider()
                 val transfers = app.backups
                 val revision = editor.document?.revision?.takeIf { editor.status == Status.SAVED }
                 val ready = !transfers.busy && picker == 0
-                if (sketch == null) add(R.string.backup_heading).isEnabled = false
-                add(revision?.let { getString(R.string.export_saved, it) } ?: getString(R.string.export_disabled)).apply {
-                    isEnabled = ready && revision != null
-                    setOnMenuItemClickListener { pick(EXPORT, revision); true }
-                }
+                if (sketch == null) note(R.string.backup_heading) else section(R.string.menu_section_export)
+                item(
+                    label = revision?.let { getString(R.string.export_saved, it) } ?: getString(R.string.export_disabled),
+                    enabled = ready && revision != null,
+                ) { pick(EXPORT, revision) }
                 if (sketch != null) {
-                    add(R.string.export_view_png).apply {
-                        isEnabled = ready && revision != null
-                        setOnMenuItemClickListener { pick(EXPORT_PNG, revision); true }
-                    }
-                    add(R.string.export_svg).apply {
-                        isEnabled = ready && revision != null
-                        setOnMenuItemClickListener { pick(EXPORT_SVG, revision); true }
-                    }
-                    add(R.string.export_view_pdf).apply {
-                        isEnabled = ready && revision != null
-                        setOnMenuItemClickListener { pick(EXPORT_PDF, revision); true }
-                    }
+                    item(R.string.export_view_png, enabled = ready && revision != null) { pick(EXPORT_PNG, revision) }
+                    item(R.string.export_svg, enabled = ready && revision != null) { pick(EXPORT_SVG, revision) }
+                    item(R.string.export_view_pdf, enabled = ready && revision != null) { pick(EXPORT_PDF, revision) }
                 } else {
                     if (slot == Sheet.ORIGINAL) {
-                        add(R.string.restore_copy).apply {
-                            isEnabled = ready
-                            setOnMenuItemClickListener { pick(RESTORE); true }
+                        item(R.string.restore_copy, enabled = ready) { pick(RESTORE) }
+                        item(R.string.open_copy, enabled = ready) {
+                            startActivity(Intent(this@EditorActivity, RecoveredActivity::class.java))
                         }
-                        add(R.string.open_copy).apply {
-                            isEnabled = ready
-                            setOnMenuItemClickListener { startActivity(Intent(this@EditorActivity, RecoveredActivity::class.java)); true }
-                        }
-                    } else add(R.string.back_to_original).setOnMenuItemClickListener { finish(); true }
+                    } else {
+                        item(R.string.back_to_original) { finish() }
+                    }
                 }
-                transfers.notice?.let { add(it).isEnabled = false }
+                transfers.notice?.let {
+                    divider()
+                    note(it)
+                }
             }
         }
-        showSheetPopup(popup)
     }
 
     private fun promptSaveBookmark(sketch: Sketchbook.Entry) {
@@ -493,76 +467,76 @@ open class EditorActivity : Activity() {
         layerPopup = popup
         layers.isActivated = true
         sheet.menuVisible(true)
-        popup.showAsDropDown(layers, 0, gap, Gravity.START)
+        val anchorLoc = IntArray(2)
+        layers.getLocationInWindow(anchorLoc)
+        val screenW = resources.displayMetrics.widthPixels
+        val edge = dp(12)
+        val x = (anchorLoc[0] + layers.width - width).coerceIn(edge, (screenW - edge - width).coerceAtLeast(edge))
+        val y = anchorLoc[1] + layers.height + gap
+        popup.showAtLocation(layers, Gravity.NO_GRAVITY, x, y)
     }
 
     private fun closeLayers() { layerPopup?.dismiss() }
 
     private fun showToolMenu(anchor: View) {
         if (!drawingTool.isEnabled || namedSketch == null || attachment?.document == null) return
-        val popup = PopupMenu(this, anchor)
-        addNibTools(popup.menu)
-        showSheetPopup(popup)
+        showSheetMenu(anchor) { addNibTools(this) }
     }
 
-    private fun showSheetPopup(popup: PopupMenu) {
-        popup.setOnDismissListener { sheet.menuVisible(false) }
+    private fun showSheetMenu(anchor: View, build: EInkMenu.Builder.() -> Unit) {
+        activeMenu?.dismiss()
         sheet.menuVisible(true)
-        popup.show()
+        var handle: EInkMenu? = null
+        handle = EInkMenu.show(this, anchor, onDismiss = {
+            if (activeMenu === handle) {
+                activeMenu = null
+                sheet.menuVisible(false)
+            }
+        }, build = build)
+        activeMenu = handle
     }
 
-    private fun addNibTools(menu: Menu) {
+    private fun addNibTools(menu: EInkMenu.Builder) {
         val page = sheet.page
         for (label in listOf(R.string.sketchbook_pen, R.string.sketchbook_line, R.string.tool_text,
             R.string.sketchbook_lasso, R.string.sketchbook_eraser, R.string.sketchbook_partial_erase)) {
-            menu.add(NIB_TOOLS, Menu.NONE, Menu.NONE, label).apply {
-                isChecked = when (label) {
-                    R.string.sketchbook_lasso -> page.strokeSelection.enabled
-                    R.string.sketchbook_eraser -> page.eraseWithNib
-                    R.string.sketchbook_line -> page.lineTool
-                    R.string.tool_text -> page.textTool
-                    R.string.sketchbook_partial_erase -> page.partialErase
-                    else -> !page.strokeSelection.enabled && !page.eraseWithNib && !page.lineTool && !page.textTool && !page.partialErase
-                }
-                setOnMenuItemClickListener {
-                    val lasso = label == R.string.sketchbook_lasso
-                    page.strokeSelection.setEnabled(lasso)
-                    page.eraseWithNib = label == R.string.sketchbook_eraser
-                    page.lineTool = label == R.string.sketchbook_line
-                    page.textTool = label == R.string.tool_text
-                    page.partialErase = label == R.string.sketchbook_partial_erase
-                    updateInkStrip()
-                    sheet.inkSettingsChanged()
-                    true
-                }
+            val isChecked = when (label) {
+                R.string.sketchbook_lasso -> page.strokeSelection.enabled
+                R.string.sketchbook_eraser -> page.eraseWithNib
+                R.string.sketchbook_line -> page.lineTool
+                R.string.tool_text -> page.textTool
+                R.string.sketchbook_partial_erase -> page.partialErase
+                else -> !page.strokeSelection.enabled && !page.eraseWithNib && !page.lineTool && !page.textTool && !page.partialErase
             }
-        }
-        menu.setGroupCheckable(NIB_TOOLS, true, true)
-        menu.add(R.string.sketchbook_shape_hold).apply {
-            isCheckable = true
-            isChecked = page.recognizeShapes
-            setOnMenuItemClickListener {
-                page.recognizeShapes = !page.recognizeShapes
+            menu.item(label, checked = isChecked) {
+                val lasso = label == R.string.sketchbook_lasso
+                page.strokeSelection.setEnabled(lasso)
+                page.eraseWithNib = label == R.string.sketchbook_eraser
+                page.lineTool = label == R.string.sketchbook_line
+                page.textTool = label == R.string.tool_text
+                page.partialErase = label == R.string.sketchbook_partial_erase
                 updateInkStrip()
-                true
+                sheet.inkSettingsChanged()
             }
         }
-        menu.addSubMenu(R.string.editor_stylus_button).apply {
-            for ((action, label) in listOf(
-                EditorPage.StylusButtonAction.ERASER to R.string.editor_stylus_button_eraser,
-                EditorPage.StylusButtonAction.PARTIAL_ERASER to R.string.editor_stylus_button_partial,
-                EditorPage.StylusButtonAction.LASSO to R.string.editor_stylus_button_lasso,
-            )) {
-                add(STYLUS_BUTTON_GROUP, Menu.NONE, Menu.NONE, label).apply {
-                    isChecked = page.stylusButtonAction == action
-                    setOnMenuItemClickListener {
-                        page.stylusButtonAction = action
-                        toolPreferences.edit().putInt(STYLUS_BUTTON, action.wire).apply()
-                        true
-                    }
+        menu.divider()
+        menu.item(R.string.sketchbook_shape_hold, checked = page.recognizeShapes) {
+            page.recognizeShapes = !page.recognizeShapes
+            updateInkStrip()
+        }
+        val stylusOptions = listOf(
+            EditorPage.StylusButtonAction.ERASER to R.string.editor_stylus_button_eraser,
+            EditorPage.StylusButtonAction.PARTIAL_ERASER to R.string.editor_stylus_button_partial,
+            EditorPage.StylusButtonAction.LASSO to R.string.editor_stylus_button_lasso,
+        )
+        val activeStylusLabel = stylusOptions.firstOrNull { it.first == page.stylusButtonAction }?.second
+        menu.subMenu(R.string.editor_stylus_button, detail = activeStylusLabel?.let(::getText)) {
+            for ((action, label) in stylusOptions) {
+                item(label, checked = page.stylusButtonAction == action) {
+                    page.stylusButtonAction = action
+                    toolPreferences.edit().putInt(STYLUS_BUTTON, action.wire).apply()
                 }
             }
-            setGroupCheckable(STYLUS_BUTTON_GROUP, true, true)
         }
     }
 
@@ -708,7 +682,7 @@ open class EditorActivity : Activity() {
             page.strokeSelection.setSelection(pasted)
             updateInkStrip()
             sheet.inkSettingsChanged()
-            Toast.makeText(this, getString(R.string.selection_pasted, pasted.size), Toast.LENGTH_SHORT).show()
+            showNotice(getString(R.string.selection_pasted, pasted.size))
         }
     }
 
@@ -808,7 +782,7 @@ open class EditorActivity : Activity() {
             val doc = sheet.page.document ?: return@setOnClickListener
             val strokes = sheet.page.strokeSelection.activeStrokes(doc)
             if (SketchClipboard.copy(strokes)) {
-                Toast.makeText(this, getString(R.string.selection_copied, strokes.size), Toast.LENGTH_SHORT).show()
+                showNotice(getString(R.string.selection_copied, strokes.size))
                 updateSelectionBar()
             }
         }
@@ -1192,7 +1166,7 @@ open class EditorActivity : Activity() {
                 toolPreferences.edit().putInt("${QUICK_COLOR_PREFIX}$slotIndex", color.wire).apply()
                 updateInkStrip()
                 val label = getString(colors.getValue(color))
-                Toast.makeText(this, getString(R.string.editor_quick_color_pinned, label), Toast.LENGTH_SHORT).show()
+                showNotice(getString(R.string.editor_quick_color_pinned, label))
                 true
             }
         }
@@ -1321,7 +1295,20 @@ open class EditorActivity : Activity() {
         inkColor.tooltipText = inkColor.contentDescription
     }
 
-    private fun message(label: Int) = Toast.makeText(this, label, Toast.LENGTH_LONG).show()
+    private fun showNotice(text: CharSequence, durationMs: Long = 2200L) {
+        if (!::toastPill.isInitialized) {
+            Toast.makeText(this, text, Toast.LENGTH_SHORT).show()
+            return
+        }
+        toastPill.removeCallbacks(hideToastPill)
+        toastPill.text = text
+        toastPill.visibility = View.VISIBLE
+        toastPill.postDelayed(hideToastPill, durationMs)
+    }
+
+    private fun showNotice(label: Int, durationMs: Long = 2200L) = showNotice(getText(label), durationMs)
+
+    private fun message(label: Int) = showNotice(label, 3000L)
 
     private fun checkImageDestination(doc: StrokeDocument?, layerId: Long): Boolean {
         val layer = doc?.layer(layerId)
@@ -1524,7 +1511,7 @@ open class EditorActivity : Activity() {
 
     private fun edit(change: (StrokeDocument) -> Unit) {
         if (attachment?.edit(change) == EditResult.REFUSED) {
-            Toast.makeText(this, R.string.dispatch_edit_refused, Toast.LENGTH_SHORT).show()
+            showNotice(R.string.dispatch_edit_refused)
         }
     }
 
@@ -1587,12 +1574,13 @@ open class EditorActivity : Activity() {
     }
 
     internal fun returnToSketchbook() {
+        if (activeMenu != null) { activeMenu?.dismiss(); return }
         if (::inkPopover.isInitialized && inkPopover.dismiss()) return
         if (::viewPopover.isInitialized && viewPopover.dismiss()) return
         if (focusMode) { setFocusMode(false); return }
         val sketch = namedSketch
         if (sketch != null && picker != 0) {
-            Toast.makeText(this, R.string.sketchbook_wait_picker, Toast.LENGTH_SHORT).show()
+            showNotice(R.string.sketchbook_wait_picker)
             return
         }
         val editor = attachment
@@ -1611,7 +1599,7 @@ open class EditorActivity : Activity() {
                 Status.SAVE_FAILED, Status.STROKE_LIMIT -> R.string.sketchbook_wait_retry
                 else -> R.string.sketchbook_wait_saved
             }
-            Toast.makeText(this, message, Toast.LENGTH_SHORT).show()
+            showNotice(message)
         }
     }
 
@@ -1636,6 +1624,12 @@ open class EditorActivity : Activity() {
     }
 
     override fun onPause() {
+        if (::toastPill.isInitialized) {
+            toastPill.removeCallbacks(hideToastPill)
+            toastPill.visibility = View.GONE
+        }
+        activeMenu?.dismiss()
+        activeMenu = null
         closeLayers()
         if (::inkPopover.isInitialized) inkPopover.dismiss()
         if (::viewPopover.isInitialized) viewPopover.dismiss()
@@ -1658,9 +1652,6 @@ open class EditorActivity : Activity() {
 
     private companion object {
         const val NIB_ERASER = "eraseWithNib"
-        const val NIB_TOOLS = 1
-        const val GRID_OPTIONS = 2
-        const val STYLUS_BUTTON_GROUP = 3
         const val LINE_TOOL = "lineTool"
         const val PARTIAL_ERASE = "partialErase"
         const val PEN_SIZE = "penSize"

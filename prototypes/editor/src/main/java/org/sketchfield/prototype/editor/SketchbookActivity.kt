@@ -29,7 +29,6 @@ import android.widget.GridView
 import android.widget.ImageView
 import android.widget.LinearLayout
 import android.widget.ListView
-import android.widget.PopupMenu
 import android.widget.TextView
 import java.util.UUID
 import kotlin.math.roundToInt
@@ -74,6 +73,7 @@ class SketchbookActivity : Activity() {
     private var listing: Sketchbook.Listing? = null
     private var moving: Dialog? = null
     private var naming: Dialog? = null
+    private var activeMenu: EInkMenu? = null
     private var pendingRestoreTitle: String? = null
     private var pendingRestoreFolder: UUID? = null
     private var visit = 0
@@ -160,32 +160,32 @@ class SketchbookActivity : Activity() {
         list.itemsCanFocus = true
     }
 
+    private fun openMenu(anchor: View, build: EInkMenu.Builder.() -> Unit) {
+        activeMenu?.dismiss()
+        var handle: EInkMenu? = null
+        handle = EInkMenu.show(this, anchor, onDismiss = {
+            if (activeMenu === handle) activeMenu = null
+        }, build = build)
+        activeMenu = handle
+    }
+
     private fun showMenu(anchor: View) {
-        PopupMenu(this, anchor).apply {
-            menu.add(R.string.sketchbook_new_folder).apply {
-                isEnabled = ready && pendingRestoreTitle == null
-                setOnMenuItemClickListener {
-                    newFolder(folder)
-                    true
-                }
+        openMenu(anchor) {
+            item(R.string.sketchbook_new_folder, enabled = ready && pendingRestoreTitle == null) {
+                newFolder(folder)
             }
-            menu.add(R.string.sketchbook_restore).apply {
-                isEnabled = ready && pendingRestoreTitle == null
-                setOnMenuItemClickListener {
-                    if (backups.busy) backups.report(getString(R.string.backup_busy))
-                    else nameSketch(R.string.sketchbook_restore_title, R.string.sketchbook_choose_file,
-                        explanation = getText(R.string.sketchbook_import_note), done = ::pickBackup)
-                    true
-                }
+            item(R.string.sketchbook_restore, enabled = ready && pendingRestoreTitle == null) {
+                if (backups.busy) backups.report(getString(R.string.backup_busy))
+                else nameSketch(R.string.sketchbook_restore_title, R.string.sketchbook_choose_file,
+                    explanation = getText(R.string.sketchbook_import_note), done = ::pickBackup)
             }
-            menu.add(R.string.sketchbook_open_original).setOnMenuItemClickListener {
+            divider()
+            item(R.string.sketchbook_open_original) {
                 // Ignore an in-flight New callback as soon as we leave the list.
                 ++visit
                 allowActions(false)
                 startActivity(Intent(this@SketchbookActivity, EditorActivity::class.java))
-                true
             }
-            show()
         }
     }
 
@@ -201,32 +201,26 @@ class SketchbookActivity : Activity() {
 
     private fun showSort(anchor: View) {
         if (!ready) return
-        PopupMenu(this, anchor).apply {
+        openMenu(anchor) {
             val options = listOf(Sketchbook.Order.RECENT, Sketchbook.Order.NAME_ASC, Sketchbook.Order.NAME_DESC)
-            for ((index, choice) in options.withIndex()) {
-                menu.add(1, index + 1, index, orderLabel(choice)).setOnMenuItemClickListener {
+            for (choice in options) {
+                item(orderLabel(choice), checked = choice == order) {
                     if (choice != order) {
                         order = choice
                         viewPrefs.edit().putString("order", order.name).apply()
                         updateSortDescription()
                         reload()
                     }
-                    true
                 }
             }
-            menu.setGroupCheckable(1, true, true)
-            menu.findItem(options.indexOf(order) + 1).isChecked = true
-            if (allDrawings) menu.add(2, 4, 3, R.string.sketchbook_group_project).apply {
-                isCheckable = true
-                isChecked = groupByProject
-                setOnMenuItemClickListener {
+            if (allDrawings) {
+                divider()
+                item(R.string.sketchbook_group_project, checked = groupByProject) {
                     groupByProject = !groupByProject
                     viewPrefs.edit().putBoolean("groupByProject", groupByProject).apply()
                     reload()
-                    true
                 }
             }
-            show()
         }
     }
 
@@ -257,14 +251,12 @@ class SketchbookActivity : Activity() {
     private fun showFolderMenu(anchor: View) {
         val data = listing ?: return
         if (!ready || pendingRestoreTitle != null) return
-        PopupMenu(this, anchor).apply {
+        openMenu(anchor) {
             for (destination in destinations(data)) {
-                menu.add(destination.title).setOnMenuItemClickListener {
+                item(destination.title) {
                     chooseDestination(destination)
-                    true
                 }
             }
-            show()
         }
     }
 
@@ -458,6 +450,8 @@ class SketchbookActivity : Activity() {
         searchInput.removeCallbacks(applySearch)
         backups.namedRestoreFinished -= onRestoreFinished
         previews.dropWaiting()
+        activeMenu?.dismiss()
+        activeMenu = null
         moving?.dismiss()
         moving = null
         naming?.dismiss()
@@ -708,24 +702,21 @@ class SketchbookActivity : Activity() {
     }
 
     private fun showFolderActions(anchor: View, item: SketchFolders.Folder) {
-        PopupMenu(this, anchor).apply {
-            menu.add(R.string.sketchbook_rename).setOnMenuItemClickListener {
+        openMenu(anchor) {
+            item(R.string.sketchbook_rename) {
                 nameSketch(R.string.sketchbook_rename_folder, R.string.sketchbook_rename, item.title,
                     validate = SketchFolders::validTitle) { title ->
                     changeRow(R.string.sketchbook_renaming, R.string.sketchbook_folder_failed,
                         start = { book.renameFolder(item, title, it) }) { reload() }
                 }
-                true
             }
-            menu.add(R.string.sketchbook_move_folder).apply {
-                isEnabled = folderMoveTargets(item).isNotEmpty()
-                setOnMenuItemClickListener { chooseFolderParent(item); true }
+            item(R.string.sketchbook_move_folder, enabled = folderMoveTargets(item).isNotEmpty()) {
+                chooseFolderParent(item)
             }
-            menu.add(R.string.sketchbook_delete_folder).setOnMenuItemClickListener {
+            divider()
+            item(R.string.sketchbook_delete_folder, destructive = true) {
                 confirmDeleteFolder(item)
-                true
             }
-            show()
         }
     }
 
@@ -797,36 +788,31 @@ class SketchbookActivity : Activity() {
     }
 
     private fun showRowActions(anchor: View, item: Sketchbook.Row) {
-        PopupMenu(this, anchor).apply {
-            menu.add(R.string.sketchbook_rename).setOnMenuItemClickListener {
+        openMenu(anchor) {
+            item(R.string.sketchbook_rename) {
                 nameSketch(R.string.sketchbook_rename_title, R.string.sketchbook_rename, item.entry.title) {
                     rename(item.entry, it)
                 }
-                true
             }
-            menu.add(R.string.sketchbook_duplicate).setOnMenuItemClickListener {
+            item(R.string.sketchbook_duplicate) {
                 val title = getString(R.string.sketchbook_copy_name, item.entry.title)
                     .take(Sketchbook.TITLE_LIMIT).trimEnd { it.isHighSurrogate() || it.isWhitespace() }
                 nameSketch(R.string.sketchbook_duplicate_title, R.string.sketchbook_make_copy, title) { name ->
                     changeRow(R.string.sketchbook_duplicating, R.string.sketchbook_duplicate_failed,
                         start = { book.duplicate(item.entry, name, it) }, complete = ::open)
                 }
-                true
             }
-            menu.add(R.string.sketchbook_move).apply {
-                isEnabled = listing?.folders?.isNotEmpty() == true || item.folder != null
-                setOnMenuItemClickListener { chooseFolder(item); true }
+            item(R.string.sketchbook_move, enabled = listing?.folders?.isNotEmpty() == true || item.folder != null) {
+                chooseFolder(item)
             }
-            menu.add(if (item.pinned) R.string.sketchbook_unpin else R.string.sketchbook_pin).setOnMenuItemClickListener {
+            item(if (item.pinned) R.string.sketchbook_unpin else R.string.sketchbook_pin) {
                 changeRow(R.string.sketchbook_updating_pin, R.string.sketchbook_pin_failed,
                     start = { book.setPinned(item.entry, !item.pinned, it) }) { reload() }
-                true
             }
-            menu.add(R.string.sketchbook_delete).setOnMenuItemClickListener {
+            divider()
+            item(R.string.sketchbook_delete, destructive = true) {
                 confirmDeleteSketch(item)
-                true
             }
-            show()
         }
     }
 

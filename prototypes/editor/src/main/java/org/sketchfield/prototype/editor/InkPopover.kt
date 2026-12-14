@@ -195,8 +195,10 @@ internal class InkPopover(private val content: FrameLayout, private val visible:
             id = R.id.ink_width_slider
             max = choices.lastIndex
             progress = choices.indexOf(selected)
-            progressTintList = ColorStateList.valueOf(ink)
-            thumbTintList = ColorStateList.valueOf(ink)
+            progressDrawable = context.getDrawable(R.drawable.eink_slider_track)
+            thumb = context.getDrawable(R.drawable.eink_slider_thumb)
+            splitTrack = false
+            thumbOffset = context.dp(10)
             tickMark = GradientDrawable().apply {
                 shape = GradientDrawable.OVAL
                 setSize(context.dp(4), context.dp(4))
@@ -220,8 +222,10 @@ internal class InkPopover(private val content: FrameLayout, private val visible:
             id = R.id.ink_width_scale_slider
             max = ((MAX_WIDTH_MULT - MIN_WIDTH_MULT) * 10f).roundToInt()
             progress = ((currentMult - MIN_WIDTH_MULT) * 10f).roundToInt().coerceIn(0, max)
-            progressTintList = ColorStateList.valueOf(ink)
-            thumbTintList = ColorStateList.valueOf(ink)
+            progressDrawable = context.getDrawable(R.drawable.eink_slider_track)
+            thumb = context.getDrawable(R.drawable.eink_slider_thumb)
+            splitTrack = false
+            thumbOffset = context.dp(10)
         }
         body.addView(fineSlider, LinearLayout.LayoutParams(-1, context.dp(40)))
 

@@ -1,5 +1,7 @@
-<shape xmlns:android="http://schemas.android.com/apk/res/android">
+<shape xmlns:android="http://schemas.android.com/apk/res/android"
+    android:shape="rectangle">
     <solid android:color="@color/editor_paper" />
-    <stroke android:width="2dp" android:color="@color/editor_ink" />
+    <stroke android:width="1.5dp" android:color="@color/editor_ink" />
+    <corners android:radius="12dp" />
     <padding android:left="2dp" android:top="2dp" android:right="2dp" android:bottom="2dp" />
 </shape>

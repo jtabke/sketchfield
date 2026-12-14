@@ -4,8 +4,9 @@
         android:layout_height="wrap_content"
         android:gravity="center_vertical"
         android:orientation="horizontal"
-        android:paddingStart="14dp"
-        android:paddingEnd="6dp">
+        android:paddingStart="16dp"
+        android:paddingEnd="4dp"
+        android:paddingVertical="4dp">
 
         <TextView
             style="@style/SketchbookShelfHeading"
@@ -26,7 +27,7 @@
     <View
         android:layout_width="match_parent"
         android:layout_height="1dp"
-        android:background="@color/editor_ink"
+        android:background="@color/editor_divider"
         android:importantForAccessibility="no" />
 
     <ListView
@@ -34,22 +35,27 @@
         android:layout_width="match_parent"
         android:layout_height="0dp"
         android:layout_weight="1"
+        android:clipToPadding="false"
         android:divider="@null"
-        android:paddingHorizontal="6dp" />
+        android:dividerHeight="4dp"
+        android:overScrollMode="never"
+        android:paddingHorizontal="8dp"
+        android:paddingVertical="6dp"
+        android:scrollbars="none" />
 
     <View
         android:layout_width="match_parent"
         android:layout_height="1dp"
-        android:background="@color/editor_ink"
+        android:background="@color/editor_divider"
         android:importantForAccessibility="no" />
 
     <LinearLayout
         android:layout_width="match_parent"
         android:layout_height="wrap_content"
         android:orientation="vertical"
-        android:paddingHorizontal="14dp"
-        android:paddingTop="6dp"
-        android:paddingBottom="2dp">
+        android:paddingHorizontal="16dp"
+        android:paddingTop="10dp"
+        android:paddingBottom="6dp">
 
         <TextView
             android:id="@+id/layer_opacity_label"
@@ -57,31 +63,38 @@
             android:layout_width="match_parent"
             android:layout_height="wrap_content"
             android:includeFontPadding="false"
-            android:textSize="14sp" />
+            android:textSize="13sp" />
 
         <SeekBar
             android:id="@+id/layer_opacity_slider"
             android:layout_width="match_parent"
-            android:layout_height="36dp"
+            android:layout_height="40dp"
             android:max="90"
             android:progress="90"
-            android:progressTint="@color/editor_ink"
-            android:thumbTint="@color/editor_ink" />
+            android:progressDrawable="@drawable/eink_slider_track"
+            android:splitTrack="false"
+            android:thumb="@drawable/eink_slider_thumb"
+            android:thumbOffset="10dp" />
     </LinearLayout>
 
     <View
         android:layout_width="match_parent"
         android:layout_height="1dp"
-        android:background="@color/editor_ink"
+        android:background="@color/editor_divider"
         android:importantForAccessibility="no" />
 
     <Button
         android:id="@+id/layer_add"
         style="@style/SketchbookControl"
-        android:layout_width="wrap_content"
+        android:layout_width="match_parent"
         android:layout_height="wrap_content"
-        android:layout_marginStart="6dp"
+        android:layout_marginHorizontal="10dp"
+        android:layout_marginVertical="8dp"
+        android:background="@drawable/editor_pill_background"
         android:drawablePadding="8dp"
         android:drawableStart="@drawable/ic_add"
+        android:gravity="start|center_vertical"
+        android:minHeight="44dp"
+        android:paddingHorizontal="14dp"
         android:text="@string/layer_new" />
 </merge>

@@ -332,13 +332,13 @@ internal object EInkDialogs {
         isFocusable = true
         stateListAnimator = null
         elevation = 0f
-        val minH = dp(42)
-        val minW = dp(68)
+        val minH = dp(48)
+        val minW = dp(72)
         minHeight = minH
         minimumHeight = minH
         minWidth = minW
         minimumWidth = minW
-        setPadding(dp(20), dp(8), dp(20), dp(8))
+        setPadding(dp(20), dp(10), dp(20), dp(10))
         setBackgroundResource(backgroundRes)
     }
 

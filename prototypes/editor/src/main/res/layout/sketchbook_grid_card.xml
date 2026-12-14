@@ -4,12 +4,12 @@
     android:layout_height="wrap_content"
     android:background="@drawable/sketchbook_card_background"
     android:orientation="vertical"
-    android:padding="10dp">
+    android:padding="12dp">
 
     <FrameLayout
         android:id="@+id/sketchbook_preview_box"
         android:layout_width="match_parent"
-        android:layout_height="138dp"
+        android:layout_height="148dp"
         android:background="@drawable/sketchbook_preview_frame"
         android:padding="1dp">
 

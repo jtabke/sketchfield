@@ -29,4 +29,8 @@
     <string name="hint_text_tool">Text · tap canvas to place, drag label to move</string>
     <string name="hint_lasso_tool">Lasso · circle strokes to select</string>
     <string name="hint_image_edit">Image · drag to move, corner to resize</string>
+    <string name="menu_section_canvas">Canvas</string>
+    <string name="menu_section_insert">Insert</string>
+    <string name="menu_section_selection">Selection</string>
+    <string name="menu_section_export">Export</string>
 </resources>

@@ -654,6 +654,27 @@
                         android:textFontWeight="600"
                         android:textSize="12sp" />
                 </LinearLayout>
+
+                <TextView
+                    android:id="@+id/editor_toast_pill"
+                    android:layout_width="wrap_content"
+                    android:layout_height="wrap_content"
+                    android:layout_gravity="bottom|center_horizontal"
+                    android:layout_marginHorizontal="24dp"
+                    android:layout_marginBottom="18dp"
+                    android:accessibilityLiveRegion="polite"
+                    android:background="@drawable/eink_pill_primary"
+                    android:clickable="false"
+                    android:focusable="false"
+                    android:fontFamily="@font/geist"
+                    android:gravity="center"
+                    android:minHeight="36dp"
+                    android:paddingHorizontal="16dp"
+                    android:paddingVertical="8dp"
+                    android:textColor="@color/editor_paper"
+                    android:textFontWeight="600"
+                    android:textSize="13sp"
+                    android:visibility="gone" />
             </FrameLayout>
         </LinearLayout>
 

@@ -1,10 +1,11 @@
 package org.sketchfield.prototype.editor
 
 import android.app.Activity
-import android.app.AlertDialog
+import android.app.Dialog
 import android.content.ActivityNotFoundException
 import android.content.Context
 import android.content.Intent
+import android.content.res.ColorStateList
 import android.graphics.Typeface
 import android.graphics.drawable.ColorDrawable
 import android.graphics.drawable.GradientDrawable
@@ -20,9 +21,11 @@ import android.view.ViewGroup
 import android.view.WindowManager
 import android.view.inputmethod.EditorInfo
 import android.view.inputmethod.InputMethodManager
+import android.widget.AbsListView
 import android.widget.ArrayAdapter
 import android.widget.Button
 import android.widget.EditText
+import android.widget.GridView
 import android.widget.HorizontalScrollView
 import android.widget.ImageView
 import android.widget.LinearLayout
@@ -49,6 +52,8 @@ class SketchbookActivity : Activity() {
     private lateinit var indexMode: View
     private lateinit var previewsMode: View
     private lateinit var list: ListView
+    private lateinit var grid: GridView
+    private val activeList: AbsListView get() = if (previewMode) grid else list
     private lateinit var status: TextView
     private lateinit var location: TextView
     private lateinit var up: View
@@ -68,8 +73,8 @@ class SketchbookActivity : Activity() {
     private var order = Sketchbook.Order.NAME_ASC
     private var groupByProject = false
     private var listing: Sketchbook.Listing? = null
-    private var moving: AlertDialog? = null
-    private var naming: AlertDialog? = null
+    private var moving: Dialog? = null
+    private var naming: Dialog? = null
     private var pendingRestoreTitle: String? = null
     private var pendingRestoreFolder: UUID? = null
     private var visit = 0
@@ -94,6 +99,7 @@ class SketchbookActivity : Activity() {
         indexMode = findViewById<View>(R.id.sketchbook_index).apply { setOnClickListener { setPreviews(false) } }
         previewsMode = findViewById<View>(R.id.sketchbook_previews).apply { setOnClickListener { setPreviews(true) } }
         list = findViewById(R.id.sketchbook_list)
+        grid = findViewById(R.id.sketchbook_grid)
         status = findViewById(R.id.sketchbook_status)
         location = findViewById(R.id.sketchbook_location)
         up = findViewById<View>(R.id.sketchbook_up).apply { setOnClickListener { goUp() } }
@@ -306,11 +312,9 @@ class SketchbookActivity : Activity() {
     private fun updateModes() {
         indexMode.isSelected = !previewMode
         previewsMode.isSelected = previewMode
-        if (previewMode) {
-            list.divider = null
-            list.dividerHeight = 0
-            list.setPadding(0, dp(6), 0, dp(12))
-        } else {
+        grid.visibility = if (previewMode) View.VISIBLE else View.GONE
+        list.visibility = if (previewMode) View.GONE else View.VISIBLE
+        if (!previewMode) {
             list.divider = ColorDrawable(getColor(R.color.editor_divider))
             list.dividerHeight = dp(1).coerceAtLeast(1)
             list.setPadding(0, 0, 0, dp(8))
@@ -319,11 +323,11 @@ class SketchbookActivity : Activity() {
 
     private fun setPreviews(enabled: Boolean) {
         if (!ready || previewMode == enabled) return
+        val anchor = captureList()
         previewMode = enabled
         viewPrefs.edit().putBoolean("previews", enabled).apply()
         updateModes()
         previews.dropWaiting()
-        val anchor = captureList()
         listing?.let { bindList(it.rows, anchor) }
     }
 
@@ -397,22 +401,33 @@ class SketchbookActivity : Activity() {
 
     private fun captureList(opened: UUID? = null): ListAnchor? {
         val rows = listing?.rows ?: return null
-        val first = list.firstVisiblePosition
+        val container = activeList
+        val first = container.firstVisiblePosition
         val key = opened?.let { "drawing:$it" }
-        if (key == null && list.childCount == 0) return null
+        if (key == null && container.childCount == 0) return null
         val openedIndex = if (key == null) -1 else rows.indexOfFirst { it.anchorKey() == key }
-        val child = list.getChildAt(openedIndex - first)
-        val offset = (child ?: if (opened == null) list.getChildAt(0) else null)?.top?.minus(list.paddingTop) ?: 0
+        val child = container.getChildAt(openedIndex - first)
+        val offset = (child ?: if (opened == null) container.getChildAt(0) else null)?.top?.minus(container.paddingTop) ?: 0
         return ListAnchor(key ?: rows.getOrNull(first)?.anchorKey(),
             if (child == null) first else openedIndex, offset)
     }
 
     private fun bindList(rows: List<Sketchbook.Item>, anchor: ListAnchor?) {
-        list.adapter = SketchRows(rows)
+        if (previewMode) {
+            list.adapter = null
+            grid.adapter = SketchRows(rows, gridMode = true)
+        } else {
+            grid.adapter = null
+            list.adapter = SketchRows(rows, gridMode = false)
+        }
         if (anchor == null || rows.isEmpty()) return
         val match = anchor.key?.let { key -> rows.indexOfFirst { it.anchorKey() == key } } ?: -1
         val position = if (match >= 0) match else anchor.position.coerceIn(0, rows.lastIndex)
-        list.setSelectionFromTop(position, anchor.offset)
+        if (previewMode) {
+            grid.setSelection(position)
+        } else {
+            list.setSelectionFromTop(position, anchor.offset)
+        }
     }
 
     private fun goUp() {
@@ -445,6 +460,7 @@ class SketchbookActivity : Activity() {
         backups.namedRestoreFinished -= onRestoreFinished
         previews.dropWaiting()
         moving?.dismiss()
+        moving = null
         naming?.dismiss()
         naming = null
         super.onPause()
@@ -482,7 +498,9 @@ class SketchbookActivity : Activity() {
         for (i in 0 until shelf.childCount) shelf.getChildAt(i).isEnabled = enabled && pendingRestoreTitle == null
         up.isEnabled = enabled && pendingRestoreTitle == null
         list.isEnabled = enabled
-        for (i in 0 until list.childCount) updateRowActions(list.getChildAt(i))
+        grid.isEnabled = enabled
+        val container = activeList
+        for (i in 0 until container.childCount) updateRowActions(container.getChildAt(i))
     }
 
     private fun updateRowActions(row: View) {
@@ -491,9 +509,10 @@ class SketchbookActivity : Activity() {
         row.findViewById<View>(R.id.sketchbook_row_card)?.let { card ->
             if (card.isClickable) card.isEnabled = ready
         }
-        row.findViewById<View>(R.id.sketchbook_row_more).isEnabled = ready && pendingRestoreTitle == null
-        row.findViewById<View>(R.id.sketchbook_preview).isEnabled = ready
-        row.findViewById<View>(R.id.sketchbook_row_path).isEnabled = ready
+        row.findViewById<View>(R.id.sketchbook_row_more)?.isEnabled = ready && pendingRestoreTitle == null
+        row.findViewById<View>(R.id.sketchbook_preview)?.isEnabled = ready
+        row.findViewById<View>(R.id.sketchbook_folder_frame)?.isEnabled = ready
+        row.findViewById<View>(R.id.sketchbook_row_path)?.isEnabled = ready
     }
 
     private data class Destination(val id: UUID?, val title: String, val selected: Boolean = false,
@@ -538,8 +557,12 @@ class SketchbookActivity : Activity() {
         }
     }
 
-    private inner class SketchRows(entries: List<Sketchbook.Item>) :
-        ArrayAdapter<Sketchbook.Item>(this@SketchbookActivity, R.layout.sketchbook_item, entries) {
+    private inner class SketchRows(entries: List<Sketchbook.Item>, private val gridMode: Boolean) :
+        ArrayAdapter<Sketchbook.Item>(
+            this@SketchbookActivity,
+            if (gridMode) R.layout.sketchbook_grid_card else R.layout.sketchbook_item,
+            entries,
+        ) {
         override fun getViewTypeCount() = 2
         override fun getItemViewType(position: Int) = if (getItem(position) is Sketchbook.ProjectHeading) 1 else 0
         override fun areAllItemsEnabled() = false
@@ -552,21 +575,39 @@ class SketchbookActivity : Activity() {
                 heading.text = listing?.folders?.get(item.folder)?.title ?: getText(R.string.sketchbook_root)
                 return heading
             }
-            val row = convertView ?: layoutInflater.inflate(R.layout.sketchbook_item, parent, false)
+            val layoutId = if (gridMode) R.layout.sketchbook_grid_card else R.layout.sketchbook_item
+            val row = convertView ?: layoutInflater.inflate(layoutId, parent, false)
             val card = row.findViewById<View>(R.id.sketchbook_row_card)
             card.setOnClickListener(null)
+            card.setOnLongClickListener(null)
             card.isClickable = false
+            card.isLongClickable = false
             card.isEnabled = true
-            card.background = null
-            card.setPadding(0, dp(2), 0, dp(2))
-            row.setPadding(0, 0, 0, 0)
+            if (!gridMode) {
+                card.background = null
+                card.setPadding(0, dp(2), 0, dp(2))
+                row.setPadding(0, 0, 0, 0)
+            }
             val image = row.findViewById<ImageView>(R.id.sketchbook_preview)
             image.tag = null
             image.setImageDrawable(null)
             image.setOnClickListener(null)
+            image.setOnLongClickListener(null)
+            image.isClickable = false
+            image.isLongClickable = false
             image.visibility = View.GONE
+            row.findViewById<View>(R.id.sketchbook_folder_frame)?.apply {
+                setOnClickListener(null)
+                setOnLongClickListener(null)
+                isClickable = false
+                isLongClickable = false
+                visibility = View.GONE
+            }
             row.findViewById<TextView>(R.id.sketchbook_row_path).apply {
                 setOnClickListener(null)
+                setOnLongClickListener(null)
+                isClickable = false
+                isLongClickable = false
                 visibility = View.GONE
             }
             when (item) {
@@ -586,19 +627,26 @@ class SketchbookActivity : Activity() {
                     reload()
                 }
             }
-            if (previewMode) {
-                row.setPadding(0, dp(4), 0, dp(4))
-                card.setBackgroundResource(R.drawable.sketchbook_card_background)
-                card.setPadding(dp(8), dp(4), dp(4), dp(4))
+            val more = row.findViewById<View>(R.id.sketchbook_row_more)
+            fun openFolderMenu(): Boolean {
+                if (!ready || naming != null || pendingRestoreTitle != null) return false
+                showFolderActions(more, item)
+                return true
+            }
+            if (gridMode) {
                 card.importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO
                 card.setOnClickListener { openFolderIfReady() }
+                card.setOnLongClickListener { openFolderMenu() }
+                row.findViewById<View>(R.id.sketchbook_folder_frame)?.visibility = View.VISIBLE
             }
             row.findViewById<Button>(R.id.sketchbook_open).apply {
                 text = item.title
-                typeface = if (previewMode) semibold else regular
-                setCompoundDrawablesRelativeWithIntrinsicBounds(R.drawable.ic_folder, 0, 0, 0)
+                typeface = if (gridMode) semibold else regular
+                setCompoundDrawablesRelativeWithIntrinsicBounds(
+                    if (gridMode) 0 else R.drawable.ic_folder, 0, 0, 0)
                 contentDescription = getString(R.string.sketchbook_open_folder, item.title)
                 setOnClickListener { openFolderIfReady() }
+                setOnLongClickListener { openFolderMenu() }
             }
             bindActions(row, getString(R.string.sketchbook_folder_actions, item.title)) {
                 showFolderActions(it, item)
@@ -608,15 +656,18 @@ class SketchbookActivity : Activity() {
         private fun bindSketch(row: View, card: View, image: ImageView, item: Sketchbook.Row) {
             val entry = item.entry
             fun openIfReady() { if (ready && naming == null && moving == null) open(entry) }
-            if (previewMode) {
-                row.setPadding(0, dp(5), 0, dp(5))
-                card.setBackgroundResource(R.drawable.sketchbook_card_background)
-                card.setPadding(dp(12), dp(10), dp(4), dp(10))
+            val more = row.findViewById<View>(R.id.sketchbook_row_more)
+            fun openSketchMenu(): Boolean {
+                if (!ready || naming != null || pendingRestoreTitle != null) return false
+                showRowActions(more, item)
+                return true
+            }
+            if (gridMode) {
                 card.importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO
                 card.setOnClickListener { openIfReady() }
+                card.setOnLongClickListener { openSketchMenu() }
                 image.tag = entry
                 image.visibility = View.VISIBLE
-                image.setOnClickListener { openIfReady() }
                 previews.request(entry) { bitmap ->
                     if (image.tag == entry && previewMode) image.setImageBitmap(bitmap)
                 }
@@ -629,16 +680,17 @@ class SketchbookActivity : Activity() {
             if (subtitle != null) row.findViewById<TextView>(R.id.sketchbook_row_path).apply {
                 text = subtitle
                 visibility = View.VISIBLE
-                setOnClickListener { openIfReady() }
+                if (!gridMode) setOnClickListener { openIfReady() }
             }
             row.findViewById<Button>(R.id.sketchbook_open).apply {
                 text = if (item.pinned) getString(R.string.sketchbook_pinned_title, entry.title) else entry.title
-                typeface = if (previewMode) semibold else regular
+                typeface = if (gridMode) semibold else regular
                 setCompoundDrawablesRelativeWithIntrinsicBounds(0, 0, 0, 0)
                 val openLabel = getString(
                     if (item.pinned) R.string.sketchbook_open_pinned_action else R.string.sketchbook_open_action, entry.title)
                 contentDescription = if (place == null) openLabel else getString(R.string.sketchbook_open_in, openLabel, place)
                 setOnClickListener { openIfReady() }
+                setOnLongClickListener { openSketchMenu() }
             }
             bindActions(row, getString(R.string.sketchbook_row_actions, entry.title)) {
                 showRowActions(it, item)
@@ -697,47 +749,52 @@ class SketchbookActivity : Activity() {
     private fun chooseFolderParent(item: SketchFolders.Folder) {
         val targets = folderMoveTargets(item)
         if (targets.isEmpty()) return
-        val dialog = AlertDialog.Builder(this).setTitle(R.string.sketchbook_move_folder)
-            .setItems(targets.map { it.second }.toTypedArray()) { _, which ->
+        val dialog = EInkDialogs.showChoices(
+            context = this,
+            title = getString(R.string.sketchbook_move_folder),
+            items = targets.map { it.second },
+            onSelected = { which ->
                 changeRow(R.string.sketchbook_moving_folder, R.string.sketchbook_folder_failed,
                     start = { book.moveFolder(item, targets[which].first, it) }) { reload() }
-            }.setNegativeButton(android.R.string.cancel, null).create()
+            },
+        )
         moving = dialog
         dialog.setOnDismissListener { if (moving === dialog) moving = null }
-        dialog.show()
     }
 
     private fun confirmDeleteFolder(item: SketchFolders.Folder) {
-        val dialog = AlertDialog.Builder(this)
-            .setTitle(R.string.sketchbook_delete_folder_title)
-            .setMessage(getString(R.string.sketchbook_delete_folder_message, item.title))
-            .setPositiveButton(R.string.sketchbook_delete_confirm) { _, _ ->
+        val dialog = EInkDialogs.show(
+            context = this,
+            title = getString(R.string.sketchbook_delete_folder_title),
+            message = getString(R.string.sketchbook_delete_folder_message, item.title),
+            positiveText = getString(R.string.sketchbook_delete_confirm),
+            onPositive = {
                 changeRow(R.string.sketchbook_deleting_folder, R.string.sketchbook_delete_folder_failed,
                     start = { book.deleteFolder(item, it) }) { reload() }
-            }
-            .setNegativeButton(android.R.string.cancel, null)
-            .create()
+            },
+            negativeText = getString(android.R.string.cancel),
+        )
         moving = dialog
         dialog.setOnDismissListener { if (moving === dialog) moving = null }
-        dialog.show()
     }
 
     private fun confirmDeleteSketch(item: Sketchbook.Row) {
-        val dialog = AlertDialog.Builder(this)
-            .setTitle(R.string.sketchbook_delete_title)
-            .setMessage(getString(R.string.sketchbook_delete_message, item.entry.title))
-            .setPositiveButton(R.string.sketchbook_delete_confirm) { _, _ ->
+        val dialog = EInkDialogs.show(
+            context = this,
+            title = getString(R.string.sketchbook_delete_title),
+            message = getString(R.string.sketchbook_delete_message, item.entry.title),
+            positiveText = getString(R.string.sketchbook_delete_confirm),
+            onPositive = {
                 changeRow(R.string.sketchbook_deleting, R.string.sketchbook_delete_failed,
                     start = { book.delete(item.entry, it) }) {
                     previews.invalidate(item.entry)
                     reload()
                 }
-            }
-            .setNegativeButton(android.R.string.cancel, null)
-            .create()
+            },
+            negativeText = getString(android.R.string.cancel),
+        )
         moving = dialog
         dialog.setOnDismissListener { if (moving === dialog) moving = null }
-        dialog.show()
     }
 
     private fun showRowActions(anchor: View, item: Sketchbook.Row) {
@@ -779,14 +836,17 @@ class SketchbookActivity : Activity() {
         val paths = current.folders.keys.map { it to current.path(it) }.sortedBy { it.second }
         val targets = (listOf(null to getString(R.string.sketchbook_root)) + paths).filter { it.first != item.folder }
         if (targets.isEmpty()) return
-        val dialog = AlertDialog.Builder(this).setTitle(R.string.sketchbook_move)
-            .setItems(targets.map { it.second }.toTypedArray()) { _, which ->
+        val dialog = EInkDialogs.showChoices(
+            context = this,
+            title = getString(R.string.sketchbook_move),
+            items = targets.map { it.second },
+            onSelected = { which ->
                 changeRow(R.string.sketchbook_moving, R.string.sketchbook_move_failed,
                     start = { book.move(item.entry, targets[which].first, it) }) { reload() }
-            }.setNegativeButton(android.R.string.cancel, null).create()
+            },
+        )
         moving = dialog
         dialog.setOnDismissListener { if (moving === dialog) moving = null }
-        dialog.show()
     }
 
     private fun <T> changeRow(progress: Int, failure: Int, start: ((Result<T>) -> Unit) -> Boolean,
@@ -854,6 +914,14 @@ class SketchbookActivity : Activity() {
         PaperGrid.ISOMETRIC -> R.string.grid_isometric
     }
 
+    private fun paperTemplateIcon(grid: PaperGrid): Int = when (grid) {
+        PaperGrid.NONE -> R.drawable.ic_template_blank
+        PaperGrid.DOTS -> R.drawable.ic_template_dot
+        PaperGrid.SQUARE -> R.drawable.ic_template_square
+        PaperGrid.LINED -> R.drawable.ic_template_lined
+        PaperGrid.ISOMETRIC -> R.drawable.ic_template_isometric
+    }
+
     private fun templatePillBackground(): StateListDrawable {
         val radius = dp(14).toFloat()
         val ink = getColor(R.color.editor_ink)
@@ -915,9 +983,11 @@ class SketchbookActivity : Activity() {
             }
         }
 
-        val pillHeight = dp(38)
+        val pillHeight = dp(40)
         val pillGap = dp(6)
-        val pillPadH = dp(12)
+        val pillPadH = dp(11)
+        val iconGap = dp(6)
+        val iconTint = ColorStateList.valueOf(ink)
         PaperGrid.entries.forEachIndexed { index, grid ->
             val label = getText(paperTemplateLabel(grid))
             val desc = getText(paperTemplateDescription(grid))
@@ -937,6 +1007,9 @@ class SketchbookActivity : Activity() {
                 setTextColor(ink)
                 background = templatePillBackground()
                 setPadding(pillPadH, 0, pillPadH, 0)
+                setCompoundDrawablesRelativeWithIntrinsicBounds(paperTemplateIcon(grid), 0, 0, 0)
+                compoundDrawableTintList = iconTint
+                compoundDrawablePadding = iconGap
                 setOnClickListener {
                     if (selected != grid) {
                         selected = grid
@@ -977,8 +1050,12 @@ class SketchbookActivity : Activity() {
         val input = EditText(this).apply {
             hint = getText(R.string.sketchbook_name)
             inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_FLAG_CAP_SENTENCES
+            imeOptions = EditorInfo.IME_ACTION_DONE or EditorInfo.IME_FLAG_NO_EXTRACT_UI
             setSingleLine()
             typeface = regular
+            textSize = 16f
+            setTextColor(getColor(R.color.editor_ink))
+            setHintTextColor(getColor(R.color.editor_disabled))
             minHeight = target
             filters = arrayOf(InputFilter.LengthFilter(Sketchbook.TITLE_LIMIT))
             if (initial.isNotEmpty()) {
@@ -988,7 +1065,6 @@ class SketchbookActivity : Activity() {
         }
         val content = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
-            setPadding(dp(24), dp(8), dp(24), dp(4))
             addView(input, LinearLayout.LayoutParams(
                 LinearLayout.LayoutParams.MATCH_PARENT,
                 LinearLayout.LayoutParams.WRAP_CONTENT,
@@ -1000,39 +1076,53 @@ class SketchbookActivity : Activity() {
                 ).apply { topMargin = dp(14) })
             }
         }
-        val dialog = AlertDialog.Builder(this)
-            .setTitle(heading)
-            .apply { if (explanation != null) setMessage(explanation) }
-            .setView(content)
-            .setNegativeButton(android.R.string.cancel, null)
-            .setPositiveButton(action, null)
-            .create()
-        dialog.setOnDismissListener { if (naming === dialog) naming = null }
-        dialog.setOnShowListener {
-            dialog.getButton(AlertDialog.BUTTON_NEGATIVE).apply {
-                minimumHeight = target
-                typeface = regular
-                isAllCaps = false
-            }
-            dialog.getButton(AlertDialog.BUTTON_POSITIVE).apply {
-                minimumHeight = target
-                typeface = semibold
-                isAllCaps = false
-                setOnClickListener {
+        var submitted = false
+        val dialog = EInkDialogs.show(
+            context = this,
+            title = getString(heading),
+            message = explanation,
+            contentView = content,
+            positiveText = getString(action),
+            onPositive = {
+                if (!submitted) {
                     val title = validate(input.text.toString())
                     if (title == null) {
                         input.error = getString(R.string.sketchbook_name_required)
+                        showStatus(R.string.sketchbook_name_required)
                     } else {
-                        dialog.dismiss()
+                        submitted = true
                         done(title)
                     }
                 }
+            },
+            negativeText = getString(android.R.string.cancel),
+        )
+        input.setOnEditorActionListener { _, actionId, _ ->
+            if (actionId != EditorInfo.IME_ACTION_DONE) false else {
+                val title = validate(input.text.toString())
+                if (title == null) {
+                    input.error = getString(R.string.sketchbook_name_required)
+                } else if (!submitted) {
+                    submitted = true
+                    dialog.dismiss()
+                    done(title)
+                }
+                true
             }
         }
+        dialog.setOnDismissListener { if (naming === dialog) naming = null }
         naming = dialog
+        dialog.window?.setSoftInputMode(
+            WindowManager.LayoutParams.SOFT_INPUT_STATE_VISIBLE or
+                WindowManager.LayoutParams.SOFT_INPUT_ADJUST_RESIZE,
+        )
         input.requestFocus()
-        dialog.window?.setSoftInputMode(WindowManager.LayoutParams.SOFT_INPUT_STATE_ALWAYS_VISIBLE)
-        dialog.show()
+        input.post {
+            if (naming === dialog && input.hasFocus()) {
+                getSystemService(InputMethodManager::class.java)
+                    .showSoftInput(input, InputMethodManager.SHOW_IMPLICIT)
+            }
+        }
     }
 
     @Suppress("DEPRECATION") // Use the framework picker and its temporary grant.

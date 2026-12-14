@@ -373,7 +373,7 @@ class SketchbookActivity : Activity() {
         shelf.setSelectionFromTop(shelfFirst.coerceIn(0, railRows.lastIndex), shelfTop)
         showStatus(if (value.rows.isNotEmpty()) null else when {
             filtered -> R.string.sketchbook_home_no_matches
-            folder == null -> R.string.sketchbook_home_empty
+            folder == null -> R.string.sketchbook_empty
             else -> R.string.sketchbook_home_folder_empty
         })
         bindList(value.rows, listAnchor)
@@ -983,10 +983,10 @@ class SketchbookActivity : Activity() {
             }
         }
 
-        val pillHeight = dp(40)
-        val pillGap = dp(6)
-        val pillPadH = dp(11)
-        val iconGap = dp(6)
+        val pillHeight = dp(38)
+        val pillGap = dp(5)
+        val pillPadH = dp(9)
+        val iconGap = dp(4)
         val iconTint = ColorStateList.valueOf(ink)
         PaperGrid.entries.forEachIndexed { index, grid ->
             val label = getText(paperTemplateLabel(grid))

@@ -980,15 +980,16 @@ open class EditorActivity : Activity() {
         val pw = floatingSelectionPill.measuredWidth
         val ph = floatingSelectionPill.measuredHeight
         val pad = dp(10)
+        val minTop = if (selectionBar.visibility == View.VISIBLE) dp(54) else pad
         val gap = dp(14)
         val cx = ((box.left + box.right) * 0.5f - pw * 0.5f).roundToInt()
             .coerceIn(pad, (sheetHost.width - pw - pad).coerceAtLeast(pad))
         val belowY = (box.bottom + gap).roundToInt()
         val aboveY = (box.top - ph - dp(38)).roundToInt() // Clear top rotation handle stem.
         val topY = when {
-            belowY + ph + pad <= sheetHost.height -> belowY
-            aboveY >= pad -> aboveY
-            else -> (sheetHost.height - ph - pad).coerceAtLeast(pad)
+            belowY + ph + pad <= sheetHost.height -> maxOf(minTop, belowY)
+            aboveY >= minTop -> aboveY
+            else -> (sheetHost.height - ph - pad).coerceAtLeast(minTop)
         }
         val lp = floatingSelectionPill.layoutParams as FrameLayout.LayoutParams
         if (lp.leftMargin != cx || lp.topMargin != topY) {

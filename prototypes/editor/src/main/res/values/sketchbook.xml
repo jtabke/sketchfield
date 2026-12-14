@@ -7,7 +7,7 @@
     <string name="sketchbook_name_required">Enter a sketch name</string>
     <string name="sketchbook_create">Create</string>
     <string name="sketchbook_loading">Loading sketches…</string>
-    <string name="sketchbook_empty">No named sketches yet.</string>
+    <string name="sketchbook_empty">No sketches yet. Tap + to start a new page.</string>
     <string name="sketchbook_list_failed">Could not load sketches. Reopen Sketchfield to try again.</string>
     <string name="sketchbook_creating">Creating sketch…</string>
     <string name="sketchbook_create_destination">Save in: %1$s</string>

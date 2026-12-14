@@ -47,7 +47,7 @@ internal object EInkDialogs {
         val muted = context.getColor(R.color.editor_disabled)
 
         val screenWidth = context.resources.displayMetrics.widthPixels
-        val cardWidth = minOf(screenWidth - context.dp(48), context.dp(420))
+        val cardWidth = minOf(screenWidth - context.dp(48), context.dp(512))
             .coerceAtLeast(minOf(screenWidth, context.dp(240)))
         val cardPadding = context.dp(20)
 

@@ -20,9 +20,11 @@
     </style>
 
     <style name="SketchbookFolderItem" parent="SketchbookDestination">
-        <item name="android:minHeight">48dp</item>
+        <item name="android:minHeight">44dp</item>
         <item name="android:paddingHorizontal">12dp</item>
         <item name="android:textSize">15sp</item>
+        <item name="android:textColor">@color/editor_ink</item>
+        <item name="android:background">@drawable/editor_action_background</item>
     </style>
 
     <style name="SketchbookStatus" parent="SketchbookSupport">

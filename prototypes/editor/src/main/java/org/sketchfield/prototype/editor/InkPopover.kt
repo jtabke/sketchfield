@@ -143,7 +143,8 @@ internal class InkPopover(private val content: FrameLayout, private val visible:
             else -> anchorLeft
         }
         val top = if (onLeftRail || onRightRail) {
-            (anchorTop + from.height / 2 - panelHeight / 2).coerceIn(edge, (content.height - panelHeight - edge).coerceAtLeast(edge))
+            val minTop = maxOf(edge, context.dp(52))
+            (anchorTop + from.height / 2 - panelHeight / 2).coerceIn(minTop, (content.height - panelHeight - edge).coerceAtLeast(minTop))
         } else {
             anchorBottom + context.dp(2)
         }

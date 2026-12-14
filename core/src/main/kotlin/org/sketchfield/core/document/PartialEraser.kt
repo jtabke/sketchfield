@@ -110,7 +110,7 @@ class PartialEraser(private val document: StrokeDocument, private val radius: Do
             }
         }
         if (!changed) return stroke
-        return if (out.isEmpty()) null else Stroke(stroke.id, out, stroke.size, breaks, stroke.style, stroke.color, stroke.layerId, stroke.widthScale)
+        return if (out.isEmpty()) null else Stroke(stroke.id, out, stroke.size, breaks, stroke.style, stroke.color, stroke.layerId, stroke.widthScale, stroke.groupId)
     }
 
     private fun at(a: StrokeSample, b: StrokeSample, t: Double) =

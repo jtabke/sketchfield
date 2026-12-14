@@ -3,8 +3,6 @@ package org.sketchfield.core.geometry
 import kotlin.math.cos
 import kotlin.math.sin
 import org.sketchfield.core.document.Stroke
-import kotlin.math.cos
-import kotlin.math.sin
 import org.sketchfield.core.document.StrokeDocument
 import org.sketchfield.core.ink.BasicPen
 import org.sketchfield.core.ink.InkBounds
@@ -58,12 +56,18 @@ object LassoSelection {
             for (i in candidates.lastIndex downTo 0) {
                 val stroke = candidates[i]
                 if (stroke.layerId != activeLayer) continue
-                if (strokeHitsPoint(stroke, cx, cy, tapRadius)) return setOf(stroke.id)
+                if (strokeHitsPoint(stroke, cx, cy, tapRadius)) {
+                    val selected = LinkedHashSet<Long>()
+                    selected.add(stroke.id)
+                    if (stroke.groupId != 0L) expandGroups(document, activeLayer, selected, setOf(stroke.groupId))
+                    return selected
+                }
             }
             return emptySet()
         }
         val candidates = document.strokesIn(minX, minY, maxX, maxY)
         val selected = LinkedHashSet<Long>()
+        val selectedGroups = HashSet<Long>()
         for (stroke in candidates) {
             if (stroke.layerId != activeLayer) continue
             for (i in 0 until stroke.sampleCount) {
@@ -71,11 +75,27 @@ object LassoSelection {
                 if (sx in minX..maxX && sy in minY..maxY &&
                     pointInPolygon(sx, sy, lasso)) {
                     selected.add(stroke.id)
+                    if (stroke.groupId != 0L) selectedGroups.add(stroke.groupId)
                     break
                 }
             }
         }
+        if (selectedGroups.isNotEmpty()) expandGroups(document, activeLayer, selected, selectedGroups)
         return selected
+    }
+
+    private fun expandGroups(
+        document: StrokeDocument,
+        activeLayer: Long,
+        selected: MutableSet<Long>,
+        groupIds: Set<Long>,
+    ) {
+        for (i in 0 until document.strokeCount) {
+            val stroke = document[i]
+            if (stroke.layerId == activeLayer && stroke.groupId in groupIds) {
+                selected.add(stroke.id)
+            }
+        }
     }
 
     private fun strokeHitsPoint(stroke: Stroke, px: Double, py: Double, radius: Double): Boolean {
@@ -129,6 +149,34 @@ object LassoSelection {
         }
         val nextWidthScale = if (scale == 1.0) stroke.widthScale
         else (stroke.widthScale * scale).toFloat().coerceIn(Stroke.MIN_WIDTH_SCALE, Stroke.MAX_WIDTH_SCALE)
-        return Stroke.fromArrays(stroke.id, xs, ys, times, pressures, stroke.size, stroke.breaks, stroke.style, stroke.color, stroke.layerId, nextWidthScale)
+        return Stroke.fromArrays(stroke.id, xs, ys, times, pressures, stroke.size, stroke.breaks, stroke.style, stroke.color, stroke.layerId, nextWidthScale, stroke.groupId)
+    }
+
+    /** Mirror a stroke horizontally about [pivotX] or vertically about [pivotY]. Returns null if non-finite. */
+    fun flip(
+        stroke: Stroke,
+        pivotX: Double,
+        pivotY: Double,
+        horizontal: Boolean,
+    ): Stroke? {
+        if (!pivotX.isFinite() || !pivotY.isFinite()) return null
+        val n = stroke.sampleCount
+        val xs = DoubleArray(n)
+        val ys = DoubleArray(n)
+        val times = LongArray(n)
+        val pressures = FloatArray(n)
+        for (i in 0 until n) {
+            val nx = if (horizontal) pivotX - (stroke.x(i) - pivotX) else stroke.x(i)
+            val ny = if (horizontal) stroke.y(i) else pivotY - (stroke.y(i) - pivotY)
+            if (!nx.isFinite() || !ny.isFinite()) return null
+            xs[i] = nx
+            ys[i] = ny
+            times[i] = stroke.timeMs(i)
+            pressures[i] = stroke.pressure(i)
+        }
+        return Stroke.fromArrays(
+            stroke.id, xs, ys, times, pressures,
+            stroke.size, stroke.breaks, stroke.style, stroke.color, stroke.layerId, stroke.widthScale, stroke.groupId,
+        )
     }
 }

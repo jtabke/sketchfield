@@ -79,4 +79,29 @@ class SvgExportTest {
         assertTrue("Expected bold Brush stroke-width=\"13\" in $svg", svg.contains("stroke-width=\"13\""))
         assertTrue("Expected pressure Pencil stroke-width=\"4.4\" in $svg", svg.contains("stroke-width=\"4.4\""))
     }
+
+    @Test fun exportsSingleAndMultilineTextsWithEscapingFarOriginsAndVisibility() {
+        val doc = StrokeDocument()
+        val origin = 1e9
+        doc.addText(origin, origin, "A & <B> \"quoted\"", fontSize = 20f, color = InkColor.RED)
+        doc.addText(origin + 10.0, origin + 60.0, "Line 1\nLine 2 & more", fontSize = 24f, color = InkColor.BLUE)
+        doc.addLayer("Hidden Text")
+        doc.addText(origin + 5.0, origin + 5.0, "Secret", fontSize = 18f, color = InkColor.GREEN)
+        doc.setLayerVisible(doc.activeLayerId, false)
+
+        val out = StringWriter()
+        SvgExport.write(doc.snapshot(), out)
+        val svg = out.toString()
+        assertTrue("Expected escaped single-line <text> in $svg",
+            svg.contains("font-family=\"sans-serif\" font-size=\"20\" fill=\"#be2431\">A &amp; &lt;B&gt; &quot;quoted&quot;</text>"))
+        assertTrue("Expected multiline <tspan> elements in $svg",
+            svg.contains("font-family=\"sans-serif\" font-size=\"24\" fill=\"#1757af\">") &&
+                svg.contains("<tspan ") &&
+                svg.contains("dy=\"0\">Line 1</tspan>") &&
+                svg.contains("dy=\"31.2\">Line 2 &amp; more</tspan>"))
+        assertFalse("Hidden layer text must not be exported", svg.contains("Secret"))
+        assertFalse("Far origin should be shifted to local coordinates", svg.contains("1000000"))
+        assertFalse("Text-only document should compute bounds instead of empty 400x300 fallback",
+            svg.contains("viewBox=\"0 0 400 300\""))
+    }
 }

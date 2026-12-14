@@ -6,6 +6,7 @@ import java.util.Locale
 import kotlin.math.pow
 import kotlin.math.roundToInt
 import org.sketchfield.core.document.DocumentImage
+import org.sketchfield.core.document.DocumentText
 import org.sketchfield.core.document.Stroke
 import org.sketchfield.core.document.StrokeDocument
 
@@ -22,8 +23,9 @@ object SvgExport {
         val visibleLayers = snapshot.layers.filter { it.visible }
         val visibleStrokes = snapshot.visibleStrokes()
         val visibleImages = snapshot.images.filter { img -> visibleLayers.any { it.id == img.layerId } }
+        val visibleTexts = snapshot.texts.filter { txt -> visibleLayers.any { it.id == txt.layerId } }
 
-        val contentBounds = customBounds ?: computeBounds(visibleStrokes, visibleImages)
+        val contentBounds = customBounds ?: computeBounds(visibleStrokes, visibleImages, visibleTexts)
         val originX = if (contentBounds != null) contentBounds.left - MARGIN else 0.0
         val originY = if (contentBounds != null) contentBounds.top - MARGIN else 0.0
         val width = if (contentBounds != null) (contentBounds.right - contentBounds.left + 2 * MARGIN).coerceAtLeast(1.0) else 400.0
@@ -43,16 +45,43 @@ object SvgExport {
             while (strokeIdx < visibleStrokes.size && visibleStrokes[strokeIdx].layerId == layer.id) {
                 writeStroke(out, visibleStrokes[strokeIdx++], originX, originY)
             }
+            for (txt in visibleTexts) {
+                if (txt.layerId == layer.id) writeText(out, txt, originX, originY)
+            }
             out.append("  </g>\n")
         }
         out.append("</svg>\n")
     }
 
-    private fun computeBounds(strokes: List<Stroke>, images: List<DocumentImage>): InkBounds? {
+    private fun computeBounds(
+        strokes: List<Stroke>,
+        images: List<DocumentImage>,
+        texts: List<DocumentText>,
+    ): InkBounds? {
         var acc: InkBounds? = null
         for (s in strokes) acc = acc?.union(s.inkBounds) ?: s.inkBounds
         for (img in images) acc = acc?.union(img.bounds.extent()) ?: img.bounds.extent()
+        for (txt in texts) acc = acc?.union(txt.inkBounds) ?: txt.inkBounds
         return acc
+    }
+
+    private fun writeText(out: Writer, item: DocumentText, ox: Double, oy: Double) {
+        val color = String.format(Locale.ROOT, "#%06x", item.color.rgb)
+        val x = fmt(item.x - ox)
+        val firstBaselineY = fmt(item.y - oy + item.fontSize.toDouble())
+        val fontSize = fmt(item.fontSize.toDouble())
+        val lines = item.text.lines()
+        if (lines.size == 1) {
+            out.append("    <text x=\"$x\" y=\"$firstBaselineY\" font-family=\"sans-serif\" font-size=\"$fontSize\" fill=\"$color\">${escapeXml(lines[0])}</text>\n")
+        } else {
+            val lineHeight = fmt(item.fontSize.toDouble() * DocumentText.LINE_HEIGHT_FACTOR)
+            out.append("    <text x=\"$x\" y=\"$firstBaselineY\" font-family=\"sans-serif\" font-size=\"$fontSize\" fill=\"$color\">\n")
+            for (i in lines.indices) {
+                val dy = if (i == 0) "0" else lineHeight
+                out.append("      <tspan x=\"$x\" dy=\"$dy\">${escapeXml(lines[i])}</tspan>\n")
+            }
+            out.append("    </text>\n")
+        }
     }
 
     private fun writeImage(out: Writer, image: DocumentImage, ox: Double, oy: Double) {

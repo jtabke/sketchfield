@@ -79,7 +79,8 @@ internal class LiveStrokeSurface(private val sheet: EditorSheet) : SurfaceHolder
         }
     }
 
-    fun append(camera: Viewport, samples: List<StrokeSample>, start: Int, size: PenSize, style: InkStyle, color: InkColor) {
+    fun append(camera: Viewport, samples: List<StrokeSample>, start: Int, size: PenSize, style: InkStyle,
+        color: InkColor, widthScale: Float = 1f) {
         if (!active || start >= samples.size) return
         val count = samples.size - start
         val data = FloatArray(count * STRIDE)
@@ -93,7 +94,7 @@ internal class LiveStrokeSurface(private val sheet: EditorSheet) : SurfaceHolder
             data[offset + 1] = camera.viewY(from.y, from.x)
             data[offset + 2] = camera.viewX(to.x, to.y)
             data[offset + 3] = camera.viewY(to.y, to.x)
-            data[offset + 4] = camera.viewLength(BasicPen.width(to.pressure, size, style).toDouble())
+            data[offset + 4] = camera.viewLength(BasicPen.width(to.pressure, size, style, widthScale).toDouble())
             data[offset + 5] = if (pencil) pencilAlpha(to.pressure).toFloat() else 255f
             offset += STRIDE
         }

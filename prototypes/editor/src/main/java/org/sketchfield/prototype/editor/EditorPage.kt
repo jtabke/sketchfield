@@ -1,5 +1,6 @@
 package org.sketchfield.prototype.editor
 
+import android.graphics.Bitmap
 import android.graphics.Canvas
 import android.graphics.Rect
 import android.os.Build
@@ -8,12 +9,15 @@ import android.view.View
 import android.view.ViewConfiguration
 import org.sketchfield.prototype.editor.InkStageTimings.Stage.VECTOR_REPLAY
 import kotlin.math.hypot
+import kotlin.math.roundToInt
 import org.sketchfield.core.canvas.PaperGrid
+import org.sketchfield.core.canvas.ThreeFingerDoubleTap
 import org.sketchfield.core.canvas.TwoFingerDoubleTap
 import org.sketchfield.core.ink.ShapeInk
 import org.sketchfield.core.ink.BasicPen
 import org.sketchfield.core.canvas.TwoFingerNavigation
 import org.sketchfield.core.canvas.Viewport
+import org.sketchfield.core.document.Stroke
 import org.sketchfield.core.document.StrokeDocument
 import org.sketchfield.core.document.StrokeEraser
 import org.sketchfield.core.document.PartialEraser
@@ -41,18 +45,39 @@ internal class EditorPage(private val view: View, val redraw: () -> Unit) {
         }
     private val navPreview = NavigationPreview()
     val isNavigating get() = navPreview.isActive
+    fun navigationSnapshot(): Bitmap? = navPreview.bitmap
+    fun applyNavigationTransform(image: android.widget.ImageView, width: Int, height: Int): Boolean =
+        navPreview.applyToView(image, width, height, camera)
     val hasEraser get() = eraser != null
     var document: StrokeDocument? = null
         private set
     private var eraser: EraseGesture? = null // Only during an eraser contact, at its frozen scale.
     var eraseWithNib = false
     var partialErase = false
+    enum class StylusButtonAction(val wire: Int) {
+        ERASER(0), PARTIAL_ERASER(1), LASSO(2);
+        companion object {
+            fun fromWire(wire: Int) = entries.firstOrNull { it.wire == wire } ?: ERASER
+        }
+    }
+
     var penSize = PenSize.MEDIUM
     var penStyle = InkStyle.PEN
     var inkColor = InkColor.BLACK
+    var zoomRelativeSize = false
+    var angleSnap = true
+    var stylusButtonAction = StylusButtonAction.ERASER
+    var rotationLocked = false
+        set(value) {
+            field = value
+            navigation.rotationEnabled = undoGesture != null && !value
+        }
+    fun currentWidthScale(): Float =
+        if (zoomRelativeSize) (1.0 / camera.scale).toFloat().coerceIn(Stroke.MIN_WIDTH_SCALE, Stroke.MAX_WIDTH_SCALE) else 1f
     private var draftSize = PenSize.MEDIUM
     private var draftStyle = InkStyle.PEN
     private var draftColor = InkColor.BLACK
+    private var draftWidthScale = 1f
     var lineTool = false
     var recognizeShapes = false
     val needsShapePreview get() = lineTool || recognizeShapes
@@ -63,13 +88,19 @@ internal class EditorPage(private val view: View, val redraw: () -> Unit) {
     private val slop = ViewConfiguration.get(view.context).scaledTouchSlop.toFloat()
     private val taps = TwoFingerDoubleTap(slop, ViewConfiguration.get(view.context).scaledDoubleTapSlop.toFloat(),
         ViewConfiguration.getDoubleTapTimeout())
-    private val fingers = HashMap<Int, Pair<Float, Float>>(2)
+    private val redoTaps = ThreeFingerDoubleTap(slop, ViewConfiguration.get(view.context).scaledDoubleTapSlop.toFloat(),
+        ViewConfiguration.getDoubleTapTimeout())
+    private val fingers = HashMap<Int, Pair<Float, Float>>(3)
     private val hold = Runnable {
         if (drawingShape && hasPenContact && live.size in 5..4096) {
             val previous = if (canRepairDraft()) draftBounds() else null
-            shape = ShapeInk.recognize(live.map {
+            val recognized = ShapeInk.recognize(live.map {
                 it.copy(x = camera.viewX(it.x, it.y).toDouble(), y = camera.viewY(it.y, it.x).toDouble())
-            }, 24.0 * view.resources.displayMetrics.density)?.map {
+            }, 24.0 * view.resources.displayMetrics.density)
+            val snapped = if (recognized != null && angleSnap && recognized.size == 2) {
+                ShapeInk.snapLine(recognized[0], recognized[1])
+            } else recognized
+            shape = snapped?.map {
                 it.copy(x = camera.worldX(it.x, it.y), y = camera.worldY(it.y, it.x))
             }
             if (shape != null) {
@@ -81,12 +112,18 @@ internal class EditorPage(private val view: View, val redraw: () -> Unit) {
     var undoGesture: (() -> Unit)? = null
         set(value) {
             field = value
-            navigation.rotationEnabled = value != null
+            navigation.rotationEnabled = value != null && !rotationLocked
         }
+    var redoGesture: (() -> Unit)? = null
+    var onToolModeChanged: (() -> Unit)? = null
     var commitEdit: ((StrokeDocument) -> Unit) -> Unit = {}
     var redrawDamage: ((InkBounds) -> Unit)? = null
     var canRepairDraft: () -> Boolean = { false }
     var onShapeRecognized: (() -> Unit)? = null
+    var onNavigationChanged: ((Boolean) -> Unit)? = null
+    var onViewportChanged: (() -> Unit)? = null
+    var captureCachedScene: ((Canvas, Int, Int) -> Boolean)? = null
+    private var navigatingGesture = false
     // Optional surface optimization. Called only after an editable append has been accepted.
     var retainTranslucentLift: ((beforeRevision: Long, terminalStart: Int) -> Boolean)? = null
 
@@ -120,13 +157,14 @@ internal class EditorPage(private val view: View, val redraw: () -> Unit) {
     val hasTranslucentDraft get() = live.isNotEmpty() && !drawingLine && shape == null &&
         draftStyle.isTranslucent && topDraft
 
-    fun translucentBounds(start: Int = 0) = BasicPen.bounds(live.subList(maxOf(0, start - 1), live.size), draftSize, draftStyle)
+    fun translucentBounds(start: Int = 0) =
+        BasicPen.bounds(live.subList(maxOf(0, start - 1), live.size), draftSize, draftStyle, draftWidthScale)
 
     fun drawTranslucentDraft(canvas: Canvas) =
-        translucentDraft.draw(canvas, view.width, view.height, live, draftSize, draftStyle, draftColor)
+        translucentDraft.draw(canvas, view.width, view.height, live, draftSize, draftStyle, draftColor, draftWidthScale)
 
     fun translucentTerminalChanges(start: Int, pixels: Rect) =
-        translucentDraft.appendChanges(view.width, view.height, live, start, draftSize, draftStyle, draftColor, pixels)
+        translucentDraft.appendChanges(view.width, view.height, live, start, draftSize, draftStyle, draftColor, pixels, draftWidthScale)
 
     private val hasSheetArea get() = view.isLaidOut && view.width > 0 && view.height > 0
 
@@ -142,7 +180,23 @@ internal class EditorPage(private val view: View, val redraw: () -> Unit) {
     fun restoreCenter(center: Viewport.Center): Boolean {
         if (!hasSheetArea) return false
         camera.restoreCenter(center, view.width, view.height)
+        onViewportChanged?.invoke()
         return true
+    }
+
+    fun resetZoomTo100(): Boolean {
+        if (penId != MotionEvent.INVALID_POINTER_ID || !hasSheetArea) return false
+        val current = camera.center(view.width, view.height)
+        if (current.scale == 1.0 && current.angle == 0.0) return false
+        if (camera.restoreCenter(current.copy(scale = 1.0, angle = 0.0), view.width, view.height)) {
+            endNavigation(redrawNow = true)
+            taps.cancel()
+            navigation.cancel()
+            onViewportChanged?.invoke()
+            redraw()
+            return true
+        }
+        return false
     }
 
     fun overview() {
@@ -150,9 +204,10 @@ internal class EditorPage(private val view: View, val redraw: () -> Unit) {
         if (penId != MotionEvent.INVALID_POINTER_ID) return
         val ink = document?.sceneBounds()
         if (camera.fitInk(ink, view.paddingLeft, view.paddingTop, view.width - view.paddingRight, view.height - view.paddingBottom)) {
-            navPreview.end()
+            endNavigation(redrawNow = true)
             taps.cancel()
             navigation.cancel() // Do not bridge a resting pair's old centroid across this camera change.
+            onViewportChanged?.invoke()
             redraw()
         }
     }
@@ -169,7 +224,10 @@ internal class EditorPage(private val view: View, val redraw: () -> Unit) {
         holdPoint = null
         drawingLine = false
         drawingShape = false
-        if (!keepTap) taps.cancel()
+        if (!keepTap) {
+            taps.cancel()
+            redoTaps.cancel()
+        }
         fingers.clear()
         front?.finish()
         val inkDraft = live.isNotEmpty()
@@ -178,9 +236,9 @@ internal class EditorPage(private val view: View, val redraw: () -> Unit) {
         live.clear()
         eraser = null // Dropping the pending sweep restores its preview; nothing was committed.
         penId = MotionEvent.INVALID_POINTER_ID
-        val settledNav = navPreview.end()
+        val settledNav = endNavigation(redrawNow = true)
         navigation.cancel()
-        if (inkDraft || settledNav) redraw() else preview?.let(::repaint)
+        if (inkDraft && !settledNav) redraw() else if (!settledNav) preview?.let(::repaint)
     }
 
     fun touch(event: MotionEvent, prepared: StylusSampleBatch? = null): Boolean {
@@ -190,9 +248,17 @@ internal class EditorPage(private val view: View, val redraw: () -> Unit) {
             return true
         }
         if (strokeSelection.enabled) {
-            if (event.pointerCount == 2 && !strokeSelection.hasSelection) {
+            val twoFingers = event.pointerCount == 2 &&
+                event.getToolType(0) == MotionEvent.TOOL_TYPE_FINGER &&
+                event.getToolType(1) == MotionEvent.TOOL_TYPE_FINGER
+            if (twoFingers && !strokeSelection.hasSelection && !strokeSelection.isDrawingLasso) {
                 navigate(event)
             } else {
+                if ((event.actionMasked == MotionEvent.ACTION_DOWN ||
+                        event.actionMasked == MotionEvent.ACTION_POINTER_DOWN) &&
+                    event.getToolType(event.actionIndex) == MotionEvent.TOOL_TYPE_STYLUS) {
+                    navigation.cancel()
+                }
                 strokeSelection.touch(event, doc) { ids, dx, dy, px, py, scale, angleRad ->
                     commitEdit { it.transformStrokes(ids, dx, dy, px, py, scale, angleRad) }
                 }
@@ -211,7 +277,7 @@ internal class EditorPage(private val view: View, val redraw: () -> Unit) {
         val index = event.actionIndex
         val down = action == MotionEvent.ACTION_DOWN || action == MotionEvent.ACTION_POINTER_DOWN
         val up = action == MotionEvent.ACTION_UP || action == MotionEvent.ACTION_POINTER_UP
-        if (undoGesture != null && !hasPenContact) trackTaps(event)
+        if ((undoGesture != null || redoGesture != null) && !hasPenContact) trackTaps(event)
         if (down && penId == MotionEvent.INVALID_POINTER_ID) {
             val tool = event.getToolType(index)
             if (tool == MotionEvent.TOOL_TYPE_STYLUS || tool == MotionEvent.TOOL_TYPE_ERASER) {
@@ -220,20 +286,36 @@ internal class EditorPage(private val view: View, val redraw: () -> Unit) {
                     onLayerBlocked?.invoke()
                     return true
                 }
+                val primaryButton = event.buttonState and MotionEvent.BUTTON_STYLUS_PRIMARY != 0
+                if (tool == MotionEvent.TOOL_TYPE_STYLUS && primaryButton &&
+                    stylusButtonAction == StylusButtonAction.LASSO) {
+                    eraseWithNib = false
+                    partialErase = false
+                    lineTool = false
+                    strokeSelection.setEnabled(true)
+                    onToolModeChanged?.invoke()
+                    strokeSelection.touch(event, doc) { ids, dx, dy, px, py, scale, angleRad ->
+                        commitEdit { it.transformStrokes(ids, dx, dy, px, py, scale, angleRad) }
+                    }
+                    return true
+                }
                 if (event.getX(index) >= 0 && event.getX(index) < view.width &&
                     event.getY(index) >= 0 && event.getY(index) < view.height) {
                     penId = event.getPointerId(index)
                     penTool = tool
                     if (Build.VERSION.SDK_INT < 30) view.requestUnbufferedDispatch(event)
                     // Latch mode and convert the 8-view-pixel eraser radius once at contact.
+                    val buttonPartial = primaryButton && stylusButtonAction == StylusButtonAction.PARTIAL_ERASER
+                    val buttonErase = primaryButton && stylusButtonAction == StylusButtonAction.ERASER
                     if (eraseWithNib || partialErase || tool == MotionEvent.TOOL_TYPE_ERASER ||
-                        event.buttonState and MotionEvent.BUTTON_STYLUS_PRIMARY != 0) {
+                        buttonErase || buttonPartial) {
                         val radius = camera.worldLength(8.0)
-                        eraser = if (partialErase) PartialEraser(doc, radius) else StrokeEraser(doc, radius)
+                        eraser = if (partialErase || buttonPartial) PartialEraser(doc, radius) else StrokeEraser(doc, radius)
                     } else {
                         draftSize = penSize
                         draftStyle = penStyle
                         draftColor = inkColor
+                        draftWidthScale = currentWidthScale()
                         drawingLine = lineTool
                         drawingShape = recognizeShapes && !drawingLine
                         if (topDraft && !drawingLine && front != null) {
@@ -246,7 +328,8 @@ internal class EditorPage(private val view: View, val redraw: () -> Unit) {
 
         val canceledUp = up && Build.VERSION.SDK_INT >= 33 && event.flags and MotionEvent.FLAG_CANCELED != 0
         if (penId == MotionEvent.INVALID_POINTER_ID) {
-            if (canceledUp) { navigation.cancel(); taps.cancel() } else if (!taps.pending) navigate(event)
+            if (canceledUp) { navigation.cancel(); taps.cancel(); redoTaps.cancel() }
+            else if (!taps.pending && !redoTaps.pending) navigate(event)
             else if (action == MotionEvent.ACTION_POINTER_DOWN) navigate(event) // Seed the pair without moving.
             return true
         }
@@ -262,18 +345,19 @@ internal class EditorPage(private val view: View, val redraw: () -> Unit) {
             val start = live.size
             val replacing = sweep == null && (drawingLine || shape != null) && canRepairDraft()
             val previous = if (replacing) draftBounds() else null
-            val changed = appendSamples(event, i, sweep, prepared) ?: run { cancelGesture(); return true }
+            val changed = appendSamples(event, i, sweep, prepared, ending) ?: run { cancelGesture(); return true }
             if (drawingShape) updateHold(ending)
             if (ending) {
                 val before = doc.revision
                 val count = doc.strokeCount
                 val preview = sweep?.previewBounds
+                val committedShape = shape != null
                 commitEdit { document ->
                     val fitted = shape
                     when {
                         sweep != null -> sweep.commit()
-                        fitted != null -> document.addRecognizedStroke(live, fitted, draftSize, draftStyle, draftColor)
-                        else -> document.addStroke(draft(), draftSize, draftStyle, draftColor)
+                        fitted != null -> document.addRecognizedStroke(live, fitted, draftSize, draftStyle, draftColor, draftWidthScale)
+                        else -> document.addStroke(draft(), draftSize, draftStyle, draftColor, widthScale = draftWidthScale)
                     }
                 }
                 val retained = document === doc && doc.revision == before + 1 && doc.strokeCount == count + 1 &&
@@ -289,14 +373,17 @@ internal class EditorPage(private val view: View, val redraw: () -> Unit) {
                 penId = MotionEvent.INVALID_POINTER_ID
                 eraser = null
                 if (doc.revision != before) {
-                    if (!retained) {
+                    if (committedShape) {
+                        // Full redraw guarantees no residual pixels from the raw freehand preview remain.
+                        redraw()
+                    } else if (!retained) {
                         previous?.let(::repaint) // The final endpoint may move away from the last preview.
                         redrawEdit(before)
                     }
                 } else if (sweep != null) preview?.let(::repaint)
                 else if (changed) redraw()
             } else if (front?.active == true) {
-                front?.append(camera, live, start, draftSize, draftStyle, draftColor)
+                front?.append(camera, live, start, draftSize, draftStyle, draftColor, draftWidthScale)
             } else if (sweep != null) sweep.takeDamage()?.let(::repaint)
             else if (changed) {
                 if (replacing) {
@@ -304,7 +391,7 @@ internal class EditorPage(private val view: View, val redraw: () -> Unit) {
                     repaint(previous?.union(bounds) ?: bounds)
                 } else if (!drawingLine && shape == null && canRepairDraft()) {
                     // The prefix didn't change. Include its last point for the joining segment.
-                    repaint(BasicPen.bounds(live.subList(maxOf(0, start - 1), live.size), draftSize, draftStyle))
+                    repaint(BasicPen.bounds(live.subList(maxOf(0, start - 1), live.size), draftSize, draftStyle, draftWidthScale))
                 } else redraw()
             }
         }
@@ -312,20 +399,31 @@ internal class EditorPage(private val view: View, val redraw: () -> Unit) {
     }
 
     // Null discards a malformed contact; never commit a partial stroke or bridge an invalid sweep.
-    private fun appendSamples(event: MotionEvent, i: Int, sweep: EraseGesture?, prepared: StylusSampleBatch?): Boolean? {
+    private fun appendSamples(event: MotionEvent, i: Int, sweep: EraseGesture?, prepared: StylusSampleBatch?, ending: Boolean): Boolean? {
         var redraw = false
         fun append(x: Float, y: Float, time: Long, pressure: Float): Boolean {
             val wx = camera.worldX(x.toDouble(), y.toDouble())
             val wy = camera.worldY(y.toDouble(), x.toDouble())
             if (!wx.isFinite() || !wy.isFinite() || !pressure.isFinite()) return false
             if (sweep == null) {
+                if (shape != null) {
+                    // Once a shape has snapped on hold, never let lift flick or tiny tremor revert it.
+                    if (ending) return true
+                    val anchor = holdPoint
+                    if (anchor != null && hypot(wx - anchor.x, wy - anchor.y) > camera.worldLength(slop * 3.5)) {
+                        view.removeCallbacks(hold)
+                        shape = null
+                        holdPoint = null
+                    } else {
+                        return true
+                    }
+                }
                 val sample = StrokeSample(wx, wy, time, pressure)
                 if (drawingLine && live.size == 2) live[1] = sample else live.add(sample)
                 if (drawingShape && live.size > 1) {
                     val anchor = holdPoint
                     if (anchor != null && hypot(wx - anchor.x, wy - anchor.y) > camera.worldLength(slop.toDouble())) {
                         view.removeCallbacks(hold)
-                        shape = null
                         holdPoint = null
                     }
                 }
@@ -349,12 +447,20 @@ internal class EditorPage(private val view: View, val redraw: () -> Unit) {
 
     private fun draft(): List<StrokeSample> = when {
         shape != null -> checkNotNull(shape)
-        drawingLine && live.size > 1 -> ShapeInk.line(live.first(), live.last())
+        drawingLine && live.size > 1 -> {
+            if (angleSnap) {
+                val a = live.first()
+                val b = live.last()
+                val va = a.copy(x = camera.viewX(a.x, a.y).toDouble(), y = camera.viewY(a.y, a.x).toDouble())
+                val vb = b.copy(x = camera.viewX(b.x, b.y).toDouble(), y = camera.viewY(b.y, b.x).toDouble())
+                ShapeInk.snapLine(va, vb).map { it.copy(x = camera.worldX(it.x, it.y), y = camera.worldY(it.y, it.x)) }
+            } else ShapeInk.line(live.first(), live.last())
+        }
         else -> live
     }
 
     private fun draftBounds(): InkBounds? = draft().takeIf { it.isNotEmpty() }?.let {
-        BasicPen.bounds(it, draftSize, draftStyle)
+        BasicPen.bounds(it, draftSize, draftStyle, draftWidthScale)
     }
 
     private fun updateHold(ending: Boolean) {
@@ -368,53 +474,93 @@ internal class EditorPage(private val view: View, val redraw: () -> Unit) {
     private fun trackTaps(event: MotionEvent) {
         val i = event.actionIndex
         val action = event.actionMasked
-        if (event.pointerCount > 2 || (0 until event.pointerCount).any {
+        if (event.pointerCount > 3 || (0 until event.pointerCount).any {
                 event.getToolType(it) != MotionEvent.TOOL_TYPE_FINGER
             } || (Build.VERSION.SDK_INT >= 33 && event.flags and MotionEvent.FLAG_CANCELED != 0)) {
             taps.cancel()
+            redoTaps.cancel()
             return
         }
+        if (event.pointerCount > 2) taps.cancel()
         if (action == MotionEvent.ACTION_DOWN) {
-            taps.begin(event.eventTime, event.getX(i), event.getY(i))
+            if (undoGesture != null) taps.begin(event.eventTime, event.getX(i), event.getY(i))
+            if (redoGesture != null) redoTaps.begin(event.eventTime, event.getX(i), event.getY(i))
             fingers[event.getPointerId(i)] = event.getX(i) to event.getY(i)
         } else if (action == MotionEvent.ACTION_POINTER_DOWN) {
-            taps.join(event.eventTime)
+            if (event.pointerCount == 2 && undoGesture != null) taps.join(event.eventTime)
+            if (redoGesture != null) redoTaps.join(event.eventTime)
             fingers[event.getPointerId(i)] = event.getX(i) to event.getY(i)
         }
-        if (!taps.pending) return
+        if (!taps.pending && !redoTaps.pending) return
         for (j in 0 until event.pointerCount) {
             val (x, y) = fingers[event.getPointerId(j)] ?: continue
-            if (!taps.inside(event.getX(j), event.getY(j), x, y) ||
+            val outsideUndo = !taps.inside(event.getX(j), event.getY(j), x, y) ||
                 (0 until event.historySize).any { h ->
                     !taps.inside(event.getHistoricalX(j, h), event.getHistoricalY(j, h), x, y)
-                }) taps.move(false)
+                }
+            if (outsideUndo) {
+                taps.move(false)
+                redoTaps.move(false)
+            }
         }
-        if (action == MotionEvent.ACTION_POINTER_UP) taps.leave(event.eventTime)
+        if (action == MotionEvent.ACTION_POINTER_UP) {
+            taps.leave(event.eventTime)
+            redoTaps.leave(event.eventTime)
+        }
         if (action == MotionEvent.ACTION_UP) {
             navigation.clearPair()
-            if (taps.end(event.eventTime)) undoGesture?.invoke()
+            if (redoTaps.end(event.eventTime)) {
+                taps.cancel()
+                redoGesture?.invoke()
+            } else if (taps.end(event.eventTime)) {
+                redoTaps.cancel()
+                undoGesture?.invoke()
+            }
         }
+    }
+
+    private fun endNavigation(redrawNow: Boolean): Boolean {
+        val settled = navPreview.end()
+        if (redrawNow && settled) redraw()
+        if (navigatingGesture) {
+            navigatingGesture = false
+            onNavigationChanged?.invoke(false)
+        }
+        return settled
     }
 
     private fun navigate(event: MotionEvent) {
         fun settleNav() {
-            if (navPreview.end()) redraw()
+            val snapped = !rotationLocked && navigation.rotationEnabled &&
+                camera.snapAngle(view.width, view.height)
+            if (snapped) onViewportChanged?.invoke()
+            val settled = endNavigation(redrawNow = true)
+            if (snapped && !settled) redraw()
         }
         fun pair(a: Int, b: Int, allowPreview: Boolean = false) {
             if (event.getToolType(a) != MotionEvent.TOOL_TYPE_FINGER || event.getToolType(b) != MotionEvent.TOOL_TYPE_FINGER) {
                 navigation.clearPair()
                 settleNav()
             } else {
-                if (allowPreview && !navPreview.isActive) {
-                    val doc = document
-                    if (doc != null) {
-                        navPreview.begin(view.width, view.height, camera, doc) { target ->
-                            drawCommitted(target, doc, null, false)
+                if (allowPreview) {
+                    if (!navPreview.isActive) {
+                        val doc = document
+                        if (doc != null) {
+                            navPreview.begin(view.width, view.height, camera, doc, paperGrid, captureCachedScene) { target ->
+                                drawCommitted(target, doc, null, false)
+                            }
                         }
+                    }
+                    if (!navigatingGesture) {
+                        navigatingGesture = true
+                        onNavigationChanged?.invoke(true)
                     }
                 }
                 if (navigation.update(event.getPointerId(a), event.getX(a), event.getY(a),
-                        event.getPointerId(b), event.getX(b), event.getY(b))) redraw()
+                        event.getPointerId(b), event.getX(b), event.getY(b))) {
+                    onViewportChanged?.invoke()
+                    redraw()
+                }
             }
         }
         when (event.actionMasked) {
@@ -448,7 +594,7 @@ internal class EditorPage(private val view: View, val redraw: () -> Unit) {
         if (live.isEmpty()) return true
         return if (hasTranslucentDraft) drawTranslucentDraft(canvas)
         else {
-            pen.draw(canvas, draft(), draftSize, style = draftStyle, color = draftColor)
+            pen.draw(canvas, draft(), draftSize, style = draftStyle, color = draftColor, widthScale = draftWidthScale)
             true
         }
     }
@@ -462,26 +608,59 @@ internal class EditorPage(private val view: View, val redraw: () -> Unit) {
         inkTimings.measure(VECTOR_REPLAY) {
             fun beforeLayer(id: Long) {
                 if (insertDraftInStack && pendingDraft && document.isAboveActive(id)) {
-                    pen.draw(canvas, draft(), draftSize, style = draftStyle, color = draftColor)
+                    pen.draw(canvas, draft(), draftSize, style = draftStyle, color = draftColor, widthScale = draftWidthScale)
                     pendingDraft = false
                 }
             }
             val strokes = document.visibleStrokesIn(bounds.left, bounds.top, bounds.right, bounds.bottom)
             val imageRows = if (document.hasImages) document.images else emptyList()
-            replayScene(document.layers, imageRows, strokes, { image ->
-                val area = imageSelection.bounds(image)
-                if (area.intersects(bounds)) {
-                    beforeLayer(image.layerId)
-                    images.draw(canvas, image, area)
+            val hasTranslucentLayer = document.layers.any { it.visible && it.opacity < 1f }
+            if (!hasTranslucentLayer) {
+                replayScene(document.layers, imageRows, strokes, { image ->
+                    val area = imageSelection.bounds(image)
+                    if (area.intersects(bounds)) {
+                        beforeLayer(image.layerId)
+                        images.draw(canvas, image, area)
+                    }
+                }, { stroke ->
+                    beforeLayer(stroke.layerId)
+                    val visible = if (sweep == null) stroke else sweep.preview(stroke)
+                    if (visible != null) pen.draw(canvas, if (strokeSelection.enabled) strokeSelection.preview(visible) else visible)
+                })
+            } else {
+                var strokeIdx = 0
+                for (layer in document.layers) {
+                    if (!layer.visible) continue
+                    val alpha = if (layer.opacity < 1f) (layer.opacity * 255f).roundToInt().coerceIn(0, 255) else 255
+                    val saved = if (alpha < 255) canvas.saveLayerAlpha(
+                        clip.left.toFloat(), clip.top.toFloat(), clip.right.toFloat(), clip.bottom.toFloat(), alpha
+                    ) else -1
+                    try {
+                        for (image in imageRows) {
+                            if (image.layerId != layer.id) continue
+                            val area = imageSelection.bounds(image)
+                            if (area.intersects(bounds)) images.draw(canvas, image, area)
+                        }
+                        while (strokeIdx < strokes.size && strokes[strokeIdx].layerId == layer.id) {
+                            val stroke = strokes[strokeIdx++]
+                            val visible = if (sweep == null) stroke else sweep.preview(stroke)
+                            if (visible != null) pen.draw(canvas, if (strokeSelection.enabled) strokeSelection.preview(visible) else visible)
+                        }
+                        if (insertDraftInStack && pendingDraft && layer.id == document.activeLayerId) {
+                            pen.draw(canvas, draft(), draftSize, style = draftStyle, color = draftColor, widthScale = draftWidthScale)
+                            pendingDraft = false
+                        }
+                    } finally {
+                        if (saved != -1) canvas.restoreToCount(saved)
+                    }
                 }
-            }, { stroke ->
-                beforeLayer(stroke.layerId)
-                val visible = if (sweep == null) stroke else sweep.preview(stroke)
-                if (visible != null) pen.draw(canvas, if (strokeSelection.enabled) strokeSelection.preview(visible) else visible)
-            })
+            }
         }
         return pendingDraft
     }
+
+    fun drawNavigationPreview(canvas: Canvas, width: Int, height: Int): Boolean =
+        navPreview.isActive && navPreview.draw(canvas, width, height, camera)
 
     fun draw(canvas: Canvas, showDraft: Boolean = true) {
         val document = document ?: return
@@ -495,7 +674,7 @@ internal class EditorPage(private val view: View, val redraw: () -> Unit) {
         }
         if (stillPending) {
             val cached = hasTranslucentDraft && drawTranslucentDraft(canvas)
-            if (!cached) pen.draw(canvas, draft(), draftSize, style = draftStyle, color = draftColor)
+            if (!cached) pen.draw(canvas, draft(), draftSize, style = draftStyle, color = draftColor, widthScale = draftWidthScale)
         }
         if (imageSelection.enabled) imageSelection.draw(canvas, document)
         if (strokeSelection.enabled) strokeSelection.draw(canvas, document)

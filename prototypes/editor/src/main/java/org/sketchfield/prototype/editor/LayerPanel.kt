@@ -2,6 +2,7 @@ package org.sketchfield.prototype.editor
 
 import android.app.AlertDialog
 import android.content.Context
+import android.os.Build
 import android.text.InputFilter
 import android.view.LayoutInflater
 import android.view.View
@@ -14,6 +15,9 @@ import android.widget.ImageButton
 import android.widget.LinearLayout
 import android.widget.ListView
 import android.widget.PopupMenu
+import android.widget.SeekBar
+import android.widget.TextView
+import kotlin.math.roundToInt
 import org.sketchfield.core.document.DocumentLayer
 import org.sketchfield.core.document.StrokeDocument
 
@@ -26,9 +30,12 @@ internal class LayerPanel(
 ) : LinearLayout(context) {
     private val rows: ListView
     private val add: Button
+    private val opacityLabel: TextView
+    private val opacitySlider: SeekBar
     private val adapter = LayerRows()
     private var stack = document.layers
     private var active = document.activeLayerId
+    private var syncingOpacity = false
     private var child: AlertDialog? = null
     private var rowMenu: PopupMenu? = null
 
@@ -39,6 +46,24 @@ internal class LayerPanel(
         rows.itemsCanFocus = true
         rows.adapter = adapter
         findViewById<View>(R.id.layer_close).setOnClickListener { close() }
+        opacityLabel = findViewById(R.id.layer_opacity_label)
+        opacitySlider = findViewById(R.id.layer_opacity_slider)
+        opacitySlider.setOnSeekBarChangeListener(object : SeekBar.OnSeekBarChangeListener {
+            private var dragging = false
+            override fun onStartTrackingTouch(view: SeekBar) { dragging = true }
+            override fun onProgressChanged(view: SeekBar, progress: Int, fromUser: Boolean) {
+                if (syncingOpacity) return
+                val percent = MIN_OPACITY_PERCENT + progress
+                showOpacity(percent)
+                if (fromUser && !dragging) commitOpacity(percent)
+            }
+            override fun onStopTrackingTouch(view: SeekBar) {
+                dragging = false
+                commitOpacity(MIN_OPACITY_PERCENT + view.progress)
+                syncOpacity()
+            }
+        })
+        syncOpacity()
         add = findViewById(R.id.layer_add)
         add.isEnabled = stack.size < DocumentLayer.LIMIT
         add.setOnClickListener {
@@ -64,6 +89,36 @@ internal class LayerPanel(
         active = document.activeLayerId
         adapter.notifyDataSetChanged()
         add.isEnabled = stack.size < DocumentLayer.LIMIT
+        syncOpacity()
+    }
+
+    private fun syncOpacity() {
+        val layer = document.activeLayer
+        val percent = (layer.opacity * 100f).roundToInt().coerceIn(MIN_OPACITY_PERCENT, 100)
+        showOpacity(percent)
+        syncingOpacity = true
+        opacitySlider.progress = percent - MIN_OPACITY_PERCENT
+        syncingOpacity = false
+        opacitySlider.isEnabled = !layer.locked
+        opacityLabel.alpha = if (layer.locked) 0.5f else 1f
+    }
+
+    private fun showOpacity(percent: Int) {
+        val text = context.getString(R.string.layer_opacity_value, percent)
+        opacityLabel.text = text
+        if (Build.VERSION.SDK_INT >= 30) {
+            opacitySlider.contentDescription = context.getText(R.string.layer_opacity)
+            opacitySlider.stateDescription = "$percent%"
+        } else {
+            opacitySlider.contentDescription = text
+        }
+    }
+
+    private fun commitOpacity(percent: Int) {
+        val layer = document.activeLayer
+        if (layer.locked) return
+        val target = (percent / 100f).coerceIn(DocumentLayer.MIN_OPACITY, 1f)
+        if (layer.opacity != target) edit { it.setLayerOpacity(layer.id, target) }
     }
 
     private fun showPrompt(prompt: AlertDialog) {
@@ -169,5 +224,9 @@ internal class LayerPanel(
             }
             return row
         }
+    }
+
+    private companion object {
+        const val MIN_OPACITY_PERCENT = 10
     }
 }

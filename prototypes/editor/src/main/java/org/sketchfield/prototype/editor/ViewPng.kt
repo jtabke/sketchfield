@@ -56,11 +56,35 @@ internal object ViewPng {
                 canvas.clipRect(0f, 0f, region.width.toFloat(), region.height.toFloat())
                 val pen = CanvasPen(camera)
                 val raster = CanvasImages(camera)
-                replayScene(snapshot.layers, snapshot.images, snapshot.visibleStrokes(), { image ->
-                    if (image.bounds.intersects(bounds)) raster.drawForOutput(canvas, image)
-                }, { stroke ->
-                    if (stroke.inkBounds.intersects(bounds.left, bounds.top, bounds.right, bounds.bottom)) pen.draw(canvas, stroke)
-                })
+                val strokes = snapshot.visibleStrokes()
+                val images = snapshot.images
+                var strokeIndex = 0
+                for (layer in snapshot.layers) {
+                    if (!layer.visible) continue
+                    var save = -1
+                    fun beginLayer() {
+                        if (save < 0 && layer.opacity < 1f) {
+                            save = canvas.saveLayerAlpha(null, (layer.opacity * 255f).roundToInt().coerceIn(0, 255))
+                        }
+                    }
+                    try {
+                        for (image in images) {
+                            if (image.layerId == layer.id && image.bounds.intersects(bounds)) {
+                                beginLayer()
+                                raster.drawForOutput(canvas, image)
+                            }
+                        }
+                        while (strokeIndex < strokes.size && strokes[strokeIndex].layerId == layer.id) {
+                            val stroke = strokes[strokeIndex++]
+                            if (stroke.inkBounds.intersects(bounds.left, bounds.top, bounds.right, bounds.bottom)) {
+                                beginLayer()
+                                pen.draw(canvas, stroke)
+                            }
+                        }
+                    } finally {
+                        if (save >= 0) canvas.restoreToCount(save)
+                    }
+                }
                 if (readCreated().use { it.read() } != -1) throw PortableBackup.NotEmpty()
                 writeCreated().use {
                     if (!bitmap.compress(Bitmap.CompressFormat.PNG, 100, it)) throw IOException("PNG encoding failed")

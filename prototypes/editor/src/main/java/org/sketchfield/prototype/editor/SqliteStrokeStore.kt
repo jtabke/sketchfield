@@ -28,6 +28,7 @@ import java.io.Closeable
 import java.io.File
 import java.io.IOException
 import java.nio.ByteBuffer
+import kotlin.math.roundToInt
 
 /** Incremental store for completed whole-stroke edits. All calls belong to one ordered worker. */
 internal class SqliteStrokeStore private constructor(private val db: SQLiteDatabase) : Closeable {
@@ -177,7 +178,7 @@ internal class SqliteStrokeStore private constructor(private val db: SQLiteDatab
      * fixed header; contour indices and all coordinate/pressure payload stay out of this cursor. */
     private fun countBackupSamples(): Long = db.rawQuery(
         "SELECT length(samples), CASE WHEN length(samples) % $SAMPLE_BYTES = 0 THEN NULL " +
-            "ELSE substr(samples, 1, 17) END FROM stroke", null,
+            "ELSE substr(samples, 1, 21) END FROM stroke", null,
     ).use { c ->
         var total = 0L
         while (c.moveToNext()) {
@@ -187,6 +188,7 @@ internal class SqliteStrokeStore private constructor(private val db: SQLiteDatab
                 val header = ByteBuffer.wrap(c.getBlob(1))
                 val tag = header.get(0).toInt()
                 val (size, breaks) = when (tag) {
+                    0x75 -> 21L to header.getInt(17)
                     0x74 -> 17L to header.getInt(13)
                     0x73 -> 9L to header.getInt(5)
                     in 0x70..0x72 -> 5L to header.getInt(1)
@@ -254,8 +256,11 @@ internal class SqliteStrokeStore private constructor(private val db: SQLiteDatab
                 buildList {
                     while (cursor.moveToNext()) {
                         val flags = cursor.readLong(2)
-                        check(flags in 0L..3L)
-                        add(DocumentLayer(cursor.readLong(0), cursor.getString(1), flags and 1L != 0L, flags and 2L != 0L))
+                        val base = flags and 3L
+                        val rawOpacity = flags ushr 8
+                        check((flags and 0xFFL) in 0L..3L && rawOpacity in 0L..254L && (flags ushr 16) == 0L)
+                        val opacity = if (rawOpacity == 0L) 1f else (rawOpacity / 255f).coerceIn(DocumentLayer.MIN_OPACITY, 1f)
+                        add(DocumentLayer(cursor.readLong(0), cursor.getString(1), base and 1L != 0L, base and 2L != 0L, opacity))
                     }
                 }
             }
@@ -267,11 +272,13 @@ internal class SqliteStrokeStore private constructor(private val db: SQLiteDatab
             "name TEXT NOT NULL, flags INTEGER NOT NULL)")
         db.delete("layers", null, null)
         for ((position, layer) in layers.withIndex()) {
+            val opacityBits = if (layer.opacity < 1f) ((layer.opacity * 255f).roundToInt().coerceIn(26, 254) shl 8) else 0
+            val flags = (if (layer.visible) 1 else 0) or (if (layer.locked) 2 else 0) or opacityBits
             db.insertOrThrow("layers", null, ContentValues(4).apply {
                 put("id", layer.id)
                 put("stack_order", position)
                 put("name", layer.name)
-                put("flags", (if (layer.visible) 1 else 0) or (if (layer.locked) 2 else 0))
+                put("flags", flags)
             })
         }
     }
@@ -294,16 +301,26 @@ internal class SqliteStrokeStore private constructor(private val db: SQLiteDatab
                     var color = InkColor.BLACK
                     var breaks: Set<Int> = emptySet()
                     var layer = DocumentLayer.BASE_ID
+                    var widthScale = 1f
                     if (b.remaining() % SAMPLE_BYTES != 0) {
                         check(b.remaining() >= 5 + SAMPLE_BYTES)
                         val tag = b.get().toInt()
-                        if (tag == 0x73 || tag == 0x74) {
-                            check(b.remaining() >= (if (tag == 0x74) 16 else 8) + SAMPLE_BYTES)
+                        if (tag == 0x73 || tag == 0x74 || tag == 0x75) {
+                            val minHeader = when (tag) {
+                                0x75 -> 20
+                                0x74 -> 16
+                                else -> 8
+                            }
+                            check(b.remaining() >= minHeader + SAMPLE_BYTES)
                             size = PenSize.decode(b.get().toInt())
                             style = InkStyle.decode(b.get().toInt())
                             color = InkColor.decode(b.get().toInt())
                             check(b.get().toInt() == 0) // Reserved extension flags.
-                            if (tag == 0x74) layer = b.long
+                            if (tag >= 0x74) layer = b.long
+                            if (tag == 0x75) {
+                                widthScale = Float.fromBits(b.int)
+                                check(widthScale.isFinite() && widthScale > 0f)
+                            }
                         } else {
                             check(tag in 0x70..0x72)
                             size = PenSize.decode(tag - 0x70)
@@ -337,7 +354,7 @@ internal class SqliteStrokeStore private constructor(private val db: SQLiteDatab
                         pressures[k] = Float.fromBits(b.int)
                     }
                     add(PlacedStroke(c.readLong(1), Stroke.fromArrays(c.readLong(0), xs, ys, times, pressures,
-                        size, breaks, style, color, layer)))
+                        size, breaks, style, color, layer, widthScale)))
                 }
             }
         }
@@ -357,9 +374,11 @@ internal class SqliteStrokeStore private constructor(private val db: SQLiteDatab
     }
 
     private fun sampleBlob(stroke: Stroke): ByteArray {
+        val scaled = stroke.widthScale != 1f
         val hasColorStyle = stroke.style != InkStyle.PEN || stroke.color != InkColor.BLACK
         val layered = stroke.layerId != DocumentLayer.BASE_ID
         val header = when {
+            scaled -> 21
             layered -> 17
             hasColorStyle -> 9
             stroke.size != PenSize.MEDIUM || stroke.breaks.isNotEmpty() -> 5
@@ -370,11 +389,17 @@ internal class SqliteStrokeStore private constructor(private val db: SQLiteDatab
         require(bytes <= MAX_PENDING_BYTES) { "Stroke blob outside supported size" }
         val blob = ByteBuffer.allocate(bytes.toInt())
         if (header != 0) {
-            if (hasColorStyle || layered) {
-                blob.put((if (layered) 0x74 else 0x73).toByte())
+            if (hasColorStyle || layered || scaled) {
+                val tag = when {
+                    scaled -> 0x75
+                    layered -> 0x74
+                    else -> 0x73
+                }
+                blob.put(tag.toByte())
                     .put(stroke.size.wire.toByte()).put(stroke.style.wire.toByte())
                     .put(stroke.color.wire.toByte()).put(0.toByte())
-                if (layered) blob.putLong(stroke.layerId)
+                if (tag >= 0x74) blob.putLong(stroke.layerId)
+                if (tag == 0x75) blob.putInt(stroke.widthScale.toRawBits())
             } else blob.put((0x70 + stroke.size.wire).toByte())
             blob.putInt(stroke.breaks.size)
             for (index in stroke.breaks) blob.putInt(index)

@@ -6,7 +6,10 @@
     <color name="editor_paper">#FFFFFF</color>
     <color name="editor_ink">#171717</color>
     <color name="editor_disabled">#595959</color>
-    <color name="editor_pressed">#EBEBEB</color>
+    <color name="editor_pressed">#DFDFDF</color>
+    <color name="editor_active_fill">#EAEAEA</color>
+    <color name="editor_surface_subtle">#F7F7F7</color>
+    <color name="editor_divider">#D4D4D4</color>
 
     <style name="SketchfieldTheme" parent="android:style/Theme.Material.Light.NoActionBar">
         <item name="android:statusBarColor">@color/editor_paper</item>

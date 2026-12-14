@@ -355,7 +355,8 @@ class FastInkCheck : Instrumentation() {
             ready(sheet)
             for ((style, width, nativeBrush) in listOf(
                 Triple(InkStyle.HIGHLIGHTER, 14f, BooxStrokeStyle.MARKER),
-                Triple(InkStyle.PENCIL, 2.2f, BooxStrokeStyle.CHARCOAL),
+                Triple(InkStyle.PENCIL, 3.2f, BooxStrokeStyle.CHARCOAL),
+                Triple(InkStyle.BRUSH, 7.4f, BooxStrokeStyle.NEO_BRUSH),
             )) {
                 main {
                     edge.calls.clear()
@@ -367,7 +368,7 @@ class FastInkCheck : Instrumentation() {
                     check(edge.calls == listOf("start", "first:90.0", "point:140.0", "up"))
                     check(edge.width == width && edge.styles.last() == nativeBrush)
                     check(edge.colors.last() == (0xff000000.toInt() or InkColor.RED.rgb))
-                    val previewPressure = if (style == InkStyle.PENCIL) listOf(.1f, .7f) else listOf(.5f, .5f)
+                    val previewPressure = if (nativeBrush.followsPressure) listOf(.1f, .7f) else listOf(.5f, .5f)
                     check(edge.pressures.takeLast(2) == previewPressure)
                     val saved = sheet.page.document!![0]
                     check(saved.style == style && saved.color == InkColor.RED)

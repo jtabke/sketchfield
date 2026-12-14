@@ -8,6 +8,7 @@ import android.os.Build
 import android.view.Gravity
 import android.view.View
 import android.view.ViewGroup
+import android.widget.CheckBox
 import android.widget.FrameLayout
 import android.widget.ImageButton
 import android.widget.ImageView
@@ -36,20 +37,33 @@ internal class InkPopover(private val content: FrameLayout, private val visible:
         colors: Map<InkColor, Int>,
         selectedColor: InkColor,
         style: InkStyle,
+        zoomRelativeSize: Boolean,
         changeWidth: (PenSize) -> Unit,
         changeColor: (InkColor) -> Unit,
+        changeZoomRelative: (Boolean) -> Unit,
     ) {
         if (content.width == 0 || content.height == 0) return
         dismiss()
         val context = content.context
         val edge = context.dp(8)
-        val width = minOf(context.dp(528), content.width - 2 * edge)
         val inWindow = IntArray(2).also(from::getLocationInWindow)
         val root = IntArray(2).also(content::getLocationInWindow)
-        val left = if (from.layoutDirection == View.LAYOUT_DIRECTION_RTL) inWindow[0] - root[0] + from.width - width
-            else inWindow[0] - root[0]
-        val top = inWindow[1] - root[1] + from.height + context.dp(2)
-        if (width <= 0 || content.height - top - edge < context.dp(48)) return
+        val anchorLeft = inWindow[0] - root[0]
+        val anchorTop = inWindow[1] - root[1]
+        val anchorRight = anchorLeft + from.width
+        val anchorBottom = anchorTop + from.height
+        val onLeftRail = anchorLeft < context.dp(80) && anchorTop > context.dp(40)
+        val onRightRail = anchorRight > content.width - context.dp(80) && anchorTop > context.dp(40)
+        val sideGap = context.dp(6)
+        val maxWidth = when {
+            onLeftRail -> content.width - anchorRight - sideGap - edge
+            onRightRail -> anchorLeft - sideGap - edge
+            else -> content.width - 2 * edge
+        }
+        val width = minOf(context.dp(460), maxWidth)
+        val maxHeight = if (onLeftRail || onRightRail) content.height - 2 * edge
+        else content.height - (anchorBottom + context.dp(2)) - edge
+        if (width <= context.dp(120) || maxHeight < context.dp(48)) return
 
         val target = context.dp(48)
         val innerWidth = width - 2 * edge
@@ -64,6 +78,17 @@ internal class InkPopover(private val content: FrameLayout, private val visible:
         body.addView(widthControls, if (inline) LinearLayout.LayoutParams(0, -2, 1f)
             else LinearLayout.LayoutParams(-1, -2))
         val slider = addWidthControl(widthControls, widths, selectedWidth, style, selectedColor, changeWidth)
+        val ink = context.getColor(R.color.editor_ink)
+        widthControls.addView(CheckBox(context).apply {
+            id = R.id.ink_zoom_relative
+            setText(R.string.editor_zoom_relative)
+            textSize = 14f
+            setTextColor(ink)
+            buttonTintList = ColorStateList.valueOf(ink)
+            isChecked = zoomRelativeSize
+            minHeight = context.dp(44)
+            setOnCheckedChangeListener { _, checked -> changeZoomRelative(checked) }
+        }, LinearLayout.LayoutParams(-1, -2))
 
         val palette = LinearLayout(context).apply {
             orientation = LinearLayout.VERTICAL
@@ -105,14 +130,26 @@ internal class InkPopover(private val content: FrameLayout, private val visible:
             addView(body)
         }
         panel.measure(View.MeasureSpec.makeMeasureSpec(width, View.MeasureSpec.EXACTLY),
-            View.MeasureSpec.makeMeasureSpec(content.height - top - edge, View.MeasureSpec.AT_MOST))
+            View.MeasureSpec.makeMeasureSpec(maxHeight, View.MeasureSpec.AT_MOST))
+        val panelHeight = panel.measuredHeight
+        val left = when {
+            onLeftRail -> anchorRight + sideGap
+            onRightRail -> anchorLeft - width - sideGap
+            from.layoutDirection == View.LAYOUT_DIRECTION_RTL -> anchorRight - width
+            else -> anchorLeft
+        }
+        val top = if (onLeftRail || onRightRail) {
+            (anchorTop + from.height / 2 - panelHeight / 2).coerceIn(edge, (content.height - panelHeight - edge).coerceAtLeast(edge))
+        } else {
+            anchorBottom + context.dp(2)
+        }
         val shield = FrameLayout(context).apply {
             isMotionEventSplittingEnabled = false
             setOnClickListener { dismiss() }
             importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO
             accessibilityPaneTitle = context.getText(R.string.editor_ink_settings)
-            addView(panel, FrameLayout.LayoutParams(width, panel.measuredHeight, Gravity.TOP or Gravity.LEFT).apply {
-                leftMargin = left.coerceIn(edge, content.width - width - edge)
+            addView(panel, FrameLayout.LayoutParams(width, panelHeight, Gravity.TOP or Gravity.LEFT).apply {
+                leftMargin = left.coerceIn(edge, (content.width - width - edge).coerceAtLeast(edge))
                 topMargin = top
             })
         }

@@ -18,9 +18,12 @@ import android.view.WindowInsetsController
 import android.widget.EditText
 import android.widget.FrameLayout
 import android.widget.ImageButton
+import android.widget.LinearLayout
 import android.widget.PopupMenu
 import android.widget.PopupWindow
+import android.widget.TextView
 import android.widget.Toast
+import kotlin.math.roundToInt
 import java.io.FileDescriptor
 import java.io.PrintWriter
 import java.lang.ref.WeakReference
@@ -51,6 +54,18 @@ open class EditorActivity : Activity() {
     private var pendingImage: ImageAsset? = null
     private lateinit var sheet: EditorPane
     private lateinit var toolbar: EditorToolbar
+    private lateinit var toolbarBottomDivider: View
+    private lateinit var workspace: LinearLayout
+    private lateinit var toolRail: LinearLayout
+    private lateinit var toolRailDivider: View
+    private lateinit var backToBook: View
+    private lateinit var zoomBadge: TextView
+    private lateinit var einkRefresh: View
+    private lateinit var focusToggle: View
+    private lateinit var focusRestore: View
+    private lateinit var selectionBar: View
+    private lateinit var selectionCount: TextView
+    private lateinit var selectionLayer: View
     private lateinit var overview: View
     private lateinit var undo: View
     private lateinit var redo: View
@@ -58,9 +73,17 @@ open class EditorActivity : Activity() {
     private lateinit var inkWidth: ImageButton
     private lateinit var inkColor: ImageButton
     private lateinit var inkEraser: ImageButton
+    private lateinit var toolLasso: ImageButton
+    private lateinit var toolLine: ImageButton
     private lateinit var inkPopover: InkPopover
+    private lateinit var viewPopover: ViewPopover
     private lateinit var brushes: Map<InkStyle, ImageButton>
+    private lateinit var quickColors: Map<InkColor, ImageButton>
     private lateinit var layers: View
+    private lateinit var layersBadge: TextView
+    private var focusMode = false
+    private var railOnRight = false
+    private var lastZoomPercent = -1
     private var attachment: Attachment? = null
     private var namedViewPending = true
     private var layerPanel: LayerPanel? = null
@@ -76,6 +99,18 @@ open class EditorActivity : Activity() {
         val sheetView = findViewById<View>(R.id.sheet)
         sheet = sheetView as EditorPane
         toolbar = findViewById(R.id.toolbar)
+        toolbarBottomDivider = findViewById(R.id.toolbar_bottom_divider)
+        workspace = findViewById(R.id.editor_workspace)
+        toolRail = findViewById(R.id.tool_rail)
+        toolRailDivider = findViewById(R.id.tool_rail_divider)
+        backToBook = findViewById(R.id.back_to_book)
+        zoomBadge = findViewById(R.id.zoom_badge)
+        einkRefresh = findViewById(R.id.eink_refresh)
+        focusToggle = findViewById(R.id.focus_toggle)
+        focusRestore = findViewById(R.id.focus_restore)
+        selectionBar = findViewById(R.id.selection_bar)
+        selectionCount = findViewById(R.id.selection_count)
+        selectionLayer = findViewById(R.id.selection_layer)
         overview = findViewById(R.id.overview)
         overview.setOnClickListener { sheet.overview() }
         undo = findViewById(R.id.undo)
@@ -85,6 +120,7 @@ open class EditorActivity : Activity() {
         drawingTool.setOnClickListener { if (sheet.page.imageSelection.enabled) setImageMode(false) else showToolMenu(it) }
         sheetView.addOnLayoutChangeListener { _, _, _, _, _, _, _, _, _ -> finishImageImport() }
         layers = findViewById(R.id.layers)
+        layersBadge = findViewById(R.id.layers_badge)
         if (trial != null) layers.visibility = View.GONE
         layers.setOnClickListener { showLayers() }
         if (slot == Sheet.RECOVERED) toolbar.showRecoveredTitle()
@@ -92,18 +128,45 @@ open class EditorActivity : Activity() {
             sheet.page.eraseWithNib = savedInstanceState?.getBoolean(NIB_ERASER) == true
             sheet.page.lineTool = savedInstanceState?.getBoolean(LINE_TOOL) == true
             sheet.page.partialErase = savedInstanceState?.getBoolean(PARTIAL_ERASE) == true
-            val size = toolPreferences.getInt(PEN_SIZE, PenSize.MEDIUM.wire)
-            val style = toolPreferences.getInt(PEN_STYLE, InkStyle.PEN.wire)
-            val color = toolPreferences.getInt(INK_COLOR, InkColor.BLACK.wire)
-            sheet.page.penSize = PenSize.entries.firstOrNull { it.wire == size } ?: PenSize.MEDIUM
-            sheet.page.penStyle = InkStyle.entries.firstOrNull { it.wire == style } ?: InkStyle.PEN
-            sheet.page.inkColor = InkColor.entries.firstOrNull { it.wire == color } ?: InkColor.BLACK
+            val styleWire = toolPreferences.getInt(PEN_STYLE, InkStyle.PEN.wire)
+            val style = InkStyle.entries.firstOrNull { it.wire == styleWire } ?: InkStyle.PEN
+            sheet.page.penStyle = style
+            loadBrushPreset(style)
+            sheet.page.zoomRelativeSize = toolPreferences.getBoolean(ZOOM_RELATIVE_SIZE, false)
+            sheet.page.rotationLocked = toolPreferences.getBoolean(ROTATION_LOCKED, false)
+            sheet.page.angleSnap = toolPreferences.getBoolean(ANGLE_SNAP, true)
+            sheet.page.stylusButtonAction = EditorPage.StylusButtonAction.fromWire(
+                toolPreferences.getInt(STYLUS_BUTTON, EditorPage.StylusButtonAction.ERASER.wire),
+            )
             sheet.page.recognizeShapes = savedInstanceState?.getBoolean(SHAPE_HOLD) == true
             sheet.page.undoGesture = { history(StrokeDocument::undo) }
+            sheet.page.redoGesture = { history(StrokeDocument::redo) }
+            sheet.page.onToolModeChanged = ::updateInkStrip
             toolbar.showNamedTitle(it.title, sheet.page.eraseWithNib)
+            backToBook.visibility = View.VISIBLE
+            backToBook.setOnClickListener { returnToSketchbook() }
+            viewPopover = ViewPopover(findViewById<FrameLayout>(android.R.id.content), sheet::menuVisible)
+            zoomBadge.visibility = View.VISIBLE
+            zoomBadge.setOnClickListener { anchor -> showViewPopover(anchor, it) }
+            zoomBadge.setOnLongClickListener {
+                sheet.overview()
+                true
+            }
+            einkRefresh.visibility = View.VISIBLE
+            einkRefresh.setOnClickListener { sheet.fullRefresh() }
+            focusToggle.visibility = View.VISIBLE
+            focusToggle.setOnClickListener { setFocusMode(true) }
+            focusRestore.setOnClickListener { setFocusMode(false) }
             redo.visibility = View.VISIBLE
             overview.visibility = View.GONE
+            railOnRight = toolPreferences.getBoolean(RAIL_ON_RIGHT, false)
+            applyRailSide()
             setupInkStrip()
+            setupSelectionBar()
+            sheet.page.onViewportChanged = ::updateZoomBadge
+            sheet.page.strokeSelection.onSelectionChanged = ::updateSelectionBar
+            updateZoomBadge()
+            if (savedInstanceState?.getBoolean(FOCUS_MODE) == true) setFocusMode(true)
             // Recovery can finish before the first layout. If so, finish opening at the
             // first usable sheet size, before its drawing or input is enabled.
             sheetView.viewTreeObserver.addOnPreDrawListener(object : ViewTreeObserver.OnPreDrawListener {
@@ -191,6 +254,12 @@ open class EditorActivity : Activity() {
                         }
                     }
                     setGroupCheckable(GRID_OPTIONS, true, true)
+                }
+                add(if (railOnRight) R.string.editor_rail_to_left else R.string.editor_rail_to_right).setOnMenuItemClickListener {
+                    railOnRight = !railOnRight
+                    toolPreferences.edit().putBoolean(RAIL_ON_RIGHT, railOnRight).apply()
+                    applyRailSide()
+                    true
                 }
                 add(R.string.sketchbook_return).setOnMenuItemClickListener { returnToSketchbook(); true }
             }
@@ -361,6 +430,7 @@ open class EditorActivity : Activity() {
                 layerPanel = null
                 panel.dismissMenus()
                 layers.isActivated = false
+                updateLayersBadge()
                 sheet.menuVisible(false)
             }
         }
@@ -416,9 +486,195 @@ open class EditorActivity : Activity() {
             isChecked = page.recognizeShapes
             setOnMenuItemClickListener {
                 page.recognizeShapes = !page.recognizeShapes
+                updateInkStrip()
                 true
             }
         }
+        menu.addSubMenu(R.string.editor_stylus_button).apply {
+            for ((action, label) in listOf(
+                EditorPage.StylusButtonAction.ERASER to R.string.editor_stylus_button_eraser,
+                EditorPage.StylusButtonAction.PARTIAL_ERASER to R.string.editor_stylus_button_partial,
+                EditorPage.StylusButtonAction.LASSO to R.string.editor_stylus_button_lasso,
+            )) {
+                add(STYLUS_BUTTON_GROUP, Menu.NONE, Menu.NONE, label).apply {
+                    isChecked = page.stylusButtonAction == action
+                    setOnMenuItemClickListener {
+                        page.stylusButtonAction = action
+                        toolPreferences.edit().putInt(STYLUS_BUTTON, action.wire).apply()
+                        true
+                    }
+                }
+            }
+            setGroupCheckable(STYLUS_BUTTON_GROUP, true, true)
+        }
+    }
+
+    private fun defaultPreset(style: InkStyle): Pair<PenSize, InkColor> = when (style) {
+        InkStyle.PEN -> PenSize.MEDIUM to InkColor.BLACK
+        InkStyle.FINELINER -> PenSize.THIN to InkColor.BLACK
+        InkStyle.HIGHLIGHTER -> PenSize.THICK to InkColor.YELLOW
+        InkStyle.PENCIL -> PenSize.MEDIUM to InkColor.GRAY
+        InkStyle.BRUSH -> PenSize.MEDIUM to InkColor.BLACK
+    }
+
+    private fun loadBrushPreset(style: InkStyle) {
+        val (defSize, defColor) = defaultPreset(style)
+        val sizeKey = "${PEN_SIZE}_${style.wire}"
+        val colorKey = "${INK_COLOR}_${style.wire}"
+        val sizeWire = if (toolPreferences.contains(sizeKey)) toolPreferences.getInt(sizeKey, defSize.wire)
+        else if (style == InkStyle.PEN) toolPreferences.getInt(PEN_SIZE, defSize.wire) else defSize.wire
+        val colorWire = if (toolPreferences.contains(colorKey)) toolPreferences.getInt(colorKey, defColor.wire)
+        else if (style == InkStyle.PEN) toolPreferences.getInt(INK_COLOR, defColor.wire) else defColor.wire
+        sheet.page.penSize = PenSize.entries.firstOrNull { it.wire == sizeWire } ?: defSize
+        sheet.page.inkColor = InkColor.entries.firstOrNull { it.wire == colorWire } ?: defColor
+    }
+
+    private fun saveBrushPreset(style: InkStyle, size: PenSize, color: InkColor) {
+        toolPreferences.edit()
+            .putInt(PEN_SIZE, size.wire)
+            .putInt(INK_COLOR, color.wire)
+            .putInt("${PEN_SIZE}_${style.wire}", size.wire)
+            .putInt("${INK_COLOR}_${style.wire}", color.wire)
+            .apply()
+    }
+
+    private fun showViewPopover(anchor: View, sketch: Sketchbook.Entry) {
+        if (!::viewPopover.isInitialized) return
+        val page = sheet.page
+        val pct = (page.camera.scale * 100.0).roundToInt().coerceAtLeast(1)
+        val bookmarks = app.sketchbook.bookmarks(sketch)
+        viewPopover.show(
+            from = anchor,
+            zoomPercent = pct,
+            rotationLocked = page.rotationLocked,
+            angleSnap = page.angleSnap,
+            currentGrid = page.paperGrid,
+            bookmarks = bookmarks,
+            canAddBookmark = bookmarks.size < ViewBookmarks.MAX_COUNT,
+            onResetZoom = {
+                sheet.cancelGesture()
+                page.resetZoomTo100()
+            },
+            onFitAll = { sheet.overview() },
+            onToggleRotationLock = { locked ->
+                page.rotationLocked = locked
+                toolPreferences.edit().putBoolean(ROTATION_LOCKED, locked).apply()
+            },
+            onToggleAngleSnap = { snap ->
+                page.angleSnap = snap
+                toolPreferences.edit().putBoolean(ANGLE_SNAP, snap).apply()
+            },
+            onSelectGrid = { grid ->
+                page.paperGrid = grid
+                app.sketchbook.setPaperGrid(sketch, grid)
+            },
+            onJumpBookmark = { bm ->
+                sheet.cancelGesture()
+                if (page.restoreCenter(bm.center)) page.redraw()
+            },
+            onSaveBookmark = { promptSaveBookmark(sketch) },
+            onDeleteBookmark = { bm ->
+                val remaining = app.sketchbook.bookmarks(sketch).filterNot { it.name == bm.name }
+                app.sketchbook.setBookmarks(sketch, remaining)
+            },
+        )
+    }
+
+    private fun updateLayersBadge() {
+        val doc = sheet.page.document
+        if (doc == null || doc.layers.size <= 1 || layers.visibility != View.VISIBLE) {
+            layersBadge.visibility = View.GONE
+            return
+        }
+        val activeIdx = doc.layers.indexOfFirst { it.id == doc.activeLayerId }
+        layersBadge.text = ((if (activeIdx >= 0) activeIdx else 0) + 1).toString()
+        layersBadge.visibility = View.VISIBLE
+    }
+
+    private fun applyRailSide() {
+        if (toolRail.parent !== workspace) return
+        val desiredIndex = if (railOnRight) 1 else 0
+        if (workspace.indexOfChild(toolRail) != desiredIndex) {
+            workspace.removeView(toolRail)
+            workspace.addView(toolRail, desiredIndex)
+        }
+        val dividerIndex = if (railOnRight) 0 else 1
+        if (toolRail.indexOfChild(toolRailDivider) != dividerIndex) {
+            toolRail.removeView(toolRailDivider)
+            toolRail.addView(toolRailDivider, dividerIndex)
+        }
+    }
+
+    private fun setFocusMode(enabled: Boolean) {
+        if (focusMode == enabled) return
+        focusMode = enabled
+        if (enabled) {
+            closeLayers()
+            if (::inkPopover.isInitialized) inkPopover.dismiss()
+            if (::viewPopover.isInitialized) viewPopover.dismiss()
+        }
+        val chromeVisibility = if (enabled) View.GONE else View.VISIBLE
+        toolbar.visibility = chromeVisibility
+        toolbarBottomDivider.visibility = chromeVisibility
+        if (namedSketch != null) toolRail.visibility = chromeVisibility
+        focusRestore.visibility = if (enabled) View.VISIBLE else View.GONE
+        updateSelectionBar()
+    }
+
+    private fun updateZoomBadge() {
+        if (namedSketch == null) return
+        val pct = (sheet.page.camera.scale * 100.0).roundToInt().coerceAtLeast(1)
+        if (pct == lastZoomPercent) return
+        lastZoomPercent = pct
+        zoomBadge.text = getString(R.string.editor_zoom_percent, pct)
+        zoomBadge.contentDescription = getString(R.string.editor_zoom_reset_hint, pct)
+        zoomBadge.tooltipText = zoomBadge.contentDescription
+    }
+
+    private fun setupSelectionBar() {
+        findViewById<View>(R.id.selection_duplicate).setOnClickListener {
+            val ids = sheet.page.strokeSelection.selected.toSet()
+            if (ids.isEmpty()) return@setOnClickListener
+            var copied: List<Long> = emptyList()
+            history { copied = it.duplicateStrokes(ids, 24.0, 24.0).map { s -> s.id } }
+            if (copied.isNotEmpty()) sheet.page.strokeSelection.setSelection(copied)
+        }
+        findViewById<View>(R.id.selection_restyle).setOnClickListener {
+            val ids = sheet.page.strokeSelection.selected.toSet()
+            if (ids.isEmpty()) return@setOnClickListener
+            history { it.restyleStrokes(ids, color = sheet.page.inkColor, size = sheet.page.penSize) }
+        }
+        selectionLayer.setOnClickListener {
+            val doc = sheet.page.document ?: return@setOnClickListener
+            val ids = sheet.page.strokeSelection.selected.toSet()
+            if (ids.isEmpty()) return@setOnClickListener
+            val targets = doc.layers.filter { it.id != doc.activeLayerId && it.visible && !it.locked }
+            if (targets.isNotEmpty()) promptMoveSelectionToLayer(ids, targets)
+        }
+        findViewById<View>(R.id.selection_delete).setOnClickListener {
+            val ids = sheet.page.strokeSelection.selected.toSet()
+            if (ids.isEmpty()) return@setOnClickListener
+            history { it.deleteStrokes(ids) }
+            sheet.page.strokeSelection.clearSelection()
+        }
+        findViewById<View>(R.id.selection_done).setOnClickListener {
+            sheet.page.strokeSelection.clearSelection()
+        }
+    }
+
+    private fun updateSelectionBar() {
+        if (namedSketch == null || focusMode) {
+            selectionBar.visibility = View.GONE
+            return
+        }
+        val sel = sheet.page.strokeSelection
+        val doc = sheet.page.document
+        val show = sel.enabled && sel.hasSelection && doc != null
+        selectionBar.visibility = if (show) View.VISIBLE else View.GONE
+        if (!show) return
+        selectionCount.text = getString(R.string.selection_count, sel.selected.size)
+        val hasLayerTargets = doc.layers.any { it.id != doc.activeLayerId && it.visible && !it.locked }
+        selectionLayer.visibility = if (hasLayerTargets) View.VISIBLE else View.GONE
     }
 
     private fun setupInkStrip() {
@@ -427,12 +683,22 @@ open class EditorActivity : Activity() {
         inkWidth = findViewById(R.id.ink_width)
         inkColor = findViewById(R.id.ink_color)
         inkEraser = findViewById(R.id.ink_eraser)
+        toolLasso = findViewById(R.id.tool_lasso)
+        toolLine = findViewById(R.id.tool_line)
         brushes = mapOf(
-            InkStyle.PEN to findViewById(R.id.brush_pen),
             InkStyle.FINELINER to findViewById(R.id.brush_fineliner),
-            InkStyle.HIGHLIGHTER to findViewById(R.id.brush_highlighter),
+            InkStyle.PEN to findViewById(R.id.brush_pen),
             InkStyle.PENCIL to findViewById(R.id.brush_pencil),
+            InkStyle.BRUSH to findViewById(R.id.brush_brush),
+            InkStyle.HIGHLIGHTER to findViewById(R.id.brush_highlighter),
         )
+        quickColors = linkedMapOf(
+            InkColor.BLACK to findViewById(R.id.quick_color_black),
+            InkColor.BLUE to findViewById(R.id.quick_color_blue),
+            InkColor.RED to findViewById(R.id.quick_color_red),
+            InkColor.YELLOW to findViewById(R.id.quick_color_yellow),
+        )
+        toolRail.visibility = View.VISIBLE
         findViewById<View>(R.id.ink_strip).visibility = View.VISIBLE
         inkEraser.visibility = View.VISIBLE
         inkColor.imageTintList = null // The outline stays dark; the swatch retains its own color.
@@ -447,11 +713,33 @@ open class EditorActivity : Activity() {
                     page.eraseWithNib = false
                     page.partialErase = false
                     page.lineTool = false
-                    page.penStyle = style
+                    if (page.penStyle != style) {
+                        page.penStyle = style
+                        loadBrushPreset(style)
+                    }
                     toolPreferences.edit().putInt(PEN_STYLE, style.wire).apply()
                     updateInkStrip()
                     sheet.inkSettingsChanged()
                 }
+            }
+        }
+        quickColors.forEach { (color, button) ->
+            button.imageTintList = null
+            button.setImageDrawable(inkSwatch(color))
+            button.tooltipText = button.contentDescription
+            button.setOnClickListener {
+                if (page.imageSelection.enabled) setImageMode(false)
+                if (page.strokeSelection.enabled) page.strokeSelection.setEnabled(false)
+                sheet.cancelGesture()
+                page.eraseWithNib = false
+                page.partialErase = false
+                page.lineTool = false
+                if (page.inkColor != color) {
+                    page.inkColor = color
+                    saveBrushPreset(page.penStyle, page.penSize, color)
+                }
+                updateInkStrip()
+                sheet.inkSettingsChanged()
             }
         }
         inkEraser.tooltipText = inkEraser.contentDescription
@@ -459,25 +747,69 @@ open class EditorActivity : Activity() {
             if (page.imageSelection.enabled) setImageMode(false)
             if (page.strokeSelection.enabled) page.strokeSelection.setEnabled(false)
             sheet.cancelGesture()
-            page.eraseWithNib = !page.eraseWithNib
+            val turningOn = !page.eraseWithNib && !page.partialErase
+            page.eraseWithNib = turningOn
             page.partialErase = false
             page.lineTool = false
             updateInkStrip()
+            sheet.inkSettingsChanged()
+        }
+        inkEraser.setOnLongClickListener {
+            if (page.imageSelection.enabled) setImageMode(false)
+            if (page.strokeSelection.enabled) page.strokeSelection.setEnabled(false)
+            sheet.cancelGesture()
+            page.eraseWithNib = false
+            page.partialErase = !page.partialErase
+            page.lineTool = false
+            updateInkStrip()
+            sheet.inkSettingsChanged()
+            true
+        }
+        toolLasso.setOnClickListener {
+            if (page.imageSelection.enabled) setImageMode(false)
+            sheet.cancelGesture()
+            val enable = !page.strokeSelection.enabled
+            page.strokeSelection.setEnabled(enable)
+            page.eraseWithNib = false
+            page.partialErase = false
+            page.lineTool = false
+            updateInkStrip()
+            sheet.inkSettingsChanged()
+        }
+        toolLine.setOnClickListener {
+            if (page.imageSelection.enabled) setImageMode(false)
+            if (page.strokeSelection.enabled) page.strokeSelection.setEnabled(false)
+            sheet.cancelGesture()
+            page.lineTool = !page.lineTool
+            page.eraseWithNib = false
+            page.partialErase = false
+            updateInkStrip()
+            sheet.inkSettingsChanged()
         }
         val showInkSettings = View.OnClickListener { anchor ->
             inkPopover.show(anchor, widths, page.penSize, colors, page.inkColor, page.penStyle,
+                page.zoomRelativeSize,
                 changeWidth = { size ->
                     if (page.penSize != size) {
                         page.penSize = size
-                        toolPreferences.edit().putInt(PEN_SIZE, size.wire).apply()
+                        saveBrushPreset(page.penStyle, size, page.inkColor)
                         updateInkStrip()
+                        sheet.inkSettingsChanged()
                     }
                 },
                 changeColor = { color ->
                     if (page.inkColor != color) {
                         page.inkColor = color
-                        toolPreferences.edit().putInt(INK_COLOR, color.wire).apply()
+                        saveBrushPreset(page.penStyle, page.penSize, color)
                         updateInkStrip()
+                        sheet.inkSettingsChanged()
+                    }
+                },
+                changeZoomRelative = { relative ->
+                    if (page.zoomRelativeSize != relative) {
+                        page.zoomRelativeSize = relative
+                        toolPreferences.edit().putBoolean(ZOOM_RELATIVE_SIZE, relative).apply()
+                        sheet.inkSettingsChanged()
                     }
                 })
         }
@@ -495,7 +827,11 @@ open class EditorActivity : Activity() {
         }
         syncImageTool()
         brushes.forEach { (style, button) -> button.markActive(freehand && page.penStyle == style) }
-        inkEraser.markActive(page.eraseWithNib)
+        quickColors.forEach { (color, button) -> button.markActive(page.inkColor == color) }
+        inkEraser.markActive(page.eraseWithNib || page.partialErase)
+        toolLasso.markActive(page.strokeSelection.enabled)
+        toolLine.markActive(page.lineTool)
+        updateSelectionBar()
         inkWidth.setImageDrawable(widthSample(page.penSize))
         inkWidth.contentDescription = getString(R.string.editor_width_value, getText(widths.getValue(page.penSize)))
         inkWidth.tooltipText = inkWidth.contentDescription
@@ -588,7 +924,7 @@ open class EditorActivity : Activity() {
     private fun syncImageTool() {
         if (namedSketch == null) return
         val page = sheet.page
-        drawingTool.isActivated = page.imageSelection.enabled || page.strokeSelection.enabled
+        drawingTool.isActivated = page.imageSelection.enabled || page.partialErase || page.recognizeShapes
         if (page.imageSelection.enabled) {
             drawingTool.contentDescription = getText(R.string.image_done)
             drawingTool.tooltipText = drawingTool.contentDescription
@@ -648,6 +984,7 @@ open class EditorActivity : Activity() {
             outState.putBoolean(LINE_TOOL, sheet.page.lineTool)
             outState.putBoolean(PARTIAL_ERASE, sheet.page.partialErase)
             outState.putBoolean(SHAPE_HOLD, sheet.page.recognizeShapes)
+            outState.putBoolean(FOCUS_MODE, focusMode)
         }
         outState.putInt("picker", picker)
         outState.putLong("imageLayer", imageLayer)
@@ -744,11 +1081,20 @@ open class EditorActivity : Activity() {
         layers.setEnabledIfChanged(doc != null && layers.visibility == View.VISIBLE)
         if (::inkPopover.isInitialized) {
             if (doc == null) inkPopover.dismiss()
+            if (doc == null && ::viewPopover.isInitialized) viewPopover.dismiss()
             brushes.values.forEach { it.setEnabledIfChanged(doc != null) }
+            quickColors.values.forEach { it.setEnabledIfChanged(doc != null) }
             inkWidth.setEnabledIfChanged(doc != null)
             inkColor.setEnabledIfChanged(doc != null)
             inkEraser.setEnabledIfChanged(doc != null)
+            toolLasso.setEnabledIfChanged(doc != null)
+            toolLine.setEnabledIfChanged(doc != null)
+            zoomBadge.setEnabledIfChanged(doc != null)
+            einkRefresh.setEnabledIfChanged(doc != null)
         }
+        updateLayersBadge()
+        updateSelectionBar()
+        updateZoomBadge()
         toolbar.display(if (document != null && doc == null) Status.OPENING else editor.status)
         if (pendingImage != null && (doc != null || editor.status == Status.OPEN_FAILED)) {
             // Session refresh can run inside attach or edit. Finish on the next owner turn.
@@ -758,6 +1104,8 @@ open class EditorActivity : Activity() {
 
     internal fun returnToSketchbook() {
         if (::inkPopover.isInitialized && inkPopover.dismiss()) return
+        if (::viewPopover.isInitialized && viewPopover.dismiss()) return
+        if (focusMode) { setFocusMode(false); return }
         val sketch = namedSketch
         if (sketch != null && picker != 0) {
             Toast.makeText(this, R.string.sketchbook_wait_picker, Toast.LENGTH_SHORT).show()
@@ -806,6 +1154,7 @@ open class EditorActivity : Activity() {
     override fun onPause() {
         closeLayers()
         if (::inkPopover.isInitialized) inkPopover.dismiss()
+        if (::viewPopover.isInitialized) viewPopover.dismiss()
         (sheet as? EditorSheet)?.setEditorResumed(false)
         sheet.cancelGesture()
         attachment?.detach()
@@ -827,11 +1176,18 @@ open class EditorActivity : Activity() {
         const val NIB_ERASER = "eraseWithNib"
         const val NIB_TOOLS = 1
         const val GRID_OPTIONS = 2
+        const val STYLUS_BUTTON_GROUP = 3
         const val LINE_TOOL = "lineTool"
         const val PARTIAL_ERASE = "partialErase"
         const val PEN_SIZE = "penSize"
         const val PEN_STYLE = "penStyle"
         const val INK_COLOR = "inkColor"
+        const val ZOOM_RELATIVE_SIZE = "zoomRelativeSize"
+        const val RAIL_ON_RIGHT = "railOnRight"
+        const val FOCUS_MODE = "focusMode"
+        const val ROTATION_LOCKED = "rotationLocked"
+        const val ANGLE_SNAP = "angleSnap"
+        const val STYLUS_BUTTON = "stylusButton"
         val widths = linkedMapOf(PenSize.THIN to R.string.pen_thin,
             PenSize.MEDIUM to R.string.pen_medium, PenSize.THICK to R.string.pen_thick)
         val colors = linkedMapOf(InkColor.BLACK to R.string.ink_black, InkColor.GRAY to R.string.ink_gray,

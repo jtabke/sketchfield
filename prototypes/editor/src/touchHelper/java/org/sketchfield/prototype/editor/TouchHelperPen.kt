@@ -48,6 +48,9 @@ private class TouchHelperPen(private val sheet: EditorSheet) : EditorFastInk {
     private var reason = if (androidOnly) "not-boox" else "ready"
     private var repaintAfterPost = false
     private var preferRegionalRepaint = false
+    private var inFastNav = false
+    private var fastNavTarget: View? = null
+    private var refreshing = false
 
     private var fed = 0L
     private var handled = 0L
@@ -146,15 +149,98 @@ private class TouchHelperPen(private val sheet: EditorSheet) : EditorFastInk {
 
     override fun interrupt() {
         navigating = false
+        if (inFastNav) {
+            inFastNav = false
+            val target = fastNavTarget ?: scene
+            fastNavTarget = null
+            target?.let { host ->
+                runCatching {
+                    EpdController.disableA2ForSpecificView(host)
+                    EpdController.resetViewUpdateMode(host)
+                    EpdController.clearTransientUpdate(false)
+                }
+            }
+        }
         scene?.cancelPreparation()
         closeHelper("interrupted")
+    }
+
+    override fun navigating(active: Boolean, overlay: View?) {
+        val host = scene ?: return
+        if (androidOnly) return
+        if (active) {
+            if (!inFastNav) {
+                val target = overlay ?: host
+                fastNavTarget = target
+                inFastNav = true
+                runCatching {
+                    EpdController.enableA2ForSpecificView(target)
+                    EpdController.setViewDefaultUpdateMode(target, UpdateMode.ANIMATION_X)
+                    EpdController.applyTransientUpdate(UpdateMode.ANIMATION_X)
+                    EpdController.invalidate(target, UpdateMode.ANIMATION_X)
+                }
+            }
+        } else if (inFastNav) {
+            inFastNav = false
+            val target = fastNavTarget ?: overlay ?: host
+            fastNavTarget = null
+            runCatching {
+                EpdController.disableA2ForSpecificView(target)
+                EpdController.resetViewUpdateMode(target)
+                EpdController.clearTransientUpdate(false)
+            }
+            preferRegionalRepaint = false
+            repaintAfterPost = true
+            host.change()
+            host.submitPending()
+            if (repaintAfterPost && host.ready) scenePosted(null)
+        }
+    }
+
+    override fun onNavigationFrame(overlay: View) {
+        if (!inFastNav || androidOnly) return
+        runCatching { EpdController.invalidate(overlay, UpdateMode.ANIMATION_X) }
     }
 
     override fun releaseForShape() {
         closeHelper("shape-recognized")
     }
 
+    override fun fullRefresh() {
+        if (androidOnly) {
+            sheet.invalidate()
+            return
+        }
+        val host = scene ?: return
+        navigating = false
+        if (inFastNav) {
+            inFastNav = false
+            runCatching {
+                EpdController.disableA2ForSpecificView(host)
+                EpdController.clearTransientUpdate(false)
+            }
+        }
+        if (helper != null) closeHelper("manual-refresh") else reason = "manual-refresh"
+        preferRegionalRepaint = false
+        repaintAfterPost = false
+        refreshing = true
+        try {
+            host.change()
+            host.submitPending()
+        } finally {
+            refreshing = false
+        }
+        if (androidOnly) return
+        runCatching { EpdController.invalidate(host, UpdateMode.GC) }
+        rearmIfReady()
+    }
+
     private fun scenePosted(damage: Rect?) {
+        if (refreshing) return
+        if (inFastNav) {
+            scene?.let { host -> runCatching { EpdController.invalidate(host, UpdateMode.ANIMATION_X) } }
+            return
+        }
         if (repaintAfterPost) {
             repaintAfterPost = false
             val region = damage?.takeIf { preferRegionalRepaint && !it.isEmpty }
@@ -196,13 +282,14 @@ private class TouchHelperPen(private val sheet: EditorSheet) : EditorFastInk {
 
     private fun desiredBrush(): HelperBrush {
         val page = sheet.page
-        val width = (BasicPen.width(0.5f, page.penSize, page.penStyle) * page.camera.scale).toFloat()
+        val width = (BasicPen.width(0.5f, page.penSize, page.penStyle, page.currentWidthScale()) * page.camera.scale).toFloat()
         val argb = opaqueInkArgb(page.inkColor)
         val (sdkStyle, name) = when (page.penStyle) {
             InkStyle.PEN -> TouchHelper.STROKE_STYLE_FOUNTAIN to "FOUNTAIN"
             InkStyle.FINELINER -> TouchHelper.STROKE_STYLE_PENCIL to "PENCIL"
             InkStyle.HIGHLIGHTER -> TouchHelper.STROKE_STYLE_MARKER to "MARKER"
             InkStyle.PENCIL -> TouchHelper.STROKE_STYLE_CHARCOAL to "CHARCOAL"
+            InkStyle.BRUSH -> TouchHelper.STROKE_STYLE_NEO_BRUSH to "NEO_BRUSH"
         }
         return HelperBrush(width, argb, sdkStyle, name)
     }
@@ -246,7 +333,7 @@ private class TouchHelperPen(private val sheet: EditorSheet) : EditorFastInk {
         val page = sheet.page
         val receiver = RawStrokeCollector(
             camera = page.camera,
-            brushProvider = { RawBrush(page.penSize, page.penStyle, page.inkColor) },
+            brushProvider = { RawBrush(page.penSize, page.penStyle, page.inkColor, page.currentWidthScale()) },
             pressureMax = pressureMax,
             inside = { x, y -> x >= limit.left && x < limit.right && y >= limit.top && y < limit.bottom },
             began = { cancelIdleHandoff() },
@@ -336,7 +423,8 @@ private class TouchHelperPen(private val sheet: EditorSheet) : EditorFastInk {
             page.commitEdit { d ->
                 val radius = stroke.eraserRadius
                 if (radius == null) {
-                    d.addStroke(stroke.samples, stroke.brush.size, stroke.brush.style, stroke.brush.color)
+                    d.addStroke(stroke.samples, stroke.brush.size, stroke.brush.style, stroke.brush.color,
+                        widthScale = stroke.brush.widthScale)
                 } else {
                     val sweep = StrokeEraser(d, radius)
                     for (s in stroke.samples) sweep.moveTo(s.x, s.y)
@@ -386,7 +474,7 @@ private class TouchHelperPen(private val sheet: EditorSheet) : EditorFastInk {
                 try { h.closeRawDrawing() } catch (_: Exception) { }
             }
             preferRegionalRepaint = false
-            repaintAfterPost = true
+            repaintAfterPost = why != "manual-refresh"
             scene?.change()
         }
     }

@@ -1,6 +1,7 @@
 <LinearLayout xmlns:android="http://schemas.android.com/apk/res/android"
     android:layout_width="match_parent"
     android:layout_height="match_parent"
+    android:background="@color/editor_paper"
     android:orientation="vertical"
     android:splitMotionEvents="false">
 
@@ -9,86 +10,121 @@
         android:layout_width="match_parent"
         android:layout_height="wrap_content"
         android:background="@color/editor_paper"
-        android:paddingStart="8dp"
-        android:paddingEnd="8dp">
+        android:paddingStart="4dp"
+        android:paddingEnd="6dp">
 
         <LinearLayout
             android:id="@+id/toolbar_row"
             android:layout_width="match_parent"
-            android:layout_height="wrap_content"
+            android:layout_height="48dp"
             android:baselineAligned="false"
             android:gravity="center_vertical"
             android:orientation="horizontal">
 
-            <Space
-                android:id="@+id/ink_strip_slot"
-                android:layout_width="0dp"
-                android:layout_height="0dp"
-                android:layout_weight="1" />
+            <ImageButton
+                android:id="@+id/back_to_book"
+                style="@style/EditorAction"
+                android:contentDescription="@string/sketchbook_return"
+                android:src="@drawable/ic_back"
+                android:tooltipText="@string/sketchbook_return"
+                android:visibility="gone" />
 
-            <LinearLayout
-                android:id="@+id/toolbar_start"
+            <TextView
+                android:id="@+id/sheet_title"
+                android:layout_width="0dp"
+                android:layout_height="wrap_content"
+                android:layout_weight="1"
+                android:ellipsize="end"
+                android:fontFamily="@font/geist"
+                android:gravity="start|center_vertical"
+                android:maxLines="1"
+                android:paddingStart="6dp"
+                android:paddingEnd="8dp"
+                android:text="@string/temporary_sketch"
+                android:textColor="@color/editor_ink"
+                android:textDirection="locale"
+                android:textFontWeight="600"
+                android:textSize="16sp" />
+
+            <org.sketchfield.prototype.editor.EditorReceipt
+                android:id="@+id/status"
                 android:layout_width="wrap_content"
                 android:layout_height="wrap_content"
-                android:baselineAligned="false"
-                android:gravity="start|center_vertical"
+                android:accessibilityLiveRegion="polite"
+                android:background="@drawable/editor_action_background"
+                android:fontFamily="@font/geist"
+                android:gravity="end|center_vertical"
+                android:minHeight="36dp"
+                android:paddingHorizontal="8dp"
+                android:text="@string/opening"
+                android:textColor="@color/editor_disabled"
+                android:textDirection="locale"
+                android:textFontWeight="400"
+                android:textSize="12sp" />
+
+            <TextView
+                android:id="@+id/zoom_badge"
+                android:layout_width="wrap_content"
+                android:layout_height="32dp"
+                android:layout_marginStart="4dp"
+                android:layout_marginEnd="4dp"
+                android:background="@drawable/editor_pill_background"
+                android:fontFamily="@font/geist"
+                android:gravity="center"
+                android:minWidth="52dp"
+                android:paddingHorizontal="10dp"
+                android:textColor="@color/editor_ink"
+                android:textFontWeight="600"
+                android:textSize="12sp"
+                android:visibility="gone" />
+
+            <View
+                android:id="@+id/toolbar_divider_history"
+                android:layout_width="1dp"
+                android:layout_height="22dp"
+                android:layout_marginHorizontal="4dp"
+                android:background="@color/editor_divider" />
+
+            <LinearLayout
+                android:id="@+id/toolbar_actions"
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:gravity="center_vertical"
                 android:orientation="horizontal">
 
-                <TextView
-                    android:id="@+id/sheet_title"
-                    android:layout_width="wrap_content"
-                    android:layout_height="wrap_content"
-                    android:gravity="start|center_vertical"
-                    android:fontFamily="@font/geist"
-                    android:textFontWeight="600"
-                    android:text="@string/temporary_sketch"
-                    android:textColor="@color/editor_ink"
-                    android:textDirection="locale" />
+                <ImageButton
+                    android:id="@+id/undo"
+                    style="@style/EditorAction"
+                    android:contentDescription="@string/undo"
+                    android:src="@drawable/ic_undo"
+                    android:tooltipText="@string/undo" />
 
-                <LinearLayout
-                    android:id="@+id/toolbar_actions"
-                    android:layout_width="wrap_content"
-                    android:layout_height="wrap_content"
-                    android:gravity="center_vertical"
-                    android:orientation="horizontal">
+                <ImageButton
+                    android:id="@+id/redo"
+                    style="@style/EditorAction"
+                    android:contentDescription="@string/redo"
+                    android:enabled="false"
+                    android:src="@drawable/ic_redo"
+                    android:tooltipText="@string/redo"
+                    android:visibility="gone" />
 
-                    <ImageButton
-                        android:id="@+id/drawing_tool"
-                        style="@style/EditorAction"
-                        android:contentDescription="@string/editor_drawing_tool_initial"
-                        android:enabled="false"
-                        android:src="@drawable/ic_drawing_options"
-                        android:visibility="gone" />
+                <ImageButton
+                    android:id="@+id/overview"
+                    style="@style/EditorAction"
+                    android:contentDescription="@string/overview"
+                    android:src="@drawable/ic_overview"
+                    android:tooltipText="@string/overview" />
 
-                    <ImageButton
-                        android:id="@+id/ink_eraser"
-                        style="@style/EditorAction"
-                        android:contentDescription="@string/sketchbook_eraser"
-                        android:src="@drawable/ic_eraser"
-                        android:visibility="gone" />
+                <View
+                    android:id="@+id/toolbar_divider_chrome"
+                    android:layout_width="1dp"
+                    android:layout_height="22dp"
+                    android:layout_marginHorizontal="4dp"
+                    android:background="@color/editor_divider" />
 
-                    <ImageButton
-                        android:id="@+id/undo"
-                        style="@style/EditorAction"
-                        android:contentDescription="@string/undo"
-                        android:src="@drawable/ic_undo"
-                        android:tooltipText="@string/undo" />
-
-                    <ImageButton
-                        android:id="@+id/redo"
-                        style="@style/EditorAction"
-                        android:contentDescription="@string/redo"
-                        android:enabled="false"
-                        android:src="@drawable/ic_redo"
-                        android:tooltipText="@string/redo"
-                        android:visibility="gone" />
-
-                    <ImageButton
-                        android:id="@+id/overview"
-                        style="@style/EditorAction"
-                        android:contentDescription="@string/overview"
-                        android:src="@drawable/ic_overview"
-                        android:tooltipText="@string/overview" />
+                <FrameLayout
+                    android:layout_width="@dimen/editor_action_size"
+                    android:layout_height="@dimen/editor_action_size">
 
                     <ImageButton
                         android:id="@+id/layers"
@@ -98,84 +134,352 @@
                         android:src="@drawable/ic_layers"
                         android:tooltipText="@string/layers_title" />
 
-                    <ImageButton
-                        android:id="@+id/more"
-                        style="@style/EditorAction"
-                        android:contentDescription="@string/more_actions"
-                        android:src="@drawable/ic_more"
-                        android:tooltipText="@string/more_actions" />
-                </LinearLayout>
+                    <TextView
+                        android:id="@+id/layers_badge"
+                        android:layout_width="wrap_content"
+                        android:layout_height="wrap_content"
+                        android:layout_gravity="bottom|end"
+                        android:layout_marginEnd="4dp"
+                        android:layout_marginBottom="4dp"
+                        android:background="@drawable/editor_pill_background"
+                        android:fontFamily="@font/geist"
+                        android:gravity="center"
+                        android:importantForAccessibility="no"
+                        android:minWidth="16dp"
+                        android:paddingHorizontal="3dp"
+                        android:textColor="@color/editor_ink"
+                        android:textFontWeight="600"
+                        android:textSize="10sp"
+                        android:visibility="gone" />
+                </FrameLayout>
+
+                <ImageButton
+                    android:id="@+id/eink_refresh"
+                    style="@style/EditorAction"
+                    android:contentDescription="@string/editor_eink_refresh"
+                    android:src="@drawable/ic_refresh"
+                    android:tooltipText="@string/editor_eink_refresh"
+                    android:visibility="gone" />
+
+                <ImageButton
+                    android:id="@+id/focus_toggle"
+                    style="@style/EditorAction"
+                    android:contentDescription="@string/editor_focus_hide"
+                    android:src="@drawable/ic_focus"
+                    android:tooltipText="@string/editor_focus_hide"
+                    android:visibility="gone" />
+
+                <ImageButton
+                    android:id="@+id/more"
+                    style="@style/EditorAction"
+                    android:contentDescription="@string/more_actions"
+                    android:src="@drawable/ic_more"
+                    android:tooltipText="@string/more_actions" />
             </LinearLayout>
-
-            <Space
-                android:id="@+id/toolbar_receipt_gap"
-                android:layout_width="0dp"
-                android:layout_height="0dp"
-                android:layout_weight="0" />
-
-            <org.sketchfield.prototype.editor.EditorReceipt
-                android:id="@+id/status"
-                android:layout_width="wrap_content"
-                android:layout_height="wrap_content"
-                android:minWidth="48dp"
-                android:minHeight="48dp"
-                android:accessibilityLiveRegion="polite"
-                android:background="@drawable/editor_action_background"
-                android:gravity="end|center_vertical"
-                android:paddingHorizontal="4dp"
-                android:fontFamily="@font/geist"
-                android:textFontWeight="400"
-                android:text="@string/opening"
-                android:textColor="@color/editor_ink"
-                android:textDirection="locale" />
-        </LinearLayout>
-
-        <LinearLayout
-            android:id="@+id/ink_strip"
-            android:layout_width="wrap_content"
-            android:layout_height="@dimen/editor_action_size"
-            android:background="@color/editor_paper"
-            android:gravity="center_vertical"
-            android:orientation="horizontal"
-            android:visibility="gone">
-
-            <ImageButton
-                android:id="@+id/brush_pen"
-                style="@style/EditorAction"
-                android:contentDescription="@string/brush_pressure"
-                android:src="@drawable/ic_pen" />
-
-            <ImageButton
-                android:id="@+id/brush_fineliner"
-                style="@style/EditorAction"
-                android:contentDescription="@string/brush_fineliner"
-                android:src="@drawable/ic_fineliner" />
-
-            <ImageButton
-                android:id="@+id/brush_highlighter"
-                style="@style/EditorAction"
-                android:contentDescription="@string/brush_highlighter"
-                android:src="@drawable/ic_highlighter" />
-
-            <ImageButton
-                android:id="@+id/brush_pencil"
-                style="@style/EditorAction"
-                android:contentDescription="@string/brush_pencil"
-                android:src="@drawable/ic_pencil" />
-
-            <Space android:layout_width="8dp" android:layout_height="1dp" />
-
-            <ImageButton
-                android:id="@+id/ink_width"
-                style="@style/EditorAction"
-                android:contentDescription="@string/editor_pick_width" />
-
-            <ImageButton
-                android:id="@+id/ink_color"
-                style="@style/EditorAction"
-                android:contentDescription="@string/editor_pick_color" />
         </LinearLayout>
     </org.sketchfield.prototype.editor.EditorToolbar>
 
-    <include layout="@layout/editor_sheet" />
+    <View
+        android:id="@+id/toolbar_bottom_divider"
+        android:layout_width="match_parent"
+        android:layout_height="1dp"
+        android:background="@color/editor_divider" />
+
+    <LinearLayout
+        android:id="@+id/selection_bar"
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:background="@color/editor_surface_subtle"
+        android:orientation="vertical"
+        android:visibility="gone">
+
+        <HorizontalScrollView
+            android:layout_width="match_parent"
+            android:layout_height="44dp"
+            android:overScrollMode="never"
+            android:scrollbars="none">
+
+            <LinearLayout
+                android:layout_width="wrap_content"
+                android:layout_height="match_parent"
+                android:gravity="center_vertical"
+                android:orientation="horizontal"
+                android:paddingHorizontal="12dp">
+
+                <TextView
+                    android:id="@+id/selection_count"
+                    android:layout_width="wrap_content"
+                    android:layout_height="wrap_content"
+                    android:layout_marginEnd="12dp"
+                    android:fontFamily="@font/geist"
+                    android:textColor="@color/editor_ink"
+                    android:textFontWeight="600"
+                    android:textSize="13sp" />
+
+                <TextView
+                    android:id="@+id/selection_duplicate"
+                    android:layout_width="wrap_content"
+                    android:layout_height="32dp"
+                    android:layout_marginEnd="8dp"
+                    android:background="@drawable/editor_pill_background"
+                    android:fontFamily="@font/geist"
+                    android:gravity="center"
+                    android:paddingHorizontal="12dp"
+                    android:text="@string/selection_action_duplicate"
+                    android:textColor="@color/editor_ink"
+                    android:textFontWeight="500"
+                    android:textSize="13sp" />
+
+                <TextView
+                    android:id="@+id/selection_restyle"
+                    android:layout_width="wrap_content"
+                    android:layout_height="32dp"
+                    android:layout_marginEnd="8dp"
+                    android:background="@drawable/editor_pill_background"
+                    android:fontFamily="@font/geist"
+                    android:gravity="center"
+                    android:paddingHorizontal="12dp"
+                    android:text="@string/selection_action_style"
+                    android:textColor="@color/editor_ink"
+                    android:textFontWeight="500"
+                    android:textSize="13sp" />
+
+                <TextView
+                    android:id="@+id/selection_layer"
+                    android:layout_width="wrap_content"
+                    android:layout_height="32dp"
+                    android:layout_marginEnd="8dp"
+                    android:background="@drawable/editor_pill_background"
+                    android:fontFamily="@font/geist"
+                    android:gravity="center"
+                    android:paddingHorizontal="12dp"
+                    android:text="@string/selection_action_layer"
+                    android:textColor="@color/editor_ink"
+                    android:textFontWeight="500"
+                    android:textSize="13sp" />
+
+                <TextView
+                    android:id="@+id/selection_delete"
+                    android:layout_width="wrap_content"
+                    android:layout_height="32dp"
+                    android:layout_marginEnd="8dp"
+                    android:background="@drawable/editor_pill_background"
+                    android:fontFamily="@font/geist"
+                    android:gravity="center"
+                    android:paddingHorizontal="12dp"
+                    android:text="@string/selection_action_delete"
+                    android:textColor="@color/editor_ink"
+                    android:textFontWeight="500"
+                    android:textSize="13sp" />
+
+                <TextView
+                    android:id="@+id/selection_done"
+                    android:layout_width="wrap_content"
+                    android:layout_height="32dp"
+                    android:background="@drawable/editor_pill_background"
+                    android:fontFamily="@font/geist"
+                    android:gravity="center"
+                    android:paddingHorizontal="12dp"
+                    android:text="@string/selection_action_done"
+                    android:textColor="@color/editor_ink"
+                    android:textFontWeight="600"
+                    android:textSize="13sp" />
+            </LinearLayout>
+        </HorizontalScrollView>
+
+        <View
+            android:layout_width="match_parent"
+            android:layout_height="1dp"
+            android:background="@color/editor_divider" />
+    </LinearLayout>
+
+    <FrameLayout
+        android:layout_width="match_parent"
+        android:layout_height="0dp"
+        android:layout_weight="1">
+
+        <LinearLayout
+            android:id="@+id/editor_workspace"
+            android:layout_width="match_parent"
+            android:layout_height="match_parent"
+            android:baselineAligned="false"
+            android:orientation="horizontal">
+
+            <LinearLayout
+                android:id="@+id/tool_rail"
+                android:layout_width="wrap_content"
+                android:layout_height="match_parent"
+                android:background="@color/editor_paper"
+                android:orientation="horizontal"
+                android:visibility="gone">
+
+                <ScrollView
+                    android:layout_width="56dp"
+                    android:layout_height="match_parent"
+                    android:overScrollMode="never"
+                    android:scrollbars="none">
+
+                    <LinearLayout
+                        android:id="@+id/ink_strip"
+                        android:layout_width="match_parent"
+                        android:layout_height="wrap_content"
+                        android:gravity="center_horizontal"
+                        android:orientation="vertical"
+                        android:paddingVertical="6dp"
+                        android:visibility="gone">
+
+                        <ImageButton
+                            android:id="@+id/brush_fineliner"
+                            style="@style/EditorAction"
+                            android:contentDescription="@string/brush_fineliner"
+                            android:src="@drawable/ic_fineliner" />
+
+                        <ImageButton
+                            android:id="@+id/brush_pen"
+                            style="@style/EditorAction"
+                            android:contentDescription="@string/brush_pressure"
+                            android:src="@drawable/ic_pen" />
+
+                        <ImageButton
+                            android:id="@+id/brush_pencil"
+                            style="@style/EditorAction"
+                            android:contentDescription="@string/brush_pencil"
+                            android:src="@drawable/ic_pencil" />
+
+                        <ImageButton
+                            android:id="@+id/brush_brush"
+                            style="@style/EditorAction"
+                            android:contentDescription="@string/brush_ink_brush"
+                            android:src="@drawable/ic_brush" />
+
+                        <ImageButton
+                            android:id="@+id/brush_highlighter"
+                            style="@style/EditorAction"
+                            android:contentDescription="@string/brush_highlighter"
+                            android:src="@drawable/ic_highlighter" />
+
+                        <View
+                            android:layout_width="28dp"
+                            android:layout_height="1dp"
+                            android:layout_marginVertical="5dp"
+                            android:background="@color/editor_divider" />
+
+                        <ImageButton
+                            android:id="@+id/ink_eraser"
+                            style="@style/EditorAction"
+                            android:contentDescription="@string/sketchbook_eraser"
+                            android:src="@drawable/ic_eraser"
+                            android:visibility="gone" />
+
+                        <ImageButton
+                            android:id="@+id/tool_lasso"
+                            style="@style/EditorAction"
+                            android:contentDescription="@string/sketchbook_lasso"
+                            android:src="@drawable/ic_lasso"
+                            android:tooltipText="@string/sketchbook_lasso" />
+
+                        <ImageButton
+                            android:id="@+id/tool_line"
+                            style="@style/EditorAction"
+                            android:contentDescription="@string/sketchbook_line"
+                            android:src="@drawable/ic_line"
+                            android:tooltipText="@string/sketchbook_line" />
+
+                        <ImageButton
+                            android:id="@+id/drawing_tool"
+                            style="@style/EditorAction"
+                            android:contentDescription="@string/editor_drawing_tool_initial"
+                            android:enabled="false"
+                            android:src="@drawable/ic_drawing_options"
+                            android:visibility="gone" />
+
+                        <View
+                            android:layout_width="28dp"
+                            android:layout_height="1dp"
+                            android:layout_marginVertical="5dp"
+                            android:background="@color/editor_divider" />
+
+                        <ImageButton
+                            android:id="@+id/ink_width"
+                            style="@style/EditorAction"
+                            android:contentDescription="@string/editor_pick_width" />
+
+                        <ImageButton
+                            android:id="@+id/ink_color"
+                            style="@style/EditorAction"
+                            android:contentDescription="@string/editor_pick_color" />
+
+                        <View
+                            android:layout_width="24dp"
+                            android:layout_height="1dp"
+                            android:layout_marginVertical="4dp"
+                            android:background="@color/editor_divider" />
+
+                        <ImageButton
+                            android:id="@+id/quick_color_black"
+                            style="@style/EditorAction"
+                            android:layout_width="40dp"
+                            android:layout_height="40dp"
+                            android:contentDescription="@string/ink_black"
+                            android:tint="@null" />
+
+                        <ImageButton
+                            android:id="@+id/quick_color_blue"
+                            style="@style/EditorAction"
+                            android:layout_width="40dp"
+                            android:layout_height="40dp"
+                            android:contentDescription="@string/ink_blue"
+                            android:tint="@null" />
+
+                        <ImageButton
+                            android:id="@+id/quick_color_red"
+                            style="@style/EditorAction"
+                            android:layout_width="40dp"
+                            android:layout_height="40dp"
+                            android:contentDescription="@string/ink_red"
+                            android:tint="@null" />
+
+                        <ImageButton
+                            android:id="@+id/quick_color_yellow"
+                            style="@style/EditorAction"
+                            android:layout_width="40dp"
+                            android:layout_height="40dp"
+                            android:contentDescription="@string/ink_yellow"
+                            android:tint="@null" />
+                    </LinearLayout>
+                </ScrollView>
+
+                <View
+                    android:id="@+id/tool_rail_divider"
+                    android:layout_width="1dp"
+                    android:layout_height="match_parent"
+                    android:background="@color/editor_divider" />
+            </LinearLayout>
+
+            <FrameLayout
+                android:id="@+id/sheet_host"
+                android:layout_width="0dp"
+                android:layout_height="match_parent"
+                android:layout_weight="1">
+
+                <include layout="@layout/editor_sheet" />
+            </FrameLayout>
+        </LinearLayout>
+
+        <ImageButton
+            android:id="@+id/focus_restore"
+            android:layout_width="44dp"
+            android:layout_height="44dp"
+            android:layout_gravity="top|end"
+            android:layout_margin="10dp"
+            android:background="@drawable/editor_pill_background"
+            android:contentDescription="@string/editor_focus_show"
+            android:padding="0dp"
+            android:scaleType="center"
+            android:src="@drawable/ic_focus_exit"
+            android:stateListAnimator="@null"
+            android:tint="@color/editor_icon"
+            android:tooltipText="@string/editor_focus_show"
+            android:visibility="gone" />
+    </FrameLayout>
 </LinearLayout>

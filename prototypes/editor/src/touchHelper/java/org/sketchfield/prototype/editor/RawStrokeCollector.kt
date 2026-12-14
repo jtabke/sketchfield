@@ -10,7 +10,7 @@ import org.sketchfield.core.ink.StrokeSample
 internal data class RawSample(val x: Float, val y: Float, val force: Float, val timeMs: Long)
 
 /** Brush metadata frozen at raw contact BEGIN so a mid-stroke setting change cannot corrupt the stroke. */
-internal data class RawBrush(val size: PenSize, val style: InkStyle, val color: InkColor)
+internal data class RawBrush(val size: PenSize, val style: InkStyle, val color: InkColor, val widthScale: Float = 1f)
 
 /** Completed raw contact ready to commit as one editable stroke or hardware-eraser sweep. */
 internal data class CompletedRawStroke(

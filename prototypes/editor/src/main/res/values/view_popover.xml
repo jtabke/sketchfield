@@ -1,0 +1,16 @@
+<resources>
+    <string name="view_popover_title">View options</string>
+    <string name="view_popover_title_zoom">View options, %1$d%%</string>
+    <string name="view_reset_zoom">Reset 100%</string>
+    <string name="view_reset_zoom_current">Reset zoom to 100%%, currently %1$d%%</string>
+    <string name="view_fit_all">Fit all</string>
+    <string name="view_lock_rotation">Lock canvas rotation</string>
+    <string name="view_angle_snap">Snap line angles (0°/45°/90°)</string>
+    <string name="view_grid_dots">Dots</string>
+    <string name="view_grid_square">Square</string>
+    <string name="view_grid_lined">Lined</string>
+    <string name="view_grid_iso">Iso</string>
+    <string name="view_save_bookmark">+ Save</string>
+    <string name="view_no_saved_views">No saved views yet.</string>
+    <string name="view_delete_bookmark">Delete saved view %1$s</string>
+</resources>

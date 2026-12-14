@@ -49,7 +49,7 @@ internal class BooxSceneSurface(
         return ready && matchesSheetSize && allowed() && preparationAllowed() &&
             hasWindowFocus() && isShown && page.topDraft &&
             (page.penStyle.isTranslucent || page.lineTool || page.recognizeShapes) &&
-            !page.hasPenContact && !page.eraseWithNib && !page.partialErase && !page.imageSelection.enabled
+            !page.isNavigating && !page.hasPenContact && !page.eraseWithNib && !page.partialErase && !page.imageSelection.enabled
     }
 
     fun schedulePreparation() {
@@ -80,7 +80,12 @@ internal class BooxSceneSurface(
         importantForAccessibility = IMPORTANT_FOR_ACCESSIBILITY_NO
         holder.addCallback(this)
         sheet.page.inkTimings = timings
-        if (retained != null) sheet.page.retainTranslucentLift = ::promote
+        if (retained != null) {
+            sheet.page.retainTranslucentLift = ::promote
+            sheet.page.captureCachedScene = { target, bw, bh ->
+                matchesSheetSize && retained.copyPreview(target, bw, bh)
+            }
+        }
     }
 
     private fun pixels(bounds: InkBounds): Rect {
@@ -128,7 +133,10 @@ internal class BooxSceneSurface(
     fun disable() {
         disabled = true
         sheet.page.inkTimings = null
-        if (retained != null) sheet.page.retainTranslucentLift = null
+        if (retained != null) {
+            sheet.page.retainTranslucentLift = null
+            sheet.page.captureCachedScene = null
+        }
         retained?.clear()
         cancelFrame()
         holder.removeCallback(this)
@@ -170,7 +178,8 @@ internal class BooxSceneSurface(
             }
             try {
                 timings.measure(FRAME_DRAW) {
-                    if (!matchesSheetSize || retained?.draw(canvas, width, height) != true) {
+                    if (!sheet.page.drawNavigationPreview(canvas, width, height) &&
+                        (!matchesSheetSize || retained?.draw(canvas, width, height) != true)) {
                         canvas.drawColor(Color.WHITE) // Applies only to the clip actually returned by the holder.
                         sheet.drawScene(canvas)
                     }

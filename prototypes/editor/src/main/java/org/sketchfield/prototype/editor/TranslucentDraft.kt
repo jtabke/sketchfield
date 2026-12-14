@@ -38,14 +38,14 @@ internal class TranslucentDraft(
     private val afterPixels by lazy { IntArray(MAX_COMPARE_PIXELS) }
 
     fun appendChanges(width: Int, height: Int, samples: List<StrokeSample>, start: Int, size: PenSize,
-        style: InkStyle, color: InkColor, terminal: Rect): Boolean {
+        style: InkStyle, color: InkColor, terminal: Rect, widthScale: Float = 1f): Boolean {
         if (terminal.isEmpty) return false
         val bitmap = raster ?: return true
         if (applied == start && start > 0 && start == samples.size - 1) {
             val prev = samples[start - 1]
             val last = samples[start]
             if (prev.x == last.x && prev.y == last.y &&
-                (style == InkStyle.HIGHLIGHTER || pencilAlpha(prev.pressure) == pencilAlpha(last.pressure))) {
+                (style == InkStyle.HIGHLIGHTER || prev.pressure == last.pressure)) {
                 applied = samples.size
                 return false
             }
@@ -56,30 +56,31 @@ internal class TranslucentDraft(
             w.toLong() * h > MAX_COMPARE_PIXELS) return true
         fun read(pixels: IntArray) = bitmap.getPixels(pixels, 0, w, terminal.left, terminal.top, w, h)
         read(beforePixels)
-        update(width, height, samples, size, style, color)
+        update(width, height, samples, size, style, color, widthScale)
         read(afterPixels)
         return (0 until w * h).any { beforePixels[it] != afterPixels[it] }
     }
 
     fun draw(canvas: Canvas, width: Int, height: Int, samples: List<StrokeSample>, size: PenSize,
-        style: InkStyle, color: InkColor): Boolean {
-        val bitmap = update(width, height, samples, size, style, color) ?: return false
+        style: InkStyle, color: InkColor, widthScale: Float = 1f): Boolean {
+        val bitmap = update(width, height, samples, size, style, color, widthScale) ?: return false
         if (dirty.isEmpty) return true
         opacity.alpha = if (style == InkStyle.HIGHLIGHTER) HIGHLIGHTER_ALPHA else 255
+        opacity.blendMode = if (style == InkStyle.HIGHLIGHTER) BlendMode.MULTIPLY else null
         canvas.drawBitmap(bitmap, dirty, dirty, opacity)
         return true
     }
 
     private fun update(width: Int, height: Int, samples: List<StrokeSample>, size: PenSize,
-        style: InkStyle, color: InkColor): Bitmap? {
+        style: InkStyle, color: InkColor, widthScale: Float): Bitmap? {
         val existing = raster
         if (existing != null && existing.width == width && existing.height == height && applied == samples.size &&
             applied != 0) return existing
-        return timings().measure(DRAFT_RASTER) { rasterize(width, height, samples, size, style, color) }
+        return timings().measure(DRAFT_RASTER) { rasterize(width, height, samples, size, style, color, widthScale) }
     }
 
     private fun rasterize(width: Int, height: Int, samples: List<StrokeSample>, size: PenSize,
-        style: InkStyle, color: InkColor): Bitmap? {
+        style: InkStyle, color: InkColor, widthScale: Float): Bitmap? {
         if (width <= 0 || height <= 0 || width.toLong() * height > MAX_PIXELS || samples.isEmpty()) return null
         var bitmap = raster
         var fresh = false
@@ -104,10 +105,10 @@ internal class TranslucentDraft(
         }
         if (applied < samples.size) {
             val deltaStart = maxOf(0, applied - 1)
-            pen.drawDraftDelta(canvas, samples, applied, size, style, color)
+            pen.drawDraftDelta(canvas, samples, applied, size, style, color, widthScale)
             renderedSamples += samples.size - applied
             applied = samples.size
-            val b = BasicPen.bounds(samples.subList(deltaStart, samples.size), size, style)
+            val b = BasicPen.bounds(samples.subList(deltaStart, samples.size), size, style, widthScale)
             camera.projectBounds(b, projected)
             val l = floor(projected[0] - 2f).toInt().coerceIn(0, width)
             val t = floor(projected[1] - 2f).toInt().coerceIn(0, height)

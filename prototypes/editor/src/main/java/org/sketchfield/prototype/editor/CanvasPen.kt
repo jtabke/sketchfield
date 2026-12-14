@@ -1,12 +1,17 @@
 package org.sketchfield.prototype.editor
 
+import android.graphics.Bitmap
+import android.graphics.BitmapShader
+import android.graphics.BlendMode
 import android.graphics.Canvas
 import android.graphics.Paint
 import android.graphics.Path
 import android.graphics.PorterDuff
 import android.graphics.PorterDuffXfermode
 import android.graphics.Rect
+import android.graphics.Shader
 import kotlin.math.abs
+import kotlin.math.pow
 import kotlin.math.roundToInt
 import org.sketchfield.core.canvas.Viewport
 import org.sketchfield.core.document.Stroke
@@ -17,8 +22,11 @@ import org.sketchfield.core.ink.InkStyle
 import org.sketchfield.core.ink.PenSize
 import org.sketchfield.core.ink.StrokeSample
 
-internal const val HIGHLIGHTER_ALPHA = 80
-internal fun pencilAlpha(pressure: Float) = 36 + (169 * pressure.coerceIn(0f, 1f)).roundToInt()
+internal const val HIGHLIGHTER_ALPHA = 100
+internal fun pencilAlpha(pressure: Float): Int {
+    val p = pressure.coerceIn(0f, 1f).toDouble()
+    return (36.0 + 219.0 * p.pow(0.75)).roundToInt().coerceIn(36, 255)
+}
 internal fun opaqueInkArgb(color: InkColor) = 0xff000000.toInt() or color.rgb
 
 /** Sheet-local preview, final replay and export share these brush rules. */
@@ -33,6 +41,10 @@ internal class CanvasPen(private val camera: Viewport) {
         style = Paint.Style.STROKE
         strokeCap = Paint.Cap.ROUND
         strokeJoin = Paint.Join.ROUND
+    }
+    private val highlighterLayerPaint = Paint().apply {
+        alpha = HIGHLIGHTER_ALPHA
+        blendMode = BlendMode.MULTIPLY
     }
     private val replace = PorterDuffXfermode(PorterDuff.Mode.SRC)
     private val path = Path()
@@ -53,15 +65,16 @@ internal class CanvasPen(private val camera: Viewport) {
     }
 
     fun draw(canvas: Canvas, samples: List<StrokeSample>, size: PenSize, breaks: Set<Int> = emptySet(),
-        style: InkStyle = InkStyle.PEN, color: InkColor = InkColor.BLACK, bounds: InkBounds? = null) {
+        style: InkStyle = InkStyle.PEN, color: InkColor = InkColor.BLACK, bounds: InkBounds? = null,
+        widthScale: Float = 1f) {
         if (samples.isEmpty()) return
         // A single highlighter pass is composited once. Joins and self-overlap do not darken it.
         // Pencil varies opacity with pressure, and replaces the previous deposit at sample joins.
         val layer = if (style.isTranslucent) {
-            beginTranslucentLayer(canvas, bounds ?: BasicPen.bounds(samples, size, style), style) ?: return
+            beginTranslucentLayer(canvas, bounds ?: BasicPen.bounds(samples, size, style, widthScale), style) ?: return
         } else null
         try {
-            drawMarks(canvas, samples, 0, samples.size, size, breaks, style, color, allowLod = true)
+            drawMarks(canvas, samples, 0, samples.size, size, breaks, style, color, allowLod = true, widthScale = widthScale)
         } finally {
             if (layer != null) canvas.restoreToCount(layer)
         }
@@ -75,7 +88,11 @@ internal class CanvasPen(private val camera: Viewport) {
         val r = minOf(clipRect.right.toFloat(), projected[2] + 2f)
         val bottom = minOf(clipRect.bottom.toFloat(), projected[3] + 2f)
         if (!(l < r && t < bottom)) return null
-        return canvas.saveLayerAlpha(l, t, r, bottom, if (style == InkStyle.HIGHLIGHTER) HIGHLIGHTER_ALPHA else 255)
+        return if (style == InkStyle.HIGHLIGHTER) {
+            canvas.saveLayer(l, t, r, bottom, highlighterLayerPaint)
+        } else {
+            canvas.saveLayerAlpha(l, t, r, bottom, 255)
+        }
     }
 
     /** Draw a slice [start, end) of an opaque stroke for chunked idle cache preparation. */
@@ -86,8 +103,8 @@ internal class CanvasPen(private val camera: Viewport) {
 
     /** Marks already go into a transparent contact buffer, so no additional layer is needed. */
     fun drawDraftDelta(canvas: Canvas, samples: List<StrokeSample>, start: Int, size: PenSize,
-        style: InkStyle, color: InkColor) =
-        drawMarks(canvas, samples, start, samples.size, size, emptySet(), style, color, allowLod = false)
+        style: InkStyle, color: InkColor, widthScale: Float = 1f) =
+        drawMarks(canvas, samples, start, samples.size, size, emptySet(), style, color, allowLod = false, widthScale = widthScale)
 
     private fun setColor(color: InkColor) {
         if (activeColor != color) {
@@ -101,15 +118,15 @@ internal class CanvasPen(private val camera: Viewport) {
     /** Zero-boxing replay directly from Stroke's packed primitive arrays. */
     private fun drawStrokeMarks(canvas: Canvas, stroke: Stroke, start: Int, end: Int, allowLod: Boolean) {
         if (start >= end) return
-        val size = stroke.size; val style = stroke.style; val breaks = stroke.breaks
+        val size = stroke.size; val style = stroke.style; val breaks = stroke.breaks; val widthScale = stroke.widthScale
         setColor(stroke.color)
         val hasClip = canvas.getClipBounds(clipRect)
-        val pad = camera.viewLength(BasicPen.width(1f, size, style) * 0.5) + 2f
+        val pad = camera.viewLength(BasicPen.width(1f, size, style, widthScale) * 0.5) + 2f
         val clipL = clipRect.left - pad; val clipT = clipRect.top - pad
         val clipR = clipRect.right + pad; val clipB = clipRect.bottom + pad
 
         if (style == InkStyle.FINELINER || style == InkStyle.HIGHLIGHTER) {
-            val width = camera.viewLength(BasicPen.width(0.5f, size, style).toDouble())
+            val width = camera.viewLength(BasicPen.width(0.5f, size, style, widthScale).toDouble())
             val radius = width * 0.5f
             strokePaint.strokeWidth = width
             path.rewind()
@@ -157,18 +174,28 @@ internal class CanvasPen(private val camera: Viewport) {
         }
 
         val pencil = style == InkStyle.PENCIL
-        val fixedWidth = if (pencil) camera.viewLength(BasicPen.width(0.5f, size, style).toDouble()) else 0f
-        if (pencil) { fillPaint.xfermode = replace; fillPaint.strokeWidth = fixedWidth }
+        var activeGrainBand = -1
+        fun applyPencilStyle(pressure: Float, alpha: Int) {
+            fillPaint.alpha = alpha
+            val band = pencilGrainBand(pressure)
+            if (band != activeGrainBand) {
+                fillPaint.shader = pencilGrainShaders[band]
+                activeGrainBand = band
+            }
+        }
+        if (pencil) {
+            fillPaint.xfermode = replace
+        }
         val useLod = allowLod && start == 0 && end > 4
         try {
             val firstIdx0 = maxOf(0, start - 1)
             val f0x = stroke.x(firstIdx0); val f0y = stroke.y(firstIdx0); val f0p = stroke.pressure(firstIdx0)
             var fx = camera.viewX(f0x, f0y); var fy = camera.viewY(f0y, f0x)
             var lastAlpha = if (pencil) pencilAlpha(f0p) else 255
-            var lastWidth = if (pencil) fixedWidth else camera.viewLength(BasicPen.width(f0p, size, style).toDouble())
+            var lastWidth = camera.viewLength(BasicPen.width(f0p, size, style, widthScale).toDouble())
             if (start == 0) {
                 if (!hasClip || (fx >= clipL && fx <= clipR && fy >= clipT && fy <= clipB)) {
-                    if (pencil) fillPaint.alpha = lastAlpha
+                    if (pencil) applyPencilStyle(f0p, lastAlpha)
                     canvas.drawCircle(fx, fy, lastWidth * 0.5f, fillPaint)
                 }
             }
@@ -177,11 +204,11 @@ internal class CanvasPen(private val camera: Viewport) {
                 val sx = stroke.x(i); val sy = stroke.y(i); val sp = stroke.pressure(i)
                 val tx = camera.viewX(sx, sy); val ty = camera.viewY(sy, sx)
                 val isBreak = hasBreaks && i in breaks
-                val w = if (pencil) fixedWidth else camera.viewLength(BasicPen.width(sp, size, style).toDouble())
+                val w = camera.viewLength(BasicPen.width(sp, size, style, widthScale).toDouble())
                 val a = if (pencil) pencilAlpha(sp) else 255
                 if (isBreak) {
                     if (!hasClip || (tx >= clipL && tx <= clipR && ty >= clipT && ty <= clipB)) {
-                        if (pencil) fillPaint.alpha = a
+                        if (pencil) applyPencilStyle(sp, a)
                         canvas.drawCircle(tx, ty, w * 0.5f, fillPaint)
                     }
                     fx = tx; fy = ty; lastWidth = w; lastAlpha = a
@@ -192,39 +219,51 @@ internal class CanvasPen(private val camera: Viewport) {
                     abs(w - lastWidth) < 0.25f && abs(a - lastAlpha) <= 2) continue
                 if (!hasClip || (maxOf(fx, tx) >= clipL && minOf(fx, tx) <= clipR &&
                         maxOf(fy, ty) >= clipT && minOf(fy, ty) <= clipB)) {
-                    if (pencil) fillPaint.alpha = a else if (fillPaint.strokeWidth != w) fillPaint.strokeWidth = w
+                    if (pencil) applyPencilStyle(sp, a)
+                    if (fillPaint.strokeWidth != w) fillPaint.strokeWidth = w
                     canvas.drawLine(fx, fy, tx, ty, fillPaint)
                 }
                 fx = tx; fy = ty; lastWidth = w; lastAlpha = a
             }
         } finally {
-            if (pencil) { fillPaint.xfermode = null; fillPaint.alpha = 255 }
+            if (pencil) {
+                fillPaint.xfermode = null
+                fillPaint.shader = null
+                fillPaint.alpha = 255
+            }
         }
     }
 
     private fun drawMarks(
         canvas: Canvas, samples: List<StrokeSample>, start: Int, end: Int, size: PenSize,
-        breaks: Set<Int>, style: InkStyle, color: InkColor, allowLod: Boolean,
+        breaks: Set<Int>, style: InkStyle, color: InkColor, allowLod: Boolean, widthScale: Float = 1f,
     ) {
         if (start >= end) return
         setColor(color)
         val hasClip = canvas.getClipBounds(clipRect)
-        val pad = camera.viewLength(BasicPen.width(1f, size, style) * 0.5) + 2f
+        val pad = camera.viewLength(BasicPen.width(1f, size, style, widthScale) * 0.5) + 2f
         val clipL = clipRect.left - pad
         val clipT = clipRect.top - pad
         val clipR = clipRect.right + pad
         val clipB = clipRect.bottom + pad
 
         if (style == InkStyle.FINELINER || style == InkStyle.HIGHLIGHTER) {
-            drawConstantWidth(canvas, samples, start, end, size, breaks, style, allowLod, hasClip, clipL, clipT, clipR, clipB)
+            drawConstantWidth(canvas, samples, start, end, size, breaks, style, widthScale, allowLod, hasClip, clipL, clipT, clipR, clipB)
             return
         }
 
         val pencil = style == InkStyle.PENCIL
-        val fixedWidth = if (pencil) camera.viewLength(BasicPen.width(0.5f, size, style).toDouble()) else 0f
+        var activeGrainBand = -1
+        fun applyPencilStyle(pressure: Float, alpha: Int) {
+            fillPaint.alpha = alpha
+            val band = pencilGrainBand(pressure)
+            if (band != activeGrainBand) {
+                fillPaint.shader = pencilGrainShaders[band]
+                activeGrainBand = band
+            }
+        }
         if (pencil) {
             fillPaint.xfermode = replace
-            fillPaint.strokeWidth = fixedWidth
         }
         val useLod = allowLod && start == 0 && end > 4
         try {
@@ -232,11 +271,11 @@ internal class CanvasPen(private val camera: Viewport) {
             var fx = camera.viewX(from.x, from.y)
             var fy = camera.viewY(from.y, from.x)
             var lastAlpha = if (pencil) pencilAlpha(from.pressure) else 255
-            var lastWidth = if (pencil) fixedWidth else camera.viewLength(BasicPen.width(from.pressure, size, style).toDouble())
+            var lastWidth = camera.viewLength(BasicPen.width(from.pressure, size, style, widthScale).toDouble())
 
             if (start == 0) {
                 if (!hasClip || (fx >= clipL && fx <= clipR && fy >= clipT && fy <= clipB)) {
-                    if (pencil) fillPaint.alpha = lastAlpha
+                    if (pencil) applyPencilStyle(from.pressure, lastAlpha)
                     canvas.drawCircle(fx, fy, lastWidth * 0.5f, fillPaint)
                 }
             }
@@ -247,12 +286,12 @@ internal class CanvasPen(private val camera: Viewport) {
                 val tx = camera.viewX(to.x, to.y)
                 val ty = camera.viewY(to.y, to.x)
                 val isBreak = hasBreaks && i in breaks
-                val w = if (pencil) fixedWidth else camera.viewLength(BasicPen.width(to.pressure, size, style).toDouble())
+                val w = camera.viewLength(BasicPen.width(to.pressure, size, style, widthScale).toDouble())
                 val a = if (pencil) pencilAlpha(to.pressure) else 255
 
                 if (isBreak) {
                     if (!hasClip || (tx >= clipL && tx <= clipR && ty >= clipT && ty <= clipB)) {
-                        if (pencil) fillPaint.alpha = a
+                        if (pencil) applyPencilStyle(to.pressure, a)
                         canvas.drawCircle(tx, ty, w * 0.5f, fillPaint)
                     }
                     fx = tx; fy = ty; lastWidth = w; lastAlpha = a
@@ -269,11 +308,8 @@ internal class CanvasPen(private val camera: Viewport) {
                 val visible = !hasClip || (maxOf(fx, tx) >= clipL && minOf(fx, tx) <= clipR &&
                     maxOf(fy, ty) >= clipT && minOf(fy, ty) <= clipB)
                 if (visible) {
-                    if (pencil) {
-                        fillPaint.alpha = a
-                    } else if (fillPaint.strokeWidth != w) {
-                        fillPaint.strokeWidth = w
-                    }
+                    if (pencil) applyPencilStyle(to.pressure, a)
+                    if (fillPaint.strokeWidth != w) fillPaint.strokeWidth = w
                     canvas.drawLine(fx, fy, tx, ty, fillPaint)
                 }
                 fx = tx; fy = ty; lastWidth = w; lastAlpha = a
@@ -281,6 +317,7 @@ internal class CanvasPen(private val camera: Viewport) {
         } finally {
             if (pencil) {
                 fillPaint.xfermode = null
+                fillPaint.shader = null
                 fillPaint.alpha = 255
             }
         }
@@ -289,10 +326,10 @@ internal class CanvasPen(private val camera: Viewport) {
     /** Batch FINELINER and HIGHLIGHTER contours into a single Path draw call. */
     private fun drawConstantWidth(
         canvas: Canvas, samples: List<StrokeSample>, start: Int, end: Int, size: PenSize,
-        breaks: Set<Int>, style: InkStyle, allowLod: Boolean,
+        breaks: Set<Int>, style: InkStyle, widthScale: Float, allowLod: Boolean,
         hasClip: Boolean, clipL: Float, clipT: Float, clipR: Float, clipB: Float,
     ) {
-        val width = camera.viewLength(BasicPen.width(0.5f, size, style).toDouble())
+        val width = camera.viewLength(BasicPen.width(0.5f, size, style, widthScale).toDouble())
         val radius = width * 0.5f
         strokePaint.strokeWidth = width
         path.rewind()
@@ -356,5 +393,51 @@ internal class CanvasPen(private val camera: Viewport) {
 
     private companion object {
         const val LOD_PX = 0.5f
+
+        fun pencilGrainBand(pressure: Float): Int = when {
+            pressure < 0.30f -> 0
+            pressure < 0.60f -> 1
+            pressure < 0.85f -> 2
+            else -> 3
+        }
+
+        /**
+         * 4 deterministic 64x64 charcoal paper-tooth shaders (light airy stipple -> rich dark grain).
+         * Light pressure deposits on paper peaks; heavy pressure fills valleys like BOOX Charcoal.
+         */
+        val pencilGrainShaders: Array<BitmapShader> by lazy {
+            val size = 64
+            // Base deterministic 2-octave paper tooth map [0..255].
+            val tooth = IntArray(size * size)
+            var state = 0x5F3759DF
+            val coarse = IntArray((size / 2) * (size / 2))
+            for (i in coarse.indices) {
+                state = state xor (state shl 13); state = state xor (state ushr 17); state = state xor (state shl 5)
+                coarse[i] = (state ushr 24) and 0xFF
+            }
+            for (y in 0 until size) {
+                for (x in 0 until size) {
+                    state = state xor (state shl 13); state = state xor (state ushr 17); state = state xor (state shl 5)
+                    val fine = (state ushr 24) and 0xFF
+                    val macro = coarse[(y / 2) * (size / 2) + (x / 2)]
+                    tooth[y * size + x] = (fine * 3 + macro) ushr 2
+                }
+            }
+            val floors = intArrayOf(95, 130, 165, 190)
+            Array(floors.size) { band ->
+                val floor = floors[band]
+                val span = 255 - floor
+                val bmp = Bitmap.createBitmap(size, size, Bitmap.Config.ALPHA_8)
+                val pixels = ByteArray(size * size)
+                for (i in tooth.indices) {
+                    // Push contrast toward crisp dark flecks and bright tooth valleys for E Ink.
+                    val t = tooth[i]
+                    val shaped = if (t < 110) (t * 2) / 3 else minOf(255, t + (255 - t) / 2)
+                    pixels[i] = (floor + ((shaped * span) / 255)).coerceIn(floor, 255).toByte()
+                }
+                bmp.copyPixelsFromBuffer(java.nio.ByteBuffer.wrap(pixels))
+                BitmapShader(bmp, Shader.TileMode.REPEAT, Shader.TileMode.REPEAT)
+            }
+        }
     }
 }

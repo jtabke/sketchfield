@@ -1,6 +1,7 @@
 package org.sketchfield.prototype.editor
 
 import android.view.View
+import com.onyx.android.sdk.api.device.epd.UpdateMode
 import org.lsposed.hiddenapibypass.HiddenApiBypass
 
 /** Private debug build only. Resolve these before SDMDevice caches its reflective lookups. */
@@ -31,6 +32,21 @@ internal object BooxHandwritingAccess {
         }
     }
 
+    /** Fastest view/transient waveform available for two-finger pan/zoom; falls back to DU. */
+    val fastNavigationMode: UpdateMode by lazy {
+        if (unavailable != null) UpdateMode.DU
+        else try {
+            val helper = Class.forName(HELPER, false, View::class.java.classLoader)
+            when {
+                runCatching { helper.getField("UI_X_A2_MODE").getInt(null) != 0 }.getOrDefault(false) -> UpdateMode.ANIMATION_X
+                runCatching { helper.getField("UI_A2_QUALITY_MODE").getInt(null) != 0 }.getOrDefault(false) -> UpdateMode.ANIMATION_QUALITY
+                else -> UpdateMode.DU
+            }
+        } catch (_: Exception) {
+            UpdateMode.DU
+        }
+    }
+
     /** Null means the required symbols resolve, not that ink is visible on the panel. */
     val unavailable: String? by lazy {
         val helper = try { Class.forName(HELPER, false, View::class.java.classLoader) }
@@ -41,6 +57,17 @@ internal object BooxHandwritingAccess {
             "Landroid/view/View;->invalidateWithUpdateMode(I)V",
             "Landroid/view/View;->invalidate(IIIII)V",
             "Landroid/view/View;->invalidateWithUpdateMode(IIIII)V",
+            // Optional fast-navigation view/transient update symbols (return-type-agnostic prefixes).
+            "${OWNER}applyTransientUpdate",
+            "${OWNER}clearTransientUpdate",
+            "${OWNER}UI_A2_QUALITY_MODE:I",
+            "${OWNER}UI_X_A2_MODE:I",
+            "${OWNER}UI_MONO_A2_MODE:I",
+            "${OWNER}UI_GC_MODE:I",
+            "Landroid/view/View;->enableA2",
+            "Landroid/view/View;->disableA2",
+            "Landroid/view/View;->setDefaultUpdateMode",
+            "Landroid/view/View;->resetUpdateMode",
         )
         if (!HiddenApiBypass.addHiddenApiExemptions(*allowed.toTypedArray())) {
             return@lazy "handwriting-access-denied"

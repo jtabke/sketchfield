@@ -16,7 +16,9 @@ import org.sketchfield.core.canvas.Viewport
 import org.sketchfield.core.document.Stroke
 import org.sketchfield.core.document.StrokeDocument
 import org.sketchfield.core.geometry.LassoSelection
+import org.sketchfield.core.ink.BasicPen
 import org.sketchfield.core.ink.InkBounds
+import org.sketchfield.core.ink.PenSize
 import org.sketchfield.core.ink.StrokeSample
 
 /** Freehand lasso selection with static E Ink frame, drag move, corner scale, and top rotation handle. */
@@ -27,14 +29,20 @@ internal class StrokeSelection(
 ) {
     var enabled = false
         private set
+    var redrawDamage: ((InkBounds) -> Unit)? = null
+    var firmwareLassoActive: () -> Boolean = { false }
+    var onSelectionChanged: (() -> Unit)? = null
     private val selectedIds = LinkedHashSet<Long>()
     val selected: Set<Long> get() = selectedIds
     val hasSelection: Boolean get() = selectedIds.isNotEmpty()
+    val isDrawingLasso: Boolean get() = lasso.isNotEmpty()
 
     private enum class DragMode { MOVE, SCALE, ROTATE }
     private val lasso = ArrayList<StrokeSample>()
+    private var lassoPointerId = MotionEvent.INVALID_POINTER_ID
     private data class Drag(val x0: Double, val y0: Double, val bounds: InkBounds, val mode: DragMode)
     private var drag: Drag? = null
+    private var dragPointerId = MotionEvent.INVALID_POINTER_ID
     private var dx = 0.0
     private var dy = 0.0
     private var scale = 1.0
@@ -52,11 +60,15 @@ internal class StrokeSelection(
 
     fun setEnabled(enabled: Boolean) {
         if (this.enabled == enabled && selectedIds.isEmpty() && lasso.isEmpty() && drag == null) return
+        val hadSelection = selectedIds.isNotEmpty()
         this.enabled = enabled
         selectedIds.clear()
         lasso.clear()
+        lassoPointerId = MotionEvent.INVALID_POINTER_ID
         drag = null
+        dragPointerId = MotionEvent.INVALID_POINTER_ID
         resetTransform()
+        if (hadSelection) onSelectionChanged?.invoke()
         redraw()
     }
 
@@ -64,24 +76,33 @@ internal class StrokeSelection(
         selectedIds.clear()
         selectedIds.addAll(ids)
         lasso.clear()
+        lassoPointerId = MotionEvent.INVALID_POINTER_ID
         drag = null
+        dragPointerId = MotionEvent.INVALID_POINTER_ID
         resetTransform()
+        onSelectionChanged?.invoke()
         redraw()
     }
 
     fun clearSelection() {
         if (selectedIds.isEmpty() && lasso.isEmpty() && drag == null) return
+        val hadSelection = selectedIds.isNotEmpty()
         selectedIds.clear()
         lasso.clear()
+        lassoPointerId = MotionEvent.INVALID_POINTER_ID
         drag = null
+        dragPointerId = MotionEvent.INVALID_POINTER_ID
         resetTransform()
+        if (hadSelection) onSelectionChanged?.invoke()
         redraw()
     }
 
     fun cancelDrag() {
         val active = lasso.isNotEmpty() || drag != null
         lasso.clear()
+        lassoPointerId = MotionEvent.INVALID_POINTER_ID
         drag = null
+        dragPointerId = MotionEvent.INVALID_POINTER_ID
         resetTransform()
         if (active) redraw()
     }
@@ -127,28 +148,52 @@ internal class StrokeSelection(
         return hx to hy
     }
 
+    /** True when a stylus contact at [pointerIndex] starts a freehand lasso loop rather than dragging handles. */
+    fun willStartLasso(event: MotionEvent, pointerIndex: Int, doc: StrokeDocument): Boolean {
+        if (!enabled || !doc.canEditActive) return false
+        if (pointerIndex !in 0 until event.pointerCount ||
+            event.getToolType(pointerIndex) != MotionEvent.TOOL_TYPE_STYLUS) return false
+        val px = event.getX(pointerIndex).toDouble()
+        val py = event.getY(pointerIndex).toDouble()
+        val wx = camera.worldX(px, py)
+        val wy = camera.worldY(py, px)
+        if (!wx.isFinite() || !wy.isFinite()) return false
+        val bounds = LassoSelection.boundsOf(activeStrokes(doc)) ?: return true
+        val (rx, ry) = rotateHandleScreen(bounds)
+        if (hypot(px - rx, py - ry) <= 24 * density) return false
+        val handleDist = hypot(px - camera.viewX(bounds.right, bounds.bottom),
+            py - camera.viewY(bounds.bottom, bounds.right))
+        if (handleDist <= 24 * density) return false
+        return !(wx in bounds.left..bounds.right && wy in bounds.top..bounds.bottom)
+    }
+
     fun touch(
         event: MotionEvent,
         doc: StrokeDocument,
         commitTransform: (ids: Set<Long>, dx: Double, dy: Double, pivotX: Double, pivotY: Double, scale: Double, angleRad: Double) -> Unit,
     ) {
         val action = event.actionMasked
-        if (action == MotionEvent.ACTION_CANCEL || event.pointerCount != 1 ||
-            (Build.VERSION.SDK_INT >= 33 && event.flags and MotionEvent.FLAG_CANCELED != 0)) {
+        val actionIndex = event.actionIndex
+        if (action == MotionEvent.ACTION_CANCEL) {
             cancelDrag()
             return
         }
-        val tool = event.getToolType(0)
-        if (tool != MotionEvent.TOOL_TYPE_STYLUS && tool != MotionEvent.TOOL_TYPE_FINGER) return
-        val px = event.x.toDouble()
-        val py = event.y.toDouble()
-        val wx = camera.worldX(px, py)
-        val wy = camera.worldY(py, px)
-        if (!wx.isFinite() || !wy.isFinite()) {
-            cancelDrag()
-            return
-        }
-        if (action == MotionEvent.ACTION_DOWN) {
+        val canceledPointer = Build.VERSION.SDK_INT >= 33 && event.flags and MotionEvent.FLAG_CANCELED != 0
+        val down = action == MotionEvent.ACTION_DOWN || action == MotionEvent.ACTION_POINTER_DOWN
+        if (down && lassoPointerId == MotionEvent.INVALID_POINTER_ID && drag == null) {
+            val tool = event.getToolType(actionIndex)
+            if (tool != MotionEvent.TOOL_TYPE_STYLUS &&
+                !(action == MotionEvent.ACTION_DOWN && tool == MotionEvent.TOOL_TYPE_FINGER)) {
+                return
+            }
+            val px = event.getX(actionIndex).toDouble()
+            val py = event.getY(actionIndex).toDouble()
+            val wx = camera.worldX(px, py)
+            val wy = camera.worldY(py, px)
+            if (!wx.isFinite() || !wy.isFinite()) {
+                cancelDrag()
+                return
+            }
             lasso.clear()
             drag = null
             resetTransform()
@@ -158,6 +203,7 @@ internal class StrokeSelection(
                 val (rx, ry) = rotateHandleScreen(bounds)
                 if (hypot(px - rx, py - ry) <= 24 * density) {
                     drag = Drag(wx, wy, bounds, DragMode.ROTATE)
+                    dragPointerId = event.getPointerId(actionIndex)
                     redraw()
                     return
                 }
@@ -165,77 +211,110 @@ internal class StrokeSelection(
                     py - camera.viewY(bounds.bottom, bounds.right))
                 if (handleDist <= 24 * density) {
                     drag = Drag(wx, wy, bounds, DragMode.SCALE)
+                    dragPointerId = event.getPointerId(actionIndex)
                     redraw()
                     return
                 }
                 if (wx in bounds.left..bounds.right && wy in bounds.top..bounds.bottom) {
                     drag = Drag(wx, wy, bounds, DragMode.MOVE)
+                    dragPointerId = event.getPointerId(actionIndex)
                     redraw()
                     return
                 }
             }
             if (tool == MotionEvent.TOOL_TYPE_STYLUS) {
+                val hadSelection = selectedIds.isNotEmpty()
                 selectedIds.clear()
+                lassoPointerId = event.getPointerId(actionIndex)
                 lasso.add(StrokeSample(wx, wy, event.eventTime, 0.5f))
-                redraw()
+                if (hadSelection) onSelectionChanged?.invoke()
+                if (!firmwareLassoActive() || hadSelection) redraw()
             } else if (selectedIds.isNotEmpty()) {
                 selectedIds.clear()
+                onSelectionChanged?.invoke()
                 redraw()
             }
-        } else if (action == MotionEvent.ACTION_MOVE || action == MotionEvent.ACTION_UP) {
-            val activeDrag = drag
-            if (activeDrag != null) {
-                when (activeDrag.mode) {
-                    DragMode.ROTATE -> {
-                        val (cx, cy) = pivotOf(activeDrag)
-                        val startAngle = atan2(activeDrag.y0 - cy, activeDrag.x0 - cx)
-                        val curAngle = atan2(wy - cy, wx - cx)
-                        angleRad = curAngle - startAngle
-                        dx = 0.0; dy = 0.0; scale = 1.0
-                    }
-                    DragMode.SCALE -> {
-                        val deltaX = wx - activeDrag.x0
-                        val deltaY = wy - activeDrag.y0
-                        val w = (activeDrag.bounds.right - activeDrag.bounds.left).coerceAtLeast(1.0)
-                        val h = (activeDrag.bounds.bottom - activeDrag.bounds.top).coerceAtLeast(1.0)
-                        val diag = hypot(w, h)
-                        val proj = (deltaX * (w / diag) + deltaY * (h / diag)) / diag
-                        scale = (1.0 + proj).coerceIn(0.15, 8.0)
-                        dx = 0.0; dy = 0.0; angleRad = 0.0
-                    }
-                    DragMode.MOVE -> {
-                        dx = wx - activeDrag.x0
-                        dy = wy - activeDrag.y0
-                        scale = 1.0; angleRad = 0.0
-                    }
+            return
+        }
+
+        val activeDrag = drag
+        if (activeDrag != null) {
+            val idx = event.findPointerIndex(dragPointerId)
+            if (idx < 0) { cancelDrag(); return }
+            val ending = action == MotionEvent.ACTION_UP || (action == MotionEvent.ACTION_POINTER_UP && actionIndex == idx)
+            if (ending && canceledPointer) { cancelDrag(); return }
+            if (!ending && action != MotionEvent.ACTION_MOVE) return
+            val wx = camera.worldX(event.getX(idx).toDouble(), event.getY(idx).toDouble())
+            val wy = camera.worldY(event.getY(idx).toDouble(), event.getX(idx).toDouble())
+            if (!wx.isFinite() || !wy.isFinite()) { cancelDrag(); return }
+            when (activeDrag.mode) {
+                DragMode.ROTATE -> {
+                    val (cx, cy) = pivotOf(activeDrag)
+                    val startAngle = atan2(activeDrag.y0 - cy, activeDrag.x0 - cx)
+                    val curAngle = atan2(wy - cy, wx - cx)
+                    angleRad = curAngle - startAngle
+                    dx = 0.0; dy = 0.0; scale = 1.0
                 }
-                if (action == MotionEvent.ACTION_UP) {
-                    val commitIds = selectedIds.toSet()
-                    val (pivotX, pivotY) = pivotOf(activeDrag)
-                    val finalDx = dx; val finalDy = dy; val finalScale = scale; val finalAngle = angleRad
-                    drag = null
-                    resetTransform()
-                    if (finalDx != 0.0 || finalDy != 0.0 || finalScale != 1.0 || finalAngle != 0.0) {
-                        commitTransform(commitIds, finalDx, finalDy, pivotX, pivotY, finalScale, finalAngle)
-                    }
+                DragMode.SCALE -> {
+                    val deltaX = wx - activeDrag.x0
+                    val deltaY = wy - activeDrag.y0
+                    val w = (activeDrag.bounds.right - activeDrag.bounds.left).coerceAtLeast(1.0)
+                    val h = (activeDrag.bounds.bottom - activeDrag.bounds.top).coerceAtLeast(1.0)
+                    val diag = hypot(w, h)
+                    val proj = (deltaX * (w / diag) + deltaY * (h / diag)) / diag
+                    scale = (1.0 + proj).coerceIn(0.15, 8.0)
+                    dx = 0.0; dy = 0.0; angleRad = 0.0
                 }
-                redraw()
-                return
+                DragMode.MOVE -> {
+                    dx = wx - activeDrag.x0
+                    dy = wy - activeDrag.y0
+                    scale = 1.0; angleRad = 0.0
+                }
             }
-            if (lasso.isNotEmpty()) {
-                for (h in 0 until event.historySize) {
-                    val hx = camera.worldX(event.getHistoricalX(0, h).toDouble(), event.getHistoricalY(0, h).toDouble())
-                    val hy = camera.worldY(event.getHistoricalY(0, h).toDouble(), event.getHistoricalX(0, h).toDouble())
-                    if (hx.isFinite() && hy.isFinite()) lasso.add(StrokeSample(hx, hy, event.getHistoricalEventTime(h), 0.5f))
+            if (ending) {
+                val commitIds = selectedIds.toSet()
+                val (pivotX, pivotY) = pivotOf(activeDrag)
+                val finalDx = dx; val finalDy = dy; val finalScale = scale; val finalAngle = angleRad
+                drag = null
+                dragPointerId = MotionEvent.INVALID_POINTER_ID
+                resetTransform()
+                if (finalDx != 0.0 || finalDy != 0.0 || finalScale != 1.0 || finalAngle != 0.0) {
+                    commitTransform(commitIds, finalDx, finalDy, pivotX, pivotY, finalScale, finalAngle)
                 }
-                lasso.add(StrokeSample(wx, wy, event.eventTime, 0.5f))
-                if (action == MotionEvent.ACTION_UP) {
-                    val hits = LassoSelection.select(doc, lasso, camera.worldLength(10.0))
-                    selectedIds.clear()
-                    selectedIds.addAll(hits)
-                    lasso.clear()
-                }
+            }
+            redraw()
+            return
+        }
+
+        if (lassoPointerId != MotionEvent.INVALID_POINTER_ID && lasso.isNotEmpty()) {
+            val idx = event.findPointerIndex(lassoPointerId)
+            if (idx < 0) { cancelDrag(); return }
+            val ending = action == MotionEvent.ACTION_UP || (action == MotionEvent.ACTION_POINTER_UP && actionIndex == idx)
+            if (ending && canceledPointer) { cancelDrag(); return }
+            if (!ending && action != MotionEvent.ACTION_MOVE) return
+            val wx = camera.worldX(event.getX(idx).toDouble(), event.getY(idx).toDouble())
+            val wy = camera.worldY(event.getY(idx).toDouble(), event.getX(idx).toDouble())
+            if (!wx.isFinite() || !wy.isFinite()) { cancelDrag(); return }
+            val start = lasso.size
+            for (h in 0 until event.historySize) {
+                val hx = camera.worldX(event.getHistoricalX(idx, h).toDouble(), event.getHistoricalY(idx, h).toDouble())
+                val hy = camera.worldY(event.getHistoricalY(idx, h).toDouble(), event.getHistoricalX(idx, h).toDouble())
+                if (hx.isFinite() && hy.isFinite()) lasso.add(StrokeSample(hx, hy, event.getHistoricalEventTime(h), 0.5f))
+            }
+            lasso.add(StrokeSample(wx, wy, event.eventTime, 0.5f))
+            if (ending) {
+                val hits = LassoSelection.select(doc, lasso, camera.worldLength(10.0))
+                selectedIds.clear()
+                selectedIds.addAll(hits)
+                lasso.clear()
+                lassoPointerId = MotionEvent.INVALID_POINTER_ID
+                onSelectionChanged?.invoke()
                 redraw()
+            } else if (!firmwareLassoActive()) {
+                val repair = redrawDamage
+                if (repair != null) {
+                    repair(BasicPen.bounds(lasso.subList(maxOf(0, start - 1), lasso.size), PenSize.THICK))
+                } else redraw()
             }
         }
     }

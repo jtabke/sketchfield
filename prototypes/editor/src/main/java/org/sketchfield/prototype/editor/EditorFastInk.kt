@@ -13,6 +13,9 @@ internal interface EditorFastInk {
     fun windowFocusRestored()
     fun interrupt()
     fun releaseForShape() = interrupt()
+    fun navigating(active: Boolean, overlay: android.view.View? = null) = Unit
+    fun onNavigationFrame(overlay: android.view.View) = Unit
+    fun fullRefresh() = Unit
     fun sceneChanged(bounds: InkBounds? = null)
     fun geometryChanged()
     fun touch(event: MotionEvent): Boolean

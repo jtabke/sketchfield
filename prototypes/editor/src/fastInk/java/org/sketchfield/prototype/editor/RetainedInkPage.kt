@@ -4,6 +4,7 @@ import android.graphics.Bitmap
 import android.graphics.Canvas
 import android.graphics.Color
 import android.graphics.Rect
+import kotlin.math.roundToInt
 import org.sketchfield.core.canvas.PaperGrid
 import org.sketchfield.core.canvas.Viewport
 import org.sketchfield.core.document.DocumentImage
@@ -131,6 +132,39 @@ internal class RetainedInkPage(private val page: EditorPage, private val timings
                 if (!layer.visible) {
                     layerIndex++; imageIndex = 0; continue
                 }
+                if (layer.opacity < 1f) {
+                    var layerSamples = 0
+                    var endStroke = strokeIndex
+                    while (endStroke < plannedStrokes.size && plannedStrokes[endStroke].layerId == layer.id) {
+                        layerSamples += plannedStrokes[endStroke].samples.size
+                        endStroke++
+                    }
+                    if (layerSamples > MAX_TRANSLUCENT_SAMPLES) {
+                        blocked = true
+                        return
+                    }
+                    val hasImages = plannedImages.any { it.layerId == layer.id && it.bounds.intersects(visible) }
+                    if (hasImages || endStroke > strokeIndex) {
+                        val save = canvas.saveLayerAlpha(null, (layer.opacity * 255f).roundToInt().coerceIn(0, 255))
+                        try {
+                            for (img in plannedImages) {
+                                if (img.layerId == layer.id && img.bounds.intersects(visible)) {
+                                    images.draw(canvas, img)
+                                    visits += 8
+                                }
+                            }
+                            while (strokeIndex < endStroke) {
+                                pen.draw(canvas, plannedStrokes[strokeIndex++])
+                                visits++
+                            }
+                        } finally {
+                            canvas.restoreToCount(save)
+                        }
+                    }
+                    layerIndex++
+                    imageIndex = 0
+                    continue
+                }
                 while (imageIndex < plannedImages.size && visits < MAX_VISITS && System.nanoTime() < deadline) {
                     val img = plannedImages[imageIndex++]
                     if (img.layerId == layer.id && img.bounds.intersects(visible)) {
@@ -177,6 +211,20 @@ internal class RetainedInkPage(private val page: EditorPage, private val timings
         }
     }
 
+    /** Fast half-res copy of an already-prepared underlay for zero-hitch pan/zoom startup. */
+    fun copyPreview(target: Canvas, targetWidth: Int, targetHeight: Int): Boolean {
+        val src = raster ?: return false
+        if (!ready(keyWidth, keyHeight) || keyWidth <= 0 || keyHeight <= 0) return false
+        val saved = target.save()
+        try {
+            target.scale(targetWidth.toFloat() / src.width, targetHeight.toFloat() / src.height)
+            target.drawBitmap(src, 0f, 0f, null)
+        } finally {
+            target.restoreToCount(saved)
+        }
+        return true
+    }
+
     /** The holder may enlarge damage, so only a fully prepared underlay can be used. */
     fun draw(target: Canvas, width: Int, height: Int): Boolean {
         if (page.isNavigating || page.hasEraser || !ready(width, height)) return false
@@ -188,7 +236,7 @@ internal class RetainedInkPage(private val page: EditorPage, private val timings
     fun promote(before: Long, start: Int, width: Int, height: Int, total: Rect, terminal: Rect,
         damage: (Rect) -> Unit): Boolean {
         val doc = page.document ?: return false
-        if (!prepared || !sameKey(doc, before, width, height)) return false
+        if (!prepared || doc.activeLayer.opacity < 1f || !sameKey(doc, before, width, height)) return false
         val changed = page.translucentTerminalChanges(start, terminal)
         if (!total.isEmpty) {
             val canvas = checkNotNull(backing)

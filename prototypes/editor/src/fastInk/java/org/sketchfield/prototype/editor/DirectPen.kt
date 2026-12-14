@@ -49,6 +49,7 @@ private class DirectPen(private val sheet: EditorSheet, private val selection: D
     private var lastSentX = 0f
     private var lastSentY = 0f
     private var needsUp = false
+    private var lassoTrack = false
     private data class Brush(val width: Float, val argb: Int, val style: BooxStrokeStyle)
     private var sessionBrush: Brush? = null
     private var lastNativeBrush: BooxStrokeStyle? = null
@@ -61,6 +62,8 @@ private class DirectPen(private val sheet: EditorSheet, private val selection: D
     private val current = IntArray(2)
     private var repaintAfterPost = false
     private var preferRegionalRepaint = false
+    private var inFastNav = false
+    private var fastNavTarget: View? = null
     private val scene = edge?.let {
         BooxSceneSurface(sheet, { resumed && !active && !androidOnly }, { !menu && stream == -1L },
             { release("surface-lost") }, ::surfaceFailed, ::scenePosted)
@@ -98,6 +101,10 @@ private class DirectPen(private val sheet: EditorSheet, private val selection: D
     }
 
     private fun scenePosted(damage: Rect?) {
+        if (inFastNav) {
+            edge?.repaintFast(checkNotNull(scene))
+            return
+        }
         if (!repaintAfterPost) return
         repaintAfterPost = false
         val region = damage?.takeIf { preferRegionalRepaint && !it.isEmpty }
@@ -130,13 +137,81 @@ private class DirectPen(private val sheet: EditorSheet, private val selection: D
 
     override fun interrupt() {
         stream = -1L
+        if (inFastNav) {
+            inFastNav = false
+            val target = fastNavTarget ?: scene
+            fastNavTarget = null
+            target?.let { edge?.setFastNavigation(it, false) }
+        }
         scene?.cancelPreparation()
         release("interrupted")
     }
 
+    override fun navigating(active: Boolean, overlay: View?) {
+        val host = scene ?: return
+        val pen = edge ?: return
+        if (androidOnly) return
+        if (active) {
+            if (this.active) release("handoff-for-nav", submitNow = true)
+            if (!inFastNav) {
+                val target = overlay ?: host
+                fastNavTarget = target
+                inFastNav = true
+                pen.setFastNavigation(target, true)
+                pen.repaintFast(target)
+            }
+        } else if (inFastNav) {
+            inFastNav = false
+            val target = fastNavTarget ?: overlay ?: host
+            fastNavTarget = null
+            pen.setFastNavigation(target, false)
+            preferRegionalRepaint = false
+            repaintAfterPost = false
+            // Synchronously render crisp full-res vector scene underneath before overlay hides.
+            host.change()
+            host.submitPending()
+            // Settle crisp E Ink waveform on the next animation frame once overlay is GONE.
+            host.postOnAnimation {
+                if (!inFastNav && !this.active && !androidOnly) {
+                    if (!request("repaint") { pen.repaint(host, null) }) enableFallback()
+                }
+            }
+        }
+    }
+
+    override fun onNavigationFrame(overlay: View) {
+        if (!inFastNav || androidOnly) return
+        edge?.repaintFast(overlay)
+    }
+
     override fun releaseForShape() {
-        // Keep stream active so the user can finish lifting the recognized shape cleanly.
-        release("shape-recognized")
+        // Keep stream active so the user can finish lifting the recognized shape cleanly,
+        // and synchronously post the snapped vector shape to wipe the crooked firmware mark.
+        release("shape-recognized", submitNow = true)
+    }
+
+    override fun fullRefresh() {
+        if (androidOnly) {
+            sheet.invalidate()
+            return
+        }
+        val host = scene ?: return
+        val pen = edge ?: return
+        if (inFastNav) {
+            inFastNav = false
+            val target = fastNavTarget ?: host
+            fastNavTarget = null
+            pen.setFastNavigation(target, false)
+        }
+        cancelIdleHandoff()
+        if (active) release("manual-refresh", submitNow = false)
+        if (androidOnly) return
+        preferRegionalRepaint = false
+        repaintAfterPost = false
+        reason = "manual-refresh"
+        host.change()
+        host.submitPending()
+        if (!androidOnly) pen.fullRefresh(host)
     }
 
     override fun hover(event: MotionEvent) {
@@ -148,18 +223,20 @@ private class DirectPen(private val sheet: EditorSheet, private val selection: D
         if (remaining > 0L) scheduleIdleHandoff(remaining)
     }
 
-    private fun eligibleHostMove(): Boolean {
+    private fun eligibleHostMove(forLasso: Boolean = lassoTrack): Boolean {
         val host = scene ?: return false
+        val page = sheet.page
+        val toolOk = if (forLasso) page.strokeSelection.enabled && !page.imageSelection.enabled && page.document?.canEditActive == true
+        else page.topDraft && !page.eraseWithNib && !page.partialErase && !page.lineTool &&
+            (!page.penStyle.isTranslucent || edge?.supportsDryMediaPreview == true)
         return resumed && !menu && host.isAttachedToWindow && host.isShown && host.hasWindowFocus() &&
             host.windowVisibility == View.VISIBLE && host.isLaidOut && !sheet.isLayoutRequested &&
-            host.width == sheet.width && host.height == sheet.height &&
-            sheet.page.topDraft && !sheet.page.eraseWithNib && !sheet.page.partialErase && !sheet.page.lineTool &&
-            (!sheet.page.penStyle.isTranslucent || edge?.supportsDryMediaPreview == true)
+            host.width == sheet.width && host.height == sheet.height && toolOk
     }
 
-    private fun eligibleHostDown(): Boolean {
+    private fun eligibleHostDown(forLasso: Boolean = false): Boolean {
         val host = scene ?: return false
-        if (!eligibleHostMove()) return false
+        if (!eligibleHostMove(forLasso)) return false
         if (!host.getLocalVisibleRect(visible) || visible.left != 0 || visible.top != 0 ||
             visible.right != host.width || visible.bottom != host.height) return false
         host.getLocationOnScreen(current)
@@ -211,24 +288,37 @@ private class DirectPen(private val sheet: EditorSheet, private val selection: D
             cancelIdleHandoff()
             epoch++
             starts = 0; firsts = 0; points = 0; ups = 0; stops = 0
-            val scale = sheet.page.camera.scale
-            val size = sheet.page.penSize
-            val style = sheet.page.penStyle
-            val width = (BasicPen.width(0.5f, size, style) * scale).toFloat()
-            val color = opaqueInkArgb(sheet.page.inkColor)
-            val brush = Brush(width, color, BooxStrokeStyle.from(style))
-            val capInset = (BasicPen.width(1f, size, style) * scale / 2).toFloat()
+            val page = sheet.page
+            val doc = page.document
+            val isLasso = doc != null && page.strokeSelection.enabled &&
+                page.strokeSelection.willStartLasso(event, actionIndex, doc)
+            val brush: Brush
+            val capInset: Float
+            if (isLasso) {
+                val width = (2f * sheet.resources.displayMetrics.density).coerceAtLeast(2f)
+                brush = Brush(width, android.graphics.Color.BLACK, BooxStrokeStyle.DASH)
+                capInset = width * 0.5f
+            } else {
+                val scale = page.camera.scale
+                val widthScale = page.currentWidthScale()
+                val size = page.penSize
+                val style = page.penStyle
+                val width = (BasicPen.width(0.5f, size, style, widthScale) * scale).toFloat()
+                val color = opaqueInkArgb(page.inkColor)
+                brush = Brush(width, color, BooxStrokeStyle.from(style))
+                capInset = (BasicPen.width(1f, size, style, widthScale) * scale / 2).toFloat()
+            }
             if (active && sessionBrush != brush) release("brush-changed")
             // If only non-firmware edits are waiting for the next animation frame (e.g., after
             // Undo or pan), flush synchronously so this stroke can use BOOX firmware ink.
-            if (!active && !androidOnly && !repaintAfterPost && scene?.ready != true && eligibleHostDown()) {
+            if (!active && !androidOnly && !repaintAfterPost && scene?.ready != true && eligibleHostDown(isLasso)) {
                 scene?.submitPending()
             }
-            val hostOk = eligibleHostDown()
+            val hostOk = eligibleHostDown(isLasso)
             if (hostOk) computeEdgeInsets(capInset)
             val rejection = when {
                 androidOnly -> "android-only"
-                sheet.page.eraseWithNib || sheet.page.partialErase || sheet.page.lineTool -> "editing-tool"
+                !isLasso && (page.eraseWithNib || page.partialErase || page.lineTool) -> "editing-tool"
                 !canForwardPointer(event, actionIndex) -> "pointer-or-button"
                 !hostOk -> "host-unavailable"
                 !active && scene?.ready != true -> "pending-scene"
@@ -237,8 +327,10 @@ private class DirectPen(private val sheet: EditorSheet, private val selection: D
                 else -> null
             }
             if (rejection == null) {
+                lassoTrack = isLasso
                 start(event, actionIndex, brush)
             } else {
+                lassoTrack = false
                 release("handoff-for-input")
                 fallbackTips++
                 reason = rejection
@@ -266,7 +358,7 @@ private class DirectPen(private val sheet: EditorSheet, private val selection: D
             if (event.pointerCount >= 2 && (0 until event.pointerCount).all {
                     event.getToolType(it) == MotionEvent.TOOL_TYPE_FINGER
                 }) {
-                release("handoff-for-input")
+                release("handoff-for-nav", submitNow = true)
             }
         }
 
@@ -285,18 +377,24 @@ private class DirectPen(private val sheet: EditorSheet, private val selection: D
         }
         val consumed = timings.measure(PAGE_INPUT) { page.touch(event, batch.takeIf { it.size != 0 }) }
         if (stylusLift || finalUp) {
-            val committed = count != null && doc.strokeCount == count + 1
-            if (committed) androidLifts++
-            if (active && (stylusLift || (finalUp && !contact))) {
-                if (committed) {
-                    liftedAt = SystemClock.uptimeMillis()
-                    scheduleIdleHandoff()
-                } else if (stylusLift) {
-                    release("lift-not-committed") // Remove firmware-only ink the page refused.
+            if (lassoTrack) {
+                lassoTrack = false
+                // Immediately clear temporary firmware lasso trail and display the selection box.
+                release("lasso-end", submitNow = true)
+            } else {
+                val committed = count != null && doc.strokeCount == count + 1
+                if (committed) androidLifts++
+                if (active && (stylusLift || (finalUp && !contact))) {
+                    if (committed) {
+                        liftedAt = SystemClock.uptimeMillis()
+                        scheduleIdleHandoff()
+                    } else if (stylusLift) {
+                        release("lift-not-committed") // Remove firmware-only ink the page refused.
+                    }
                 }
             }
         }
-        if (contact && !sheet.page.hasPenContact) release("page-canceled")
+        if (contact && !lassoTrack && !sheet.page.hasPenContact) release("page-canceled")
         if (finalUp || action == MotionEvent.ACTION_CANCEL) {
             stream = -1L
             scene?.schedulePreparation()
@@ -367,9 +465,10 @@ private class DirectPen(private val sheet: EditorSheet, private val selection: D
 
     private fun release(why: String, submitNow: Boolean = false) {
         cancelIdleHandoff()
+        lassoTrack = false
         if (!active) return
         val pen = checkNotNull(edge)
-        val interruptedTrack = contact || why == "lift-not-committed" || why == "shape-recognized"
+        val interruptedTrack = contact || why == "lift-not-committed" || why == "shape-recognized" || why == "lasso-end"
         // Normal idle handoffs repair only the committed stroke region; layout changes and
         // interrupted tracks still use the whole-sheet recovery path.
         preferRegionalRepaint = !interruptedTrack && why == "idle"
@@ -383,8 +482,12 @@ private class DirectPen(private val sheet: EditorSheet, private val selection: D
         id = MotionEvent.INVALID_POINTER_ID
         reason = why
         if (failed != null) enableFallback() else {
-            repaintAfterPost = true
-            if (interruptedTrack) sceneChanged() else {
+            val skipRepaint = why == "handoff-for-nav" || why == "manual-refresh"
+            repaintAfterPost = !skipRepaint
+            if (interruptedTrack) {
+                sceneChanged()
+                if (submitNow) scene?.submitPending()
+            } else {
                 // At normal idle, do not leave an event-loop gap between STOP and the Android
                 // buffer post. Until this frame begins, a new DOWN can still cancel the handoff.
                 if (submitNow) scene?.submitPending() else scene?.schedule()

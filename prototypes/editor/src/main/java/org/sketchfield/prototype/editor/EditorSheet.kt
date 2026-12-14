@@ -3,11 +3,14 @@ package org.sketchfield.prototype.editor
 import android.annotation.SuppressLint
 import android.content.Context
 import android.graphics.Canvas
+import android.graphics.Color
 import android.os.Build
 import android.util.AttributeSet
 import android.view.InputDevice
 import android.view.MotionEvent
+import android.view.View
 import android.widget.FrameLayout
+import android.widget.ImageView
 import org.sketchfield.core.ink.InkBounds
 import org.sketchfield.core.document.StrokeDocument
 
@@ -19,6 +22,7 @@ internal interface EditorPane {
     fun overview() = page.overview()
     fun menuVisible(visible: Boolean) = Unit
     fun inkSettingsChanged() = Unit
+    fun fullRefresh() = Unit
     fun penDiagnostics(): String? = null
     fun inkTimingDiagnostics(): String? = null
 }
@@ -26,18 +30,80 @@ internal interface EditorPane {
 internal class EditorSheet(context: Context, attrs: AttributeSet) : FrameLayout(context, attrs), EditorPane {
     override val page: EditorPage = EditorPage(this) { redrawScene(null) }
     private var fastInk: EditorFastInk? = null
+    private var navOverlay: FrameLayout? = null
+    private var navImage: ImageView? = null
+    private var navOverlayActive = false
 
     init {
         setWillNotDraw(false)
         page.redrawDamage = ::redrawScene
+        page.strokeSelection.redrawDamage = ::redrawScene
+        page.strokeSelection.firmwareLassoActive = { fastInk?.active == true }
         page.canRepairDraft = { fastInk?.let { !it.active && !it.androidOnly } == true }
         page.onShapeRecognized = {
             fastInk?.releaseForShape()
             page.front?.finish()
         }
+        page.onNavigationChanged = ::handleNavigationChanged
+    }
+
+    private fun ensureNavOverlay(): Pair<FrameLayout, ImageView> {
+        val existing = navOverlay
+        val existingImg = navImage
+        if (existing != null && existingImg != null) return existing to existingImg
+        val img = ImageView(context).apply {
+            scaleType = ImageView.ScaleType.FIT_XY
+            importantForAccessibility = IMPORTANT_FOR_ACCESSIBILITY_NO
+        }
+        val box = FrameLayout(context).apply {
+            setBackgroundColor(Color.WHITE)
+            isClickable = false
+            isFocusable = false
+            importantForAccessibility = IMPORTANT_FOR_ACCESSIBILITY_NO
+            visibility = View.GONE
+            addView(img, LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.MATCH_PARENT))
+        }
+        addView(box, LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.MATCH_PARENT))
+        navOverlay = box
+        navImage = img
+        return box to img
+    }
+
+    private fun handleNavigationChanged(active: Boolean) {
+        val ink = fastInk
+        if (active) {
+            val bmp = page.navigationSnapshot()
+            if (bmp != null && width > 0 && height > 0) {
+                val (box, img) = ensureNavOverlay()
+                box.bringToFront()
+                img.setImageBitmap(bmp)
+                page.applyNavigationTransform(img, width, height)
+                box.visibility = View.VISIBLE
+                navOverlayActive = true
+                ink?.navigating(true, box)
+            } else {
+                ink?.navigating(true, null)
+            }
+        } else {
+            val box = navOverlay
+            navOverlayActive = false
+            // Let fastInk synchronously post the crisp vector frame underneath before hiding overlay.
+            ink?.navigating(false, box)
+            box?.visibility = View.GONE
+            navImage?.setImageDrawable(null)
+            if (ink == null || ink.androidOnly) invalidate()
+        }
     }
 
     private fun redrawScene(bounds: InkBounds?) {
+        if (navOverlayActive && page.isNavigating) {
+            val box = navOverlay
+            val img = navImage
+            if (box != null && img != null && page.applyNavigationTransform(img, width, height)) {
+                fastInk?.onNavigationFrame(box)
+                return
+            }
+        }
         val ink = fastInk
         if (ink == null || ink.androidOnly) invalidate()
         else if (bounds != null || !ink.active) ink.sceneChanged(bounds)
@@ -62,6 +128,7 @@ internal class EditorSheet(context: Context, attrs: AttributeSet) : FrameLayout(
         if (visible && page.front != null) cancelGesture()
     }
     override fun inkSettingsChanged() { fastInk?.windowFocusRestored() }
+    override fun fullRefresh() { fastInk?.fullRefresh() ?: invalidate() }
     override fun display(document: StrokeDocument?) {
         if (page.document !== document) fastInk?.interrupt()
         page.display(document)

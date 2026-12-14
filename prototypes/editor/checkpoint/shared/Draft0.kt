@@ -20,6 +20,7 @@ import java.nio.ByteBuffer
 import java.util.zip.CRC32
 import java.util.zip.CheckedInputStream
 import java.util.zip.CheckedOutputStream
+import kotlin.math.roundToInt
 
 /** SFCP draft 0. Private checkpoints and experimental backups deliberately share these exact bytes. */
 internal object Draft0 {
@@ -29,6 +30,8 @@ internal object Draft0 {
     private const val COLOR_DRAFT = 2 // Adds brush behavior and opaque base color.
     private const val LAYER_DRAFT = 3 // Stores the stack and each stroke's layer.
     private const val IMAGE_DRAFT = 4 // Adds bounded image records after the ink.
+    private const val SCALED_DRAFT = 5 // Adds per-stroke widthScale float for zoom-relative sizing.
+    private const val OPACITY_DRAFT = 6 // Adds per-layer opacity byte (26..255).
     private const val SAMPLE_BYTES = 8 + 8 + 8 + 4 // x, y, time, pressure (big endian).
     const val MAX_STROKES = 20_000
     const val MAX_SAMPLES = 1_000_000 // Total across all strokes, not per record.
@@ -51,6 +54,8 @@ internal object Draft0 {
         val out = DataOutputStream(CheckedOutputStream(raw, crc).buffered())
         out.writeInt(MAGIC)
         val version = when {
+            snapshot.layers.any { it.opacity < 1f } -> OPACITY_DRAFT
+            snapshot.strokes.any { it.widthScale != 1f } -> SCALED_DRAFT
             snapshot.images.isNotEmpty() -> IMAGE_DRAFT
             snapshot.layers != DocumentLayer.DEFAULT -> LAYER_DRAFT
             snapshot.strokes.any { it.style != InkStyle.PEN || it.color != InkColor.BLACK } -> COLOR_DRAFT
@@ -66,6 +71,7 @@ internal object Draft0 {
                 out.writeLong(layer.id)
                 out.writeUTF(layer.name)
                 out.writeByte((if (layer.visible) 1 else 0) or (if (layer.locked) 2 else 0))
+                if (version >= OPACITY_DRAFT) out.writeByte((layer.opacity * 255f).roundToInt().coerceIn(26, 255))
             }
         }
         val count = snapshot.strokes.size
@@ -85,6 +91,7 @@ internal object Draft0 {
                     out.writeByte(stroke.style.wire)
                     out.writeByte(stroke.color.wire)
                 }
+                if (version >= SCALED_DRAFT) out.writeFloat(stroke.widthScale)
                 out.writeInt(stroke.breaks.size)
                 for (index in stroke.breaks) out.writeInt(index)
             }
@@ -128,7 +135,7 @@ internal object Draft0 {
         val input = DataInputStream(CheckedInputStream(raw.buffered(), crc))
         if (input.readInt() != MAGIC) throw IOException("Not a prototype checkpoint")
         val version = input.readInt()
-        if (version !in DRAFT..IMAGE_DRAFT) throw UnsupportedVersion(version)
+        if (version !in DRAFT..OPACITY_DRAFT) throw UnsupportedVersion(version)
         val revision = input.readLong()
         val nextId = input.readLong()
         val layers = if (version >= LAYER_DRAFT) {
@@ -139,7 +146,12 @@ internal object Draft0 {
                 val title = input.readUTF()
                 val flags = input.readUnsignedByte()
                 require(flags in 0..3)
-                DocumentLayer(id, title, flags and 1 != 0, flags and 2 != 0)
+                val opacity = if (version >= OPACITY_DRAFT) {
+                    val raw = input.readUnsignedByte()
+                    require(raw in 26..255)
+                    if (raw == 255) 1f else (raw / 255f).coerceIn(DocumentLayer.MIN_OPACITY, 1f)
+                } else 1f
+                DocumentLayer(id, title, flags and 1 != 0, flags and 2 != 0, opacity)
             }
         } else DocumentLayer.DEFAULT
         val count = input.readInt()
@@ -156,6 +168,9 @@ internal object Draft0 {
             val size = if (version >= STYLED_DRAFT) PenSize.decode(input.readUnsignedByte()) else PenSize.MEDIUM
             val style = if (version >= COLOR_DRAFT) InkStyle.decode(input.readUnsignedByte()) else InkStyle.PEN
             val color = if (version >= COLOR_DRAFT) InkColor.decode(input.readUnsignedByte()) else InkColor.BLACK
+            val widthScale = if (version >= SCALED_DRAFT) input.readFloat().also {
+                require(it.isFinite() && it > 0f) { "Invalid stroke width scale" }
+            } else 1f
             val breaks = if (version >= STYLED_DRAFT) {
                 val k = input.readInt()
                 require(k in 0 until n)
@@ -180,11 +195,12 @@ internal object Draft0 {
                 repeat(points) { samples.add(StrokeSample(batch.double, batch.double, batch.long, batch.float)) }
                 left -= points
             }
-            strokes.add(Stroke(id, samples, size, breaks, style, color, layer)) // Recompute ink bounds; do not persist derived geometry.
+            strokes.add(Stroke(id, samples, size, breaks, style, color, layer, widthScale)) // Recompute ink bounds; do not persist derived geometry.
         }
         val images = if (version >= IMAGE_DRAFT) {
             val n = input.readInt()
-            require(n in 1..ImageAsset.MAX_IMAGES)
+            val minImages = if (version >= SCALED_DRAFT) 0 else 1
+            require(n in minImages..ImageAsset.MAX_IMAGES)
             List(n) { readImage(input) }
         } else emptyList()
         val payloadCrc = crc.value.toInt()

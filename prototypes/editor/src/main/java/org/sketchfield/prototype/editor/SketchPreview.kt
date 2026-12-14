@@ -5,6 +5,7 @@ import android.graphics.Canvas
 import android.graphics.Color
 import android.util.LruCache
 import java.util.UUID
+import kotlin.math.roundToInt
 import org.sketchfield.core.canvas.Viewport
 import org.sketchfield.core.document.StrokeDocument
 
@@ -27,9 +28,32 @@ internal object SketchPreview {
             canvas.translate(WIDTH * .5f, HEIGHT * .5f)
             canvas.scale(shrink, shrink)
             val images = document.images
+            val strokes = document.visibleStrokes()
             val raster = CanvasImages(camera)
-            replayScene(document.layers, images, document.visibleStrokes(),
-                { raster.drawForOutput(canvas, it) }, { pen.draw(canvas, it) })
+            var strokeIndex = 0
+            for (layer in document.layers) {
+                if (!layer.visible) continue
+                var save = -1
+                fun beginLayer() {
+                    if (save < 0 && layer.opacity < 1f) {
+                        save = canvas.saveLayerAlpha(null, (layer.opacity * 255f).roundToInt().coerceIn(0, 255))
+                    }
+                }
+                try {
+                    for (image in images) {
+                        if (image.layerId == layer.id) {
+                            beginLayer()
+                            raster.drawForOutput(canvas, image)
+                        }
+                    }
+                    while (strokeIndex < strokes.size && strokes[strokeIndex].layerId == layer.id) {
+                        beginLayer()
+                        pen.draw(canvas, strokes[strokeIndex++])
+                    }
+                } finally {
+                    if (save >= 0) canvas.restoreToCount(save)
+                }
+            }
             return bitmap
         } catch (e: Throwable) {
             bitmap.recycle()

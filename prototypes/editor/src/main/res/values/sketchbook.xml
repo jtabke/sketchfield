@@ -97,20 +97,40 @@
     <string name="selection_restyle">Apply current color &amp; width</string>
     <string name="selection_move_layer">Move selection to layer…</string>
     <string name="selection_clear">Clear selection</string>
+    <string name="selection_count">%1$d selected</string>
+    <string name="selection_action_duplicate">Duplicate</string>
+    <string name="selection_action_style">Style</string>
+    <string name="selection_action_layer">Layer</string>
+    <string name="selection_action_delete">Delete</string>
+    <string name="selection_action_done">Done</string>
+    <string name="editor_focus_hide">Hide toolbars</string>
+    <string name="editor_focus_show">Show toolbars</string>
+    <string name="editor_zoom_percent">%1$d%%</string>
+    <string name="editor_zoom_reset_hint">Zoom %1$d%% — tap to reset to 100%%, hold for overview</string>
+    <string name="editor_rail_to_right">Move tool rail to right</string>
+    <string name="editor_rail_to_left">Move tool rail to left</string>
+    <string name="editor_eink_refresh">Clean E Ink refresh</string>
+    <string name="editor_stylus_button">Stylus side button</string>
+    <string name="editor_stylus_button_eraser">Eraser</string>
+    <string name="editor_stylus_button_partial">Partial eraser</string>
+    <string name="editor_stylus_button_lasso">Lasso select</string>
     <string name="pen_thin">Thin ink</string>
     <string name="pen_medium">Medium ink</string>
     <string name="pen_thick">Thick ink</string>
     <string name="editor_ink_settings">Ink settings</string>
     <item type="id" name="ink_width_slider" />
     <item type="id" name="ink_stroke_preview" />
+    <item type="id" name="ink_zoom_relative" />
     <string name="editor_pick_width">Stroke width</string>
     <string name="editor_width_value">Stroke width: %1$s</string>
+    <string name="editor_zoom_relative">Relative to zoom</string>
     <string name="editor_color_value">Ink color: %1$s</string>
     <string name="editor_pick_color">Ink color</string>
-    <string name="brush_pressure">Pressure pen</string>
+    <string name="brush_pressure">Fountain pen</string>
     <string name="brush_fineliner">Fineliner</string>
     <string name="brush_highlighter">Highlighter</string>
-    <string name="brush_pencil">Pencil (trial)</string>
+    <string name="brush_pencil">Pencil</string>
+    <string name="brush_ink_brush">Brush</string>
     <string name="ink_black">Black</string>
     <string name="ink_gray">Gray</string>
     <string name="ink_blue">Blue</string>

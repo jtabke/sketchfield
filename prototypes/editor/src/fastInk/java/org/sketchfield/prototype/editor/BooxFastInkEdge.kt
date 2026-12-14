@@ -13,9 +13,11 @@ import org.sketchfield.core.ink.InkStyle
 /** Native preview only: the document and Android finalizer keep the original InkStyle. */
 internal enum class BooxStrokeStyle(val sdkStyle: Int, val followsPressure: Boolean) {
     BRUSH(EpdController.STROKE_STYLE_BRUSH, true),
-    FIXED_BRUSH(EpdController.STROKE_STYLE_BRUSH, false),
+    FIXED_BRUSH(EpdController.STROKE_STYLE_PENCIL, false),
     MARKER(EpdController.STROKE_STYLE_MARKER, false),
-    CHARCOAL(EpdController.STROKE_STYLE_CHARCOAL, true);
+    CHARCOAL(EpdController.STROKE_STYLE_CHARCOAL, true),
+    NEO_BRUSH(EpdController.STROKE_STYLE_NEO_BRUSH, true),
+    DASH(5, false); // TouchHelper.STROKE_STYLE_DASH = 5 in Onyx SDK 1.5.9.
 
     fun pressure(sample: Float) = if (followsPressure) sample.coerceIn(0f, 1f) else .5f
 
@@ -25,6 +27,7 @@ internal enum class BooxStrokeStyle(val sdkStyle: Int, val followsPressure: Bool
             InkStyle.FINELINER -> FIXED_BRUSH
             InkStyle.HIGHLIGHTER -> MARKER
             InkStyle.PENCIL -> CHARCOAL
+            InkStyle.BRUSH -> NEO_BRUSH
         }
     }
 }
@@ -39,6 +42,9 @@ internal interface DirectEdge {
     fun pause()
     fun stop()
     fun repaint(host: View, region: Rect?)
+    fun setFastNavigation(host: View, enabled: Boolean) = Unit
+    fun repaintFast(host: View) = Unit
+    fun fullRefresh(host: View) = Unit
 }
 
 internal data class DirectSelection(val capability: String, val edge: DirectEdge? = null)
@@ -84,5 +90,25 @@ internal class BooxDirectEdge : DirectEdge {
         if (region != null && BooxHandwritingAccess.supportsRegionalRepaint) {
             EpdController.invalidate(host, region.left, region.top, region.right, region.bottom, mode)
         } else EpdController.invalidate(host, mode)
+    }
+    override fun setFastNavigation(host: View, enabled: Boolean) {
+        val mode = BooxHandwritingAccess.fastNavigationMode
+        runCatching {
+            if (enabled) {
+                EpdController.enableA2ForSpecificView(host)
+                EpdController.setViewDefaultUpdateMode(host, mode)
+                EpdController.applyTransientUpdate(mode)
+            } else {
+                EpdController.disableA2ForSpecificView(host)
+                EpdController.resetViewUpdateMode(host)
+                EpdController.clearTransientUpdate(false)
+            }
+        }
+    }
+    override fun repaintFast(host: View) {
+        runCatching { EpdController.invalidate(host, BooxHandwritingAccess.fastNavigationMode) }
+    }
+    override fun fullRefresh(host: View) {
+        runCatching { EpdController.invalidate(host, UpdateMode.GC) }
     }
 }

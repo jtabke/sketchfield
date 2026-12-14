@@ -255,4 +255,32 @@ class PortableBackupTest {
         PortableBackup.export(source, 7, { retry.toByteArray().inputStream() }, { retry })
         assertArrayEquals(golden, retry.toByteArray())
     }
+
+    @Test fun zoomScaledStrokesRoundTripThroughDraft0() {
+        val doc = StrokeDocument()
+        doc.addStroke(listOf(StrokeSample(10.0, 20.0, 1L, 0.5f), StrokeSample(12.0, 22.0, 2L, 0.5f)), widthScale = 0.0625f)
+        doc.addStroke(listOf(StrokeSample(30.0, 40.0, 3L, 0.8f)), widthScale = 4.0f)
+        val raw = ByteArrayOutputStream()
+        org.sketchfield.prototype.checkpoint.Draft0.write(doc.snapshot(), raw)
+        val restored = org.sketchfield.prototype.checkpoint.Draft0.read(raw.toByteArray().inputStream())
+        assertEquals(2, restored.strokeCount)
+        assertEquals(0.0625f, restored[0].widthScale, 0f)
+        assertEquals(4.0f, restored[1].widthScale, 0f)
+    }
+
+    @Test fun layerOpacityRoundTripsThroughDraft0() {
+        val doc = StrokeDocument()
+        doc.addLayer("Overlay")
+        val overlayId = doc.activeLayerId
+        doc.setLayerOpacity(overlayId, 0.5f)
+        doc.addStroke(listOf(StrokeSample(10.0, 20.0, 1L, 0.5f)))
+        val raw = ByteArrayOutputStream()
+        Draft0.write(doc.snapshot(), raw)
+        val bytes = raw.toByteArray()
+        assertEquals(6, ByteBuffer.wrap(bytes).getInt(4))
+        val restored = Draft0.read(bytes.inputStream())
+        assertEquals(2, restored.layers.size)
+        assertEquals(1f, restored.layers[0].opacity, 0f)
+        assertEquals(0.5f, restored.layers[1].opacity, 1f / 255f)
+    }
 }

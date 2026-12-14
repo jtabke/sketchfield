@@ -2,6 +2,7 @@ package org.sketchfield.core.canvas
 
 import org.sketchfield.core.ink.InkBounds
 import kotlin.math.PI
+import kotlin.math.abs
 import kotlin.math.cos
 import kotlin.math.sin
 
@@ -83,6 +84,24 @@ class Viewport(left: Double = 0.0, top: Double = 0.0, initialScale: Double = 1.0
         return place(nextLeft, nextTop, center.scale, center.angle)
     }
 
+    /** Snap angle to a nearby cardinal multiple of 90°, keeping the current viewport center fixed. */
+    fun snapAngle(width: Int, height: Int, thresholdRad: Double = Math.toRadians(4.0)): Boolean {
+        if (width <= 0 || height <= 0 || !thresholdRad.isFinite() || thresholdRad <= 0.0) return false
+        var nearest = Double.NaN
+        var bestDist = Double.POSITIVE_INFINITY
+        for (c in CARDINAL_ANGLES) {
+            val d = abs(angle - c)
+            if (d < bestDist) {
+                bestDist = d
+                nearest = c
+            }
+        }
+        if (bestDist > thresholdRad) return false
+        val target = if (nearest == -PI) PI else nearest
+        if (angle == target) return false
+        return restoreCenter(center(width, height).copy(angle = target), width, height)
+    }
+
     /**
      * Center painted bounds in the writable view-local pixel rectangle. Leave 5% of its shorter
      * side clear on every side when scale permits. At minimum zoom the outer marks may not fit.
@@ -127,6 +146,7 @@ class Viewport(left: Double = 0.0, top: Double = 0.0, initialScale: Double = 1.0
     private companion object {
         const val MIN_SCALE = 0.125
         const val MAX_SCALE = 16.0
+        val CARDINAL_ANGLES = doubleArrayOf(0.0, PI / 2, -PI / 2, PI, -PI)
 
         fun valid(left: Double, top: Double, scale: Double) =
             left.isFinite() && top.isFinite() && scale in MIN_SCALE..MAX_SCALE

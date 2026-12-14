@@ -152,4 +152,39 @@ class StrokeDocumentTest {
         doc.undo()
         assertEquals(2, doc.strokeCount)
     }
+
+    @Test fun layerOpacityValidatesClampsAndSupportsUndoRedo() {
+        assertEquals(1f, DocumentLayer(1L, "Base").opacity, 0f)
+        assertEquals(0.4f, DocumentLayer(1L, "Tint", opacity = 0.4f).opacity, 0f)
+        assertThrows(IllegalArgumentException::class.java) { DocumentLayer(1L, "Low", opacity = 0.05f) }
+        assertThrows(IllegalArgumentException::class.java) { DocumentLayer(1L, "High", opacity = 1.1f) }
+        assertThrows(IllegalArgumentException::class.java) { DocumentLayer(1L, "NaN", opacity = Float.NaN) }
+        assertThrows(IllegalArgumentException::class.java) { DocumentLayer(1L, "Inf", opacity = Float.POSITIVE_INFINITY) }
+
+        val doc = StrokeDocument()
+        val id = doc.activeLayerId
+        doc.setLayerOpacity(id, 0.5f)
+        assertEquals(0.5f, doc.layer(id)!!.opacity, 0f)
+        val revAfterFirst = doc.revision
+
+        // No-op when value is unchanged
+        doc.setLayerOpacity(id, 0.5f)
+        assertEquals(revAfterFirst, doc.revision)
+
+        // Clamping at lower and upper bounds
+        doc.setLayerOpacity(id, 0f)
+        assertEquals(DocumentLayer.MIN_OPACITY, doc.layer(id)!!.opacity, 0f)
+        doc.setLayerOpacity(id, 2.5f)
+        assertEquals(1f, doc.layer(id)!!.opacity, 0f)
+
+        // Undo / Redo steps back cleanly through each LayerEdit
+        doc.undo()
+        assertEquals(DocumentLayer.MIN_OPACITY, doc.layer(id)!!.opacity, 0f)
+        doc.undo()
+        assertEquals(0.5f, doc.layer(id)!!.opacity, 0f)
+        doc.undo()
+        assertEquals(1f, doc.layer(id)!!.opacity, 0f)
+        doc.redo()
+        assertEquals(0.5f, doc.layer(id)!!.opacity, 0f)
+    }
 }

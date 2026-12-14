@@ -42,4 +42,34 @@ class RotationAndTapTest {
         assertFalse(pair(750))
         assertFalse(pair(1300))
     }
+
+    @Test fun snapAngleSnapsCardinalsPreservingCenterAndNormalizesNegPi() {
+        val w = 800
+        val h = 600
+        val cases = listOf(
+            Math.toRadians(2.5) to 0.0,
+            Math.toRadians(-3.9) to 0.0,
+            PI / 2 + Math.toRadians(3.0) to PI / 2,
+            -PI / 2 - Math.toRadians(3.0) to -PI / 2,
+            PI - Math.toRadians(2.0) to PI,
+            -PI + Math.toRadians(2.0) to PI,
+        )
+        for ((initial, expected) in cases) {
+            val v = Viewport(-120.0, 240.0, 1.5, initial)
+            val before = v.center(w, h)
+            assertTrue("Expected snap for angle=$initial", v.snapAngle(w, h))
+            assertEquals(expected, v.angle, 1e-12)
+            assertEquals(before.x, v.center(w, h).x, 1e-9)
+            assertEquals(before.y, v.center(w, h).y, 1e-9)
+            assertEquals(before.scale, v.scale, 0.0)
+            assertFalse(v.snapAngle(w, h))
+        }
+
+        val tilted = Viewport(10.0, 20.0, 2.0, Math.toRadians(10.0))
+        assertFalse(tilted.snapAngle(w, h))
+        assertEquals(Math.toRadians(10.0), tilted.angle, 1e-12)
+
+        assertFalse(Viewport(0.0, 0.0, 1.0, 0.0).snapAngle(w, h))
+        assertFalse(Viewport(0.0, 0.0, 1.0, Math.toRadians(2.0)).snapAngle(0, h))
+    }
 }

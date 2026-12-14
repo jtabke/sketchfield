@@ -3,6 +3,7 @@ package org.sketchfield.core.ink
 import java.io.Writer
 import java.util.Base64
 import java.util.Locale
+import kotlin.math.pow
 import kotlin.math.roundToInt
 import org.sketchfield.core.document.DocumentImage
 import org.sketchfield.core.document.Stroke
@@ -15,7 +16,7 @@ import org.sketchfield.core.document.StrokeDocument
 object SvgExport {
     const val MIME = "image/svg+xml"
     private const val MARGIN = 16.0
-    private const val HIGHLIGHTER_OPACITY = 80.0 / 255.0
+    private const val HIGHLIGHTER_OPACITY = 100.0 / 255.0
 
     fun write(snapshot: StrokeDocument.Snapshot, out: Writer, customBounds: InkBounds? = null) {
         val visibleLayers = snapshot.layers.filter { it.visible }
@@ -34,7 +35,8 @@ object SvgExport {
 
         var strokeIdx = 0
         for (layer in visibleLayers) {
-            out.append("  <g id=\"layer-${layer.id}\" data-name=\"${escapeXml(layer.name)}\">\n")
+            val opacityAttr = if (layer.opacity < 1f) " opacity=\"${fmt(layer.opacity.toDouble())}\"" else ""
+            out.append("  <g id=\"layer-${layer.id}\" data-name=\"${escapeXml(layer.name)}\"$opacityAttr>\n")
             for (img in visibleImages) {
                 if (img.layerId == layer.id) writeImage(out, img, originX, originY)
             }
@@ -66,13 +68,13 @@ object SvgExport {
         val color = String.format(Locale.ROOT, "#%06x", stroke.color.rgb)
         when (stroke.style) {
             InkStyle.FINELINER, InkStyle.HIGHLIGHTER -> writeConstantWidth(out, stroke, ox, oy, color)
-            InkStyle.PEN -> writePressurePen(out, stroke, ox, oy, color)
+            InkStyle.PEN, InkStyle.BRUSH -> writePressurePen(out, stroke, ox, oy, color)
             InkStyle.PENCIL -> writePencil(out, stroke, ox, oy, color)
         }
     }
 
     private fun writeConstantWidth(out: Writer, stroke: Stroke, ox: Double, oy: Double, color: String) {
-        val width = BasicPen.width(0.5f, stroke.size, stroke.style).toDouble()
+        val width = BasicPen.width(0.5f, stroke.size, stroke.style, stroke.widthScale).toDouble()
         val radius = width * 0.5
         val opacityAttr = if (stroke.style == InkStyle.HIGHLIGHTER) " opacity=\"${fmt(HIGHLIGHTER_OPACITY)}\"" else ""
         val path = StringBuilder()
@@ -121,7 +123,7 @@ object SvgExport {
 
     private fun writePressurePen(out: Writer, stroke: Stroke, ox: Double, oy: Double, color: String) {
         out.append("    <g stroke=\"$color\" stroke-linecap=\"round\" fill=\"$color\">\n")
-        BasicPen.replay(stroke.samples, stroke.size, stroke.breaks, stroke.style,
+        BasicPen.replay(stroke.samples, stroke.size, stroke.breaks, stroke.style, widthScale = stroke.widthScale,
             dot = { p, w ->
                 out.append("      <circle cx=\"${fmt(p.x - ox)}\" cy=\"${fmt(p.y - oy)}\" r=\"${fmt(w * 0.5)}\" stroke=\"none\"/>\n")
             },
@@ -132,22 +134,21 @@ object SvgExport {
     }
 
     private fun writePencil(out: Writer, stroke: Stroke, ox: Double, oy: Double, color: String) {
-        val width = BasicPen.width(0.5f, stroke.size, stroke.style).toDouble()
-        out.append("    <g stroke=\"$color\" stroke-width=\"${fmt(width)}\" stroke-linecap=\"round\" fill=\"$color\">\n")
-        BasicPen.replay(stroke.samples, stroke.size, stroke.breaks, stroke.style,
+        out.append("    <g stroke=\"$color\" stroke-linecap=\"round\" fill=\"$color\">\n")
+        BasicPen.replay(stroke.samples, stroke.size, stroke.breaks, stroke.style, widthScale = stroke.widthScale,
             dot = { p, w ->
                 val op = pencilOpacity(p.pressure)
                 out.append("      <circle cx=\"${fmt(p.x - ox)}\" cy=\"${fmt(p.y - oy)}\" r=\"${fmt(w * 0.5)}\" stroke=\"none\" fill-opacity=\"${fmt(op)}\"/>\n")
             },
-            segment = { a, b, _ ->
+            segment = { a, b, w ->
                 val op = pencilOpacity(b.pressure)
-                out.append("      <line x1=\"${fmt(a.x - ox)}\" y1=\"${fmt(a.y - oy)}\" x2=\"${fmt(b.x - ox)}\" y2=\"${fmt(b.y - oy)}\" stroke-opacity=\"${fmt(op)}\"/>\n")
+                out.append("      <line x1=\"${fmt(a.x - ox)}\" y1=\"${fmt(a.y - oy)}\" x2=\"${fmt(b.x - ox)}\" y2=\"${fmt(b.y - oy)}\" stroke-width=\"${fmt(w.toDouble())}\" stroke-opacity=\"${fmt(op)}\"/>\n")
             })
         out.append("    </g>\n")
     }
 
     private fun pencilOpacity(pressure: Float): Double =
-        (36 + (169 * pressure.coerceIn(0f, 1f)).roundToInt()) / 255.0
+        (36.0 + 219.0 * pressure.coerceIn(0f, 1f).toDouble().pow(0.75)).roundToInt().coerceIn(36, 255) / 255.0
 
     private fun fmt(value: Double): String {
         val rounded = (value * 100.0).roundToInt() / 100.0

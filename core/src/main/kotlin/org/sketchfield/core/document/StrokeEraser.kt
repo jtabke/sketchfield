@@ -66,7 +66,7 @@ class StrokeEraser(private val document: StrokeDocument, private val radius: Dou
     }
 
     private inline fun touches(stroke: Stroke, overlaps: (StrokeSample, StrokeSample, Float) -> Boolean): Boolean {
-        BasicPen.replay(stroke.samples, stroke.size, stroke.breaks, stroke.style, dot = { p, width ->
+        BasicPen.replay(stroke.samples, stroke.size, stroke.breaks, stroke.style, widthScale = stroke.widthScale, dot = { p, width ->
             if (overlaps(p, p, width)) return true
         }, segment = { a, b, width ->
             if (overlaps(a, b, width)) return true

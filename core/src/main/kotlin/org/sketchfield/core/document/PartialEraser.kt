@@ -83,7 +83,7 @@ class PartialEraser(private val document: StrokeDocument, private val radius: Do
         }
 
         for ((i, b) in stroke.samples.withIndex()) {
-            val width = BasicPen.width(b.pressure, stroke.size, stroke.style)
+            val width = BasicPen.width(b.pressure, stroke.size, stroke.style, stroke.widthScale)
             if (i == 0 || i in stroke.breaks) {
                 attached = false
                 if (hit(b, b, width)) changed = true else start(b)
@@ -110,14 +110,14 @@ class PartialEraser(private val document: StrokeDocument, private val radius: Do
             }
         }
         if (!changed) return stroke
-        return if (out.isEmpty()) null else Stroke(stroke.id, out, stroke.size, breaks, stroke.style, stroke.color, stroke.layerId)
+        return if (out.isEmpty()) null else Stroke(stroke.id, out, stroke.size, breaks, stroke.style, stroke.color, stroke.layerId, stroke.widthScale)
     }
 
     private fun at(a: StrokeSample, b: StrokeSample, t: Double) =
         b.copy(x = a.x * (1 - t) + b.x * t, y = a.y * (1 - t) + b.y * t)
 
     private inline fun intersectsAny(stroke: Stroke, hit: (StrokeSample, StrokeSample, Float) -> Boolean): Boolean {
-        BasicPen.replay(stroke.samples, stroke.size, stroke.breaks, stroke.style,
+        BasicPen.replay(stroke.samples, stroke.size, stroke.breaks, stroke.style, widthScale = stroke.widthScale,
             dot = { p, w -> if (hit(p, p, w)) return true },
             segment = { a, b, w -> if (hit(a, b, w)) return true })
         return false

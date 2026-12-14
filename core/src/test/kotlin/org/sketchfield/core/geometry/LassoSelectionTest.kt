@@ -109,4 +109,20 @@ class LassoSelectionTest {
         doc.undo()
         assertEquals(baseId, doc[0].layerId)
     }
+
+    @Test fun zoomScaledStrokePreservesAndScalesWidthScale() {
+        val doc = StrokeDocument()
+        val tiny = doc.addStroke(listOf(p(10.0, 10.0), p(20.0, 10.0)), PenSize.MEDIUM, widthScale = 0.125f)
+        assertEquals(0.125f, tiny.widthScale, 0f)
+        // Scaling 2x scales widthScale proportionally and Undo restores it.
+        assertTrue(doc.transformStrokes(setOf(tiny.id), dx = 0.0, dy = 0.0, pivotX = 10.0, pivotY = 10.0, scale = 2.0))
+        assertEquals(0.25f, doc[0].widthScale, 1e-6f)
+        doc.undo()
+        assertEquals(0.125f, doc[0].widthScale, 0f)
+        // Restyling and duplicating preserve widthScale.
+        assertTrue(doc.restyleStrokes(setOf(tiny.id), color = InkColor.BLUE))
+        assertEquals(0.125f, doc[0].widthScale, 0f)
+        val copies = doc.duplicateStrokes(setOf(tiny.id), dx = 5.0, dy = 5.0)
+        assertEquals(0.125f, copies.single().widthScale, 0f)
+    }
 }

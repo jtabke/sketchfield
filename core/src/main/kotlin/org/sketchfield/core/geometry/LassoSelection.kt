@@ -79,7 +79,7 @@ object LassoSelection {
     }
 
     private fun strokeHitsPoint(stroke: Stroke, px: Double, py: Double, radius: Double): Boolean {
-        BasicPen.replay(stroke.samples, stroke.size, stroke.breaks, stroke.style,
+        BasicPen.replay(stroke.samples, stroke.size, stroke.breaks, stroke.style, widthScale = stroke.widthScale,
             dot = { p, w ->
                 if (eraserSweepHitsSegment(px, py, px, py, radius, p.x, p.y, p.x, p.y, w * 0.5)) return true
             },
@@ -127,6 +127,8 @@ object LassoSelection {
             times[i] = stroke.timeMs(i)
             pressures[i] = stroke.pressure(i)
         }
-        return Stroke.fromArrays(stroke.id, xs, ys, times, pressures, stroke.size, stroke.breaks, stroke.style, stroke.color, stroke.layerId)
+        val nextWidthScale = if (scale == 1.0) stroke.widthScale
+        else (stroke.widthScale * scale).toFloat().coerceIn(Stroke.MIN_WIDTH_SCALE, Stroke.MAX_WIDTH_SCALE)
+        return Stroke.fromArrays(stroke.id, xs, ys, times, pressures, stroke.size, stroke.breaks, stroke.style, stroke.color, stroke.layerId, nextWidthScale)
     }
 }

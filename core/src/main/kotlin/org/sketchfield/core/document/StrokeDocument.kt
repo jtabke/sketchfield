@@ -21,6 +21,7 @@ class Stroke private constructor(
     val style: InkStyle,
     val color: InkColor,
     val layerId: Long,
+    val widthScale: Float,
 ) {
     constructor(
         id: Long,
@@ -30,6 +31,7 @@ class Stroke private constructor(
         style: InkStyle = InkStyle.PEN,
         color: InkColor = InkColor.BLACK,
         layerId: Long = DocumentLayer.BASE_ID,
+        widthScale: Float = 1f,
     ) : this(
         id = id,
         xs = DoubleArray(input.size) { input[it].x },
@@ -42,10 +44,12 @@ class Stroke private constructor(
         style = style,
         color = color,
         layerId = layerId,
+        widthScale = widthScale,
     )
 
     init {
         require(xs.isNotEmpty() && ys.size == xs.size && times.size == xs.size && pressures.size == xs.size)
+        require(widthScale.isFinite() && widthScale > 0f) { "Stroke width scale must be positive and finite" }
         for (i in xs.indices) require(xs[i].isFinite() && ys[i].isFinite() && pressures[i].isFinite())
         require(breaks.all { it in 1 until xs.size })
     }
@@ -62,9 +66,12 @@ class Stroke private constructor(
         override fun get(index: Int): StrokeSample = StrokeSample(xs[index], ys[index], times[index], pressures[index])
     }
 
-    val inkBounds: InkBounds = BasicPen.bounds(xs, ys, size, style)
+    val inkBounds: InkBounds = BasicPen.bounds(xs, ys, size, style, widthScale)
 
     companion object {
+        const val MIN_WIDTH_SCALE = 1f / 64f
+        const val MAX_WIDTH_SCALE = 16f
+
         /** Build directly from freshly owned primitive arrays without boxing StrokeSamples. */
         fun fromArrays(
             id: Long,
@@ -77,10 +84,11 @@ class Stroke private constructor(
             style: InkStyle = InkStyle.PEN,
             color: InkColor = InkColor.BLACK,
             layerId: Long = DocumentLayer.BASE_ID,
+            widthScale: Float = 1f,
         ): Stroke = Stroke(
             id, xs, ys, times, pressures, size,
             if (contourBreaks.isEmpty()) emptySet() else Collections.unmodifiableSet(LinkedHashSet(contourBreaks.sorted())),
-            style, color, layerId,
+            style, color, layerId, widthScale,
         )
     }
 }
@@ -323,6 +331,11 @@ class StrokeDocument() {
     fun renameLayer(id: Long, name: String) = editLayers(layers.map { if (it.id == id) it.copy(name = name) else it })
     fun setLayerVisible(id: Long, visible: Boolean) = editLayers(layers.map { if (it.id == id) it.copy(visible = visible) else it })
     fun setLayerLocked(id: Long, locked: Boolean) = editLayers(layers.map { if (it.id == id) it.copy(locked = locked) else it })
+    fun setLayerOpacity(id: Long, opacity: Float) {
+        if (opacity.isNaN()) return
+        val clamped = opacity.coerceIn(DocumentLayer.MIN_OPACITY, 1f)
+        editLayers(layers.map { if (it.id == id) it.copy(opacity = clamped) else it })
+    }
 
     fun moveLayer(id: Long, step: Int) {
         require(step == -1 || step == 1)
@@ -376,11 +389,11 @@ class StrokeDocument() {
     /** Commit once at lift. The caller can immediately clear and reuse its input buffer. */
     fun addStroke(samples: List<StrokeSample>, size: PenSize = PenSize.MEDIUM,
         style: InkStyle = InkStyle.PEN, color: InkColor = InkColor.BLACK,
-        breaks: Set<Int> = emptySet()): Stroke {
+        breaks: Set<Int> = emptySet(), widthScale: Float = 1f): Stroke {
         require(canEditActive) { "The active layer is hidden or locked" }
         require(samples.isNotEmpty()) { "An empty gesture is not a stroke" }
         check(nextId < Long.MAX_VALUE) { "Stroke IDs exhausted" }
-        val stroke = Stroke(nextId, samples, size, breaks, style, color, activeLayerId)
+        val stroke = Stroke(nextId, samples, size, breaks, style, color, activeLayerId, widthScale)
         // Seed keys are below the seed revision. A newly appended mark uses its *base* revision.
         commit(Add(stroke, revision), nextId + 1)
         return stroke
@@ -427,7 +440,7 @@ class StrokeDocument() {
                 val nextSize = size ?: stroke.size
                 val nextLayer = targetLayerId ?: stroke.layerId
                 if (nextColor == stroke.color && nextSize == stroke.size && nextLayer == stroke.layerId) continue
-                replacements[stroke] = Stroke(stroke.id, stroke.samples, nextSize, stroke.breaks, stroke.style, nextColor, nextLayer)
+                replacements[stroke] = Stroke(stroke.id, stroke.samples, nextSize, stroke.breaks, stroke.style, nextColor, nextLayer, stroke.widthScale)
             }
         }
         return clip(replacements)
@@ -451,18 +464,18 @@ class StrokeDocument() {
         val copies = ArrayList<Stroke>(sources.size)
         for (source in sources) {
             val shifted = LassoSelection.transform(source, dx, dy) ?: continue
-            copies.add(addStroke(shifted.samples, shifted.size, shifted.style, shifted.color, shifted.breaks))
+            copies.add(addStroke(shifted.samples, shifted.size, shifted.style, shifted.color, shifted.breaks, shifted.widthScale))
         }
         return copies
     }
 
     /** One persisted add; session Undo steps back through the original ink, then removes it. */
     fun addRecognizedStroke(original: List<StrokeSample>, fitted: List<StrokeSample>, size: PenSize = PenSize.MEDIUM,
-        style: InkStyle = InkStyle.PEN, color: InkColor = InkColor.BLACK) {
+        style: InkStyle = InkStyle.PEN, color: InkColor = InkColor.BLACK, widthScale: Float = 1f) {
         require(canEditActive && original.isNotEmpty() && fitted.isNotEmpty())
         check(nextId < Long.MAX_VALUE)
-        val raw = Stroke(nextId, original, size, style = style, color = color, layerId = activeLayerId)
-        val shape = Stroke(nextId, fitted, size, style = style, color = color, layerId = activeLayerId)
+        val raw = Stroke(nextId, original, size, style = style, color = color, layerId = activeLayerId, widthScale = widthScale)
+        val shape = Stroke(nextId, fitted, size, style = style, color = color, layerId = activeLayerId, widthScale = widthScale)
         val key = revision
         change(Add(shape, key), true, nextId + 1) {
             truncateRedo()

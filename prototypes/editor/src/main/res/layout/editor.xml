@@ -396,48 +396,59 @@
                         android:layout_height="wrap_content"
                         android:gravity="center_horizontal"
                         android:orientation="vertical"
-                        android:paddingVertical="6dp"
+                        android:paddingVertical="4dp"
                         android:visibility="gone">
 
                         <ImageButton
                             android:id="@+id/brush_fineliner"
                             style="@style/EditorAction"
+                            android:layout_height="40dp"
                             android:contentDescription="@string/brush_fineliner"
-                            android:src="@drawable/ic_fineliner" />
+                            android:src="@drawable/ic_fineliner"
+                            android:tint="@null" />
 
                         <ImageButton
                             android:id="@+id/brush_pen"
                             style="@style/EditorAction"
+                            android:layout_height="40dp"
                             android:contentDescription="@string/brush_pressure"
-                            android:src="@drawable/ic_pen" />
+                            android:src="@drawable/ic_pen"
+                            android:tint="@null" />
 
                         <ImageButton
                             android:id="@+id/brush_pencil"
                             style="@style/EditorAction"
+                            android:layout_height="40dp"
                             android:contentDescription="@string/brush_pencil"
-                            android:src="@drawable/ic_pencil" />
+                            android:src="@drawable/ic_pencil"
+                            android:tint="@null" />
 
                         <ImageButton
                             android:id="@+id/brush_brush"
                             style="@style/EditorAction"
+                            android:layout_height="40dp"
                             android:contentDescription="@string/brush_ink_brush"
-                            android:src="@drawable/ic_brush" />
+                            android:src="@drawable/ic_brush"
+                            android:tint="@null" />
 
                         <ImageButton
                             android:id="@+id/brush_highlighter"
                             style="@style/EditorAction"
+                            android:layout_height="40dp"
                             android:contentDescription="@string/brush_highlighter"
-                            android:src="@drawable/ic_highlighter" />
+                            android:src="@drawable/ic_highlighter"
+                            android:tint="@null" />
 
                         <View
                             android:layout_width="28dp"
                             android:layout_height="1dp"
-                            android:layout_marginVertical="5dp"
+                            android:layout_marginVertical="3dp"
                             android:background="@color/editor_divider" />
 
                         <ImageButton
                             android:id="@+id/ink_eraser"
                             style="@style/EditorAction"
+                            android:layout_height="40dp"
                             android:contentDescription="@string/sketchbook_eraser"
                             android:src="@drawable/ic_eraser"
                             android:visibility="gone" />
@@ -445,6 +456,7 @@
                         <ImageButton
                             android:id="@+id/tool_lasso"
                             style="@style/EditorAction"
+                            android:layout_height="40dp"
                             android:contentDescription="@string/sketchbook_lasso"
                             android:src="@drawable/ic_lasso"
                             android:tooltipText="@string/sketchbook_lasso" />
@@ -452,6 +464,7 @@
                         <ImageButton
                             android:id="@+id/tool_line"
                             style="@style/EditorAction"
+                            android:layout_height="40dp"
                             android:contentDescription="@string/sketchbook_line"
                             android:src="@drawable/ic_line"
                             android:tooltipText="@string/sketchbook_line" />
@@ -459,6 +472,7 @@
                         <ImageButton
                             android:id="@+id/tool_text"
                             style="@style/EditorAction"
+                            android:layout_height="40dp"
                             android:contentDescription="@string/tool_text"
                             android:src="@drawable/ic_text"
                             android:tooltipText="@string/tool_text" />
@@ -466,6 +480,7 @@
                         <ImageButton
                             android:id="@+id/drawing_tool"
                             style="@style/EditorAction"
+                            android:layout_height="40dp"
                             android:contentDescription="@string/editor_drawing_tool_initial"
                             android:enabled="false"
                             android:src="@drawable/ic_drawing_options"
@@ -474,54 +489,56 @@
                         <View
                             android:layout_width="28dp"
                             android:layout_height="1dp"
-                            android:layout_marginVertical="5dp"
+                            android:layout_marginVertical="3dp"
                             android:background="@color/editor_divider" />
 
                         <ImageButton
                             android:id="@+id/ink_width"
                             style="@style/EditorAction"
+                            android:layout_height="34dp"
                             android:contentDescription="@string/editor_pick_width" />
 
                         <ImageButton
                             android:id="@+id/ink_color"
                             style="@style/EditorAction"
+                            android:layout_height="34dp"
                             android:contentDescription="@string/editor_pick_color" />
 
                         <View
                             android:layout_width="24dp"
                             android:layout_height="1dp"
-                            android:layout_marginVertical="4dp"
+                            android:layout_marginVertical="3dp"
                             android:background="@color/editor_divider" />
 
                         <ImageButton
                             android:id="@+id/quick_color_black"
                             style="@style/EditorAction"
-                            android:layout_width="40dp"
-                            android:layout_height="40dp"
+                            android:layout_width="38dp"
+                            android:layout_height="34dp"
                             android:contentDescription="@string/ink_black"
                             android:tint="@null" />
 
                         <ImageButton
                             android:id="@+id/quick_color_blue"
                             style="@style/EditorAction"
-                            android:layout_width="40dp"
-                            android:layout_height="40dp"
+                            android:layout_width="38dp"
+                            android:layout_height="34dp"
                             android:contentDescription="@string/ink_blue"
                             android:tint="@null" />
 
                         <ImageButton
                             android:id="@+id/quick_color_red"
                             style="@style/EditorAction"
-                            android:layout_width="40dp"
-                            android:layout_height="40dp"
+                            android:layout_width="38dp"
+                            android:layout_height="34dp"
                             android:contentDescription="@string/ink_red"
                             android:tint="@null" />
 
                         <ImageButton
                             android:id="@+id/quick_color_yellow"
                             style="@style/EditorAction"
-                            android:layout_width="40dp"
-                            android:layout_height="40dp"
+                            android:layout_width="38dp"
+                            android:layout_height="34dp"
                             android:contentDescription="@string/ink_yellow"
                             android:tint="@null" />
                     </LinearLayout>
@@ -541,6 +558,100 @@
                 android:layout_weight="1">
 
                 <include layout="@layout/editor_sheet" />
+
+                <TextView
+                    android:id="@+id/mode_hint_chip"
+                    android:layout_width="wrap_content"
+                    android:layout_height="30dp"
+                    android:layout_gravity="top|center_horizontal"
+                    android:layout_marginTop="10dp"
+                    android:background="@drawable/editor_pill_background"
+                    android:fontFamily="@font/geist"
+                    android:gravity="center"
+                    android:importantForAccessibility="no"
+                    android:paddingHorizontal="14dp"
+                    android:textColor="@color/editor_ink"
+                    android:textFontWeight="500"
+                    android:textSize="12sp"
+                    android:visibility="gone" />
+
+                <LinearLayout
+                    android:id="@+id/floating_selection_pill"
+                    android:layout_width="wrap_content"
+                    android:layout_height="38dp"
+                    android:layout_gravity="top|left"
+                    android:background="@drawable/eink_dialog_background"
+                    android:gravity="center_vertical"
+                    android:orientation="horizontal"
+                    android:paddingHorizontal="6dp"
+                    android:visibility="gone">
+
+                    <TextView
+                        android:id="@+id/floating_edit"
+                        android:layout_width="wrap_content"
+                        android:layout_height="30dp"
+                        android:background="@drawable/editor_action_background"
+                        android:fontFamily="@font/geist"
+                        android:gravity="center"
+                        android:paddingHorizontal="10dp"
+                        android:text="@string/floating_edit"
+                        android:textColor="@color/editor_ink"
+                        android:textFontWeight="600"
+                        android:textSize="12sp"
+                        android:visibility="gone" />
+
+                    <TextView
+                        android:id="@+id/floating_dup"
+                        android:layout_width="wrap_content"
+                        android:layout_height="30dp"
+                        android:background="@drawable/editor_action_background"
+                        android:fontFamily="@font/geist"
+                        android:gravity="center"
+                        android:paddingHorizontal="9dp"
+                        android:text="@string/floating_dup"
+                        android:textColor="@color/editor_ink"
+                        android:textFontWeight="500"
+                        android:textSize="12sp" />
+
+                    <TextView
+                        android:id="@+id/floating_group"
+                        android:layout_width="wrap_content"
+                        android:layout_height="30dp"
+                        android:background="@drawable/editor_action_background"
+                        android:fontFamily="@font/geist"
+                        android:gravity="center"
+                        android:paddingHorizontal="9dp"
+                        android:text="@string/selection_action_group"
+                        android:textColor="@color/editor_ink"
+                        android:textFontWeight="500"
+                        android:textSize="12sp" />
+
+                    <TextView
+                        android:id="@+id/floating_flip"
+                        android:layout_width="wrap_content"
+                        android:layout_height="30dp"
+                        android:background="@drawable/editor_action_background"
+                        android:fontFamily="@font/geist"
+                        android:gravity="center"
+                        android:paddingHorizontal="9dp"
+                        android:text="@string/floating_flip"
+                        android:textColor="@color/editor_ink"
+                        android:textFontWeight="500"
+                        android:textSize="12sp" />
+
+                    <TextView
+                        android:id="@+id/floating_delete"
+                        android:layout_width="wrap_content"
+                        android:layout_height="30dp"
+                        android:background="@drawable/editor_action_background"
+                        android:fontFamily="@font/geist"
+                        android:gravity="center"
+                        android:paddingHorizontal="9dp"
+                        android:text="@string/selection_action_delete"
+                        android:textColor="@color/editor_ink"
+                        android:textFontWeight="600"
+                        android:textSize="12sp" />
+                </LinearLayout>
             </FrameLayout>
         </LinearLayout>
 

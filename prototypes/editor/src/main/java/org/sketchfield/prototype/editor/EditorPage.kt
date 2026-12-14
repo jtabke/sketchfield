@@ -5,6 +5,7 @@ import android.graphics.Canvas
 import android.graphics.Color
 import android.graphics.Paint
 import android.graphics.Rect
+import android.graphics.RectF
 import android.os.Build
 import android.view.MotionEvent
 import android.view.View
@@ -96,8 +97,26 @@ internal class EditorPage(private val view: View, val redraw: () -> Unit) {
         if (selectedTextId != null || textDrag != null) {
             selectedTextId = null
             textDrag = null
+            onToolModeChanged?.invoke()
             redraw()
         }
+    }
+
+    /** Screen-space bounding box of the selected text label, or null when none or actively dragging. */
+    fun selectedTextScreenBounds(doc: StrokeDocument): RectF? {
+        val id = selectedTextId ?: return null
+        if (textDrag != null) return null
+        val item = doc.editableText(id) ?: return null
+        val b = item.inkBounds
+        val xs = floatArrayOf(
+            camera.viewX(b.left, b.top), camera.viewX(b.right, b.top),
+            camera.viewX(b.left, b.bottom), camera.viewX(b.right, b.bottom),
+        )
+        val ys = floatArrayOf(
+            camera.viewY(b.top, b.left), camera.viewY(b.top, b.right),
+            camera.viewY(b.bottom, b.left), camera.viewY(b.bottom, b.right),
+        )
+        return RectF(xs.min(), ys.min(), xs.max(), ys.max())
     }
 
     /** True when the pointer at [pointerIndex] lands on the selected text box or its resize handle. */
@@ -597,6 +616,7 @@ internal class EditorPage(private val view: View, val redraw: () -> Unit) {
                 val inside = wx in (b.left - pad)..(b.right + pad) && wy in (b.top - pad)..(b.bottom + pad)
                 if (onHandle || inside) {
                     textDrag = TextDrag(item, event.getPointerId(idx), vx, vy, wx, wy, resize = onHandle)
+                    onToolModeChanged?.invoke()
                     return true
                 }
                 // Outside: dismiss selection. Stylus falls through immediately to draw; finger may select another object.
@@ -651,8 +671,10 @@ internal class EditorPage(private val view: View, val redraw: () -> Unit) {
                         } else {
                             commitEdit { it.moveText(drag.item.id, drag.dx, drag.dy) }
                         }
+                        onToolModeChanged?.invoke()
                         redraw()
                     } else {
+                        onToolModeChanged?.invoke()
                         onTextTapped?.invoke(drag.item, drag.item.x, drag.item.y)
                     }
                 }

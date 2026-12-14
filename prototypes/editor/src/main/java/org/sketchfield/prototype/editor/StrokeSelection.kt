@@ -5,6 +5,7 @@ import android.graphics.Color
 import android.graphics.DashPathEffect
 import android.graphics.Paint
 import android.graphics.Path
+import android.graphics.RectF
 import android.os.Build
 import android.view.MotionEvent
 import android.view.View
@@ -204,6 +205,21 @@ internal class StrokeSelection(
         return hx to hy
     }
 
+    /** Screen-space bounding box of the current selection in sheet coordinates, or null if hidden/dragging. */
+    fun selectionScreenBounds(doc: StrokeDocument): RectF? {
+        if (!enabled || selectedIds.isEmpty() || drag != null || lasso.isNotEmpty()) return null
+        val b = LassoSelection.boundsOf(activeStrokes(doc)) ?: return null
+        val xs = floatArrayOf(
+            camera.viewX(b.left, b.top), camera.viewX(b.right, b.top),
+            camera.viewX(b.left, b.bottom), camera.viewX(b.right, b.bottom),
+        )
+        val ys = floatArrayOf(
+            camera.viewY(b.top, b.left), camera.viewY(b.top, b.right),
+            camera.viewY(b.bottom, b.left), camera.viewY(b.bottom, b.right),
+        )
+        return RectF(xs.min(), ys.min(), xs.max(), ys.max())
+    }
+
     /** True when the pointer at [pointerIndex] lands on the current selection box or one of its handles. */
     fun hitsSelectionOrHandles(event: MotionEvent, pointerIndex: Int, doc: StrokeDocument): Boolean {
         if (!enabled || !doc.canEditActive || pointerIndex !in 0 until event.pointerCount) return false
@@ -274,6 +290,7 @@ internal class StrokeSelection(
                 if (hypot(px - rx, py - ry) <= 28.0 * density) {
                     drag = Drag(wx, wy, bounds, DragMode.ROTATE)
                     dragPointerId = event.getPointerId(actionIndex)
+                    onSelectionChanged?.invoke()
                     redraw()
                     return
                 }
@@ -281,6 +298,7 @@ internal class StrokeSelection(
                 if (corner != null) {
                     drag = Drag(wx, wy, bounds, DragMode.SCALE, corner)
                     dragPointerId = event.getPointerId(actionIndex)
+                    onSelectionChanged?.invoke()
                     redraw()
                     return
                 }
@@ -288,6 +306,7 @@ internal class StrokeSelection(
                 if (wx in (bounds.left - pad)..(bounds.right + pad) && wy in (bounds.top - pad)..(bounds.bottom + pad)) {
                     drag = Drag(wx, wy, bounds, DragMode.MOVE)
                     dragPointerId = event.getPointerId(actionIndex)
+                    onSelectionChanged?.invoke()
                     redraw()
                     return
                 }
@@ -358,6 +377,7 @@ internal class StrokeSelection(
                 if (finalDx != 0.0 || finalDy != 0.0 || finalScale != 1.0 || finalAngle != 0.0) {
                     commitTransform(commitIds, finalDx, finalDy, pivotX, pivotY, finalScale, finalAngle)
                 }
+                onSelectionChanged?.invoke()
             }
             redraw()
             return

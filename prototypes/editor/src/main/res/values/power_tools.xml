@@ -21,4 +21,12 @@
     <string name="text_size_large">Large</string>
     <string name="text_size_title">Title</string>
     <string name="text_limit_reached">Text label limit reached</string>
+    <string name="floating_edit">Edit</string>
+    <string name="floating_dup">Dup</string>
+    <string name="floating_flip">Flip</string>
+    <string name="hint_partial_eraser">Partial eraser · tap eraser again for whole</string>
+    <string name="hint_line_tool">Line tool · drag to draw straight lines</string>
+    <string name="hint_text_tool">Text · tap canvas to place, drag label to move</string>
+    <string name="hint_lasso_tool">Lasso · circle strokes to select</string>
+    <string name="hint_image_edit">Image · drag to move, corner to resize</string>
 </resources>

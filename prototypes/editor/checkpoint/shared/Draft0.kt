@@ -2,6 +2,7 @@ package org.sketchfield.prototype.checkpoint
 
 import org.sketchfield.core.document.DocumentImage
 import org.sketchfield.core.document.DocumentLayer
+import org.sketchfield.core.document.DocumentText
 import org.sketchfield.core.document.ImageAsset
 import org.sketchfield.core.document.ImageBounds
 import org.sketchfield.core.document.Stroke
@@ -32,6 +33,7 @@ internal object Draft0 {
     private const val IMAGE_DRAFT = 4 // Adds bounded image records after the ink.
     private const val SCALED_DRAFT = 5 // Adds per-stroke widthScale float for zoom-relative sizing.
     private const val OPACITY_DRAFT = 6 // Adds per-layer opacity byte (26..255).
+    private const val POWER_DRAFT = 7 // Adds per-stroke groupId and DocumentText items.
     private const val SAMPLE_BYTES = 8 + 8 + 8 + 4 // x, y, time, pressure (big endian).
     const val MAX_STROKES = 20_000
     const val MAX_SAMPLES = 1_000_000 // Total across all strokes, not per record.
@@ -54,6 +56,7 @@ internal object Draft0 {
         val out = DataOutputStream(CheckedOutputStream(raw, crc).buffered())
         out.writeInt(MAGIC)
         val version = when {
+            snapshot.texts.isNotEmpty() || snapshot.strokes.any { it.groupId != 0L } -> POWER_DRAFT
             snapshot.layers.any { it.opacity < 1f } -> OPACITY_DRAFT
             snapshot.strokes.any { it.widthScale != 1f } -> SCALED_DRAFT
             snapshot.images.isNotEmpty() -> IMAGE_DRAFT
@@ -92,6 +95,7 @@ internal object Draft0 {
                     out.writeByte(stroke.color.wire)
                 }
                 if (version >= SCALED_DRAFT) out.writeFloat(stroke.widthScale)
+                if (version >= POWER_DRAFT) out.writeLong(stroke.groupId)
                 out.writeInt(stroke.breaks.size)
                 for (index in stroke.breaks) out.writeInt(index)
             }
@@ -105,6 +109,18 @@ internal object Draft0 {
         if (version >= IMAGE_DRAFT) {
             out.writeInt(snapshot.images.size)
             snapshot.images.forEach { writeImage(out, it) }
+        }
+        if (version >= POWER_DRAFT) {
+            out.writeInt(snapshot.texts.size)
+            for (t in snapshot.texts) {
+                out.writeLong(t.id)
+                out.writeLong(t.layerId)
+                out.writeDouble(t.x)
+                out.writeDouble(t.y)
+                out.writeFloat(t.fontSize)
+                out.writeByte(t.color.wire)
+                out.writeUTF(t.text)
+            }
         }
         out.flush()
         out.writeInt(crc.value.toInt()) // Payload CRC for the independent reader.
@@ -135,7 +151,7 @@ internal object Draft0 {
         val input = DataInputStream(CheckedInputStream(raw.buffered(), crc))
         if (input.readInt() != MAGIC) throw IOException("Not a prototype checkpoint")
         val version = input.readInt()
-        if (version !in DRAFT..OPACITY_DRAFT) throw UnsupportedVersion(version)
+        if (version !in DRAFT..POWER_DRAFT) throw UnsupportedVersion(version)
         val revision = input.readLong()
         val nextId = input.readLong()
         val layers = if (version >= LAYER_DRAFT) {
@@ -171,6 +187,9 @@ internal object Draft0 {
             val widthScale = if (version >= SCALED_DRAFT) input.readFloat().also {
                 require(it.isFinite() && it > 0f) { "Invalid stroke width scale" }
             } else 1f
+            val groupId = if (version >= POWER_DRAFT) input.readLong().also {
+                require(it >= 0L) { "Invalid stroke group id" }
+            } else 0L
             val breaks = if (version >= STYLED_DRAFT) {
                 val k = input.readInt()
                 require(k in 0 until n)
@@ -195,7 +214,7 @@ internal object Draft0 {
                 repeat(points) { samples.add(StrokeSample(batch.double, batch.double, batch.long, batch.float)) }
                 left -= points
             }
-            strokes.add(Stroke(id, samples, size, breaks, style, color, layer, widthScale)) // Recompute ink bounds; do not persist derived geometry.
+            strokes.add(Stroke(id, samples, size, breaks, style, color, layer, widthScale, groupId)) // Recompute ink bounds; do not persist derived geometry.
         }
         val images = if (version >= IMAGE_DRAFT) {
             val n = input.readInt()
@@ -203,10 +222,24 @@ internal object Draft0 {
             require(n in minImages..ImageAsset.MAX_IMAGES)
             List(n) { readImage(input) }
         } else emptyList()
+        val texts = if (version >= POWER_DRAFT) {
+            val n = input.readInt()
+            require(n in 0..DocumentText.MAX_TEXTS)
+            List(n) {
+                val id = input.readLong()
+                val layerId = input.readLong()
+                val x = input.readDouble()
+                val y = input.readDouble()
+                val fontSize = input.readFloat()
+                val color = InkColor.decode(input.readUnsignedByte())
+                val text = input.readUTF()
+                DocumentText(id, layerId, x, y, text, fontSize, color)
+            }
+        } else emptyList()
         val payloadCrc = crc.value.toInt()
         if (input.readInt() != payloadCrc) throw IOException("Prototype checkpoint checksum mismatch")
         if (input.read() != -1) throw IOException("Trailing data in prototype checkpoint")
-        return StrokeDocument(revision, nextId, strokes, layers, images)
+        return StrokeDocument(revision, nextId, strokes, layers, images, texts)
     }
 
     const val IMAGE_HEADER_BYTES = 2 * 8 + 4 * 8 + 3 * 4

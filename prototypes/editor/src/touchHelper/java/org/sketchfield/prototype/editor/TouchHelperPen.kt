@@ -301,7 +301,7 @@ private class TouchHelperPen(private val sheet: EditorSheet) : EditorFastInk {
             host.isAttachedToWindow && host.isShown && host.hasWindowFocus() &&
             host.windowVisibility == View.VISIBLE && host.isLaidOut && !sheet.isLayoutRequested &&
             host.width > 0 && host.height > 0 && host.width == sheet.width && host.height == sheet.height &&
-            page.topDraft && !page.eraseWithNib && !page.partialErase && !page.lineTool && !page.recognizeShapes
+            page.topDraft && !page.eraseWithNib && !page.partialErase && !page.lineTool && !page.textTool && !page.recognizeShapes
     }
 
     private fun syncBrushOrRearm() {

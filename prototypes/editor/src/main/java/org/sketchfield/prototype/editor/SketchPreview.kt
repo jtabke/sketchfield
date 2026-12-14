@@ -29,7 +29,9 @@ internal object SketchPreview {
             canvas.scale(shrink, shrink)
             val images = document.images
             val strokes = document.visibleStrokes()
+            val docTexts = document.texts()
             val raster = CanvasImages(camera)
+            val texts = CanvasTexts(camera)
             var strokeIndex = 0
             for (layer in document.layers) {
                 if (!layer.visible) continue
@@ -49,6 +51,10 @@ internal object SketchPreview {
                     while (strokeIndex < strokes.size && strokes[strokeIndex].layerId == layer.id) {
                         beginLayer()
                         pen.draw(canvas, strokes[strokeIndex++])
+                    }
+                    if (docTexts.any { it.layerId == layer.id }) {
+                        beginLayer()
+                        texts.draw(canvas, docTexts, layer.id)
                     }
                 } finally {
                     if (save >= 0) canvas.restoreToCount(save)

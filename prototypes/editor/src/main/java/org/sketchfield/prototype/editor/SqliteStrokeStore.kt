@@ -12,12 +12,14 @@ import java.io.DataInputStream
 import java.io.DataOutputStream
 import org.sketchfield.core.document.DocumentImage
 import org.sketchfield.core.document.DocumentLayer
+import org.sketchfield.core.document.DocumentText
 import org.sketchfield.core.document.ImageAsset
 import org.sketchfield.core.document.ImageDelta
 import org.sketchfield.core.document.PlacedStroke
 import org.sketchfield.core.document.Stroke
 import org.sketchfield.core.document.StrokeDelta
 import org.sketchfield.core.document.StrokeDocument
+import org.sketchfield.core.document.TextDelta
 import org.sketchfield.core.ink.StrokeSample
 import org.sketchfield.core.ink.PenSize
 import org.sketchfield.core.ink.InkStyle
@@ -37,6 +39,7 @@ internal class SqliteStrokeStore private constructor(private val db: SQLiteDatab
         val insert: List<PlacedStroke> = emptyList(), val delete: List<Long> = emptyList(),
         val layers: List<DocumentLayer>? = null,
         val images: ImageDelta? = null,
+        val texts: TextDelta? = null,
     )
     data class Receipt(val revision: Long, val inserted: Int, val deleted: Int, val blobBytes: Long)
     data class Settings(val version: String, val journal: String, val synchronous: Int,
@@ -61,7 +64,7 @@ internal class SqliteStrokeStore private constructor(private val db: SQLiteDatab
         Change(delta.base, delta.revision, delta.nextId,
             insert = if (delta.inserts) delta.touched else emptyList(),
             delete = (if (delta.inserts) delta.removed else delta.touched).map { it.stroke.id },
-            layers = delta.layers, images = delta.images)
+            layers = delta.layers, images = delta.images, texts = delta.texts)
     }, beforeCommit, observeQuota)
 
     /** One outer transaction and one receipt for the whole prefix. No unrelated stroke reads. */
@@ -78,9 +81,10 @@ internal class SqliteStrokeStore private constructor(private val db: SQLiteDatab
         var deleted = 0
         for (change in changes) {
             if (change.base != revision) throw StaleBase(change.base, revision)
-            require(change.revision > revision && change.revision - revision == 1L)
+            require(change.revision > revision)
             require(change.nextId >= nextId && change.nextId - 1 <= change.revision)
-            require(change.insert.isNotEmpty() || change.delete.isNotEmpty() || change.layers != null || change.images != null)
+            require(change.insert.isNotEmpty() || change.delete.isNotEmpty() || change.layers != null ||
+                change.images != null || change.texts != null)
 
             for (id in change.delete) check(db.delete("stroke", "id = ?", arrayOf(id.toString())) == 1)
             for (row in change.insert) {
@@ -94,6 +98,14 @@ internal class SqliteStrokeStore private constructor(private val db: SQLiteDatab
                 for (image in images.upsert) {
                     require(image.id in 1 until change.nextId)
                     writeImage(image)
+                }
+            }
+            change.texts?.let { texts ->
+                ensureTextTable()
+                for (id in texts.delete) check(db.delete("texts", "id = ?", arrayOf(id.toString())) == 1)
+                for (text in texts.upsert) {
+                    require(text.id in 1 until change.nextId)
+                    writeText(text)
                 }
             }
             inserted += change.insert.size
@@ -171,14 +183,14 @@ internal class SqliteStrokeStore private constructor(private val db: SQLiteDatab
         val samples = countBackupSamples()
         if (samples > maxSamples) throw BackupLimit("samples", samples)
         val rows = readRows(onRows, maxSamples)
-        StrokeDocument.restoreOrdered(revision, nextId, rows, readLayers(), readImages()).snapshot()
+        StrokeDocument.restoreOrdered(revision, nextId, rows, readLayers(), readImages(), readTexts()).snapshot()
     }
 
     /** Count on the same save snapshot. Read only BLOB lengths and, for extended rows, the
      * fixed header; contour indices and all coordinate/pressure payload stay out of this cursor. */
     private fun countBackupSamples(): Long = db.rawQuery(
         "SELECT length(samples), CASE WHEN length(samples) % $SAMPLE_BYTES = 0 THEN NULL " +
-            "ELSE substr(samples, 1, 21) END FROM stroke", null,
+            "ELSE substr(samples, 1, 29) END FROM stroke", null,
     ).use { c ->
         var total = 0L
         while (c.moveToNext()) {
@@ -188,6 +200,7 @@ internal class SqliteStrokeStore private constructor(private val db: SQLiteDatab
                 val header = ByteBuffer.wrap(c.getBlob(1))
                 val tag = header.get(0).toInt()
                 val (size, breaks) = when (tag) {
+                    0x76 -> 29L to header.getInt(25)
                     0x75 -> 21L to header.getInt(17)
                     0x74 -> 17L to header.getInt(13)
                     0x73 -> 9L to header.getInt(5)
@@ -213,7 +226,44 @@ internal class SqliteStrokeStore private constructor(private val db: SQLiteDatab
         val (revision, nextId) = metadata()
         val rows = readRows()
         captureRows(rows)
-        return StrokeDocument.restoreOrdered(revision, nextId, rows, readLayers(), readImages())
+        return StrokeDocument.restoreOrdered(revision, nextId, rows, readLayers(), readImages(), readTexts())
+    }
+
+    private fun ensureTextTable() = db.execSQL(
+        "CREATE TABLE IF NOT EXISTS texts (id INTEGER PRIMARY KEY, layer_id INTEGER NOT NULL, " +
+            "x REAL NOT NULL, y REAL NOT NULL, font_size REAL NOT NULL, color INTEGER NOT NULL, text TEXT NOT NULL)",
+    )
+
+    private fun writeText(item: DocumentText) {
+        db.replaceOrThrow("texts", null, ContentValues(7).apply {
+            put("id", item.id)
+            put("layer_id", item.layerId)
+            put("x", item.x)
+            put("y", item.y)
+            put("font_size", item.fontSize.toDouble())
+            put("color", item.color.wire)
+            put("text", item.text)
+        })
+    }
+
+    private fun readTexts(): List<DocumentText> {
+        if (scalar("SELECT count(*) FROM sqlite_master WHERE type = 'table' AND name = 'texts'") == 0L) return emptyList()
+        require(scalar("SELECT count(*) FROM texts") <= DocumentText.MAX_TEXTS)
+        return db.rawQuery("SELECT id, layer_id, x, y, font_size, color, text FROM texts ORDER BY id", null).use { c ->
+            buildList {
+                while (c.moveToNext()) {
+                    add(DocumentText(
+                        id = c.readLong(0),
+                        layerId = c.readLong(1),
+                        x = c.getDouble(2),
+                        y = c.getDouble(3),
+                        text = c.getString(6),
+                        fontSize = c.getDouble(4).toFloat(),
+                        color = InkColor.decode(c.readLong(5).toInt()),
+                    ))
+                }
+            }
+        }
     }
 
     private fun ensureImageTable() = db.execSQL(
@@ -302,11 +352,13 @@ internal class SqliteStrokeStore private constructor(private val db: SQLiteDatab
                     var breaks: Set<Int> = emptySet()
                     var layer = DocumentLayer.BASE_ID
                     var widthScale = 1f
+                    var groupId = 0L
                     if (b.remaining() % SAMPLE_BYTES != 0) {
                         check(b.remaining() >= 5 + SAMPLE_BYTES)
                         val tag = b.get().toInt()
-                        if (tag == 0x73 || tag == 0x74 || tag == 0x75) {
+                        if (tag == 0x73 || tag == 0x74 || tag == 0x75 || tag == 0x76) {
                             val minHeader = when (tag) {
+                                0x76 -> 28
                                 0x75 -> 20
                                 0x74 -> 16
                                 else -> 8
@@ -317,9 +369,13 @@ internal class SqliteStrokeStore private constructor(private val db: SQLiteDatab
                             color = InkColor.decode(b.get().toInt())
                             check(b.get().toInt() == 0) // Reserved extension flags.
                             if (tag >= 0x74) layer = b.long
-                            if (tag == 0x75) {
+                            if (tag >= 0x75) {
                                 widthScale = Float.fromBits(b.int)
                                 check(widthScale.isFinite() && widthScale > 0f)
+                            }
+                            if (tag == 0x76) {
+                                groupId = b.long
+                                check(groupId >= 0L)
                             }
                         } else {
                             check(tag in 0x70..0x72)
@@ -354,7 +410,7 @@ internal class SqliteStrokeStore private constructor(private val db: SQLiteDatab
                         pressures[k] = Float.fromBits(b.int)
                     }
                     add(PlacedStroke(c.readLong(1), Stroke.fromArrays(c.readLong(0), xs, ys, times, pressures,
-                        size, breaks, style, color, layer, widthScale)))
+                        size, breaks, style, color, layer, widthScale, groupId)))
                 }
             }
         }
@@ -374,10 +430,12 @@ internal class SqliteStrokeStore private constructor(private val db: SQLiteDatab
     }
 
     private fun sampleBlob(stroke: Stroke): ByteArray {
+        val grouped = stroke.groupId != 0L
         val scaled = stroke.widthScale != 1f
         val hasColorStyle = stroke.style != InkStyle.PEN || stroke.color != InkColor.BLACK
         val layered = stroke.layerId != DocumentLayer.BASE_ID
         val header = when {
+            grouped -> 29
             scaled -> 21
             layered -> 17
             hasColorStyle -> 9
@@ -389,8 +447,9 @@ internal class SqliteStrokeStore private constructor(private val db: SQLiteDatab
         require(bytes <= MAX_PENDING_BYTES) { "Stroke blob outside supported size" }
         val blob = ByteBuffer.allocate(bytes.toInt())
         if (header != 0) {
-            if (hasColorStyle || layered || scaled) {
+            if (hasColorStyle || layered || scaled || grouped) {
                 val tag = when {
+                    grouped -> 0x76
                     scaled -> 0x75
                     layered -> 0x74
                     else -> 0x73
@@ -399,7 +458,8 @@ internal class SqliteStrokeStore private constructor(private val db: SQLiteDatab
                     .put(stroke.size.wire.toByte()).put(stroke.style.wire.toByte())
                     .put(stroke.color.wire.toByte()).put(0.toByte())
                 if (tag >= 0x74) blob.putLong(stroke.layerId)
-                if (tag == 0x75) blob.putInt(stroke.widthScale.toRawBits())
+                if (tag >= 0x75) blob.putInt(stroke.widthScale.toRawBits())
+                if (tag == 0x76) blob.putLong(stroke.groupId)
             } else blob.put((0x70 + stroke.size.wire).toByte())
             blob.putInt(stroke.breaks.size)
             for (index in stroke.breaks) blob.putInt(index)
@@ -491,6 +551,10 @@ internal class SqliteStrokeStore private constructor(private val db: SQLiteDatab
                     if (capture.images.isNotEmpty()) {
                         store.ensureImageTable()
                         capture.images.forEach(store::writeImage)
+                    }
+                    if (capture.texts.isNotEmpty()) {
+                        store.ensureTextTable()
+                        capture.texts.forEach(store::writeText)
                     }
                 }
             }

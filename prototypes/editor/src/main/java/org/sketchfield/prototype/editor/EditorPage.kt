@@ -17,6 +17,7 @@ import org.sketchfield.core.ink.ShapeInk
 import org.sketchfield.core.ink.BasicPen
 import org.sketchfield.core.canvas.TwoFingerNavigation
 import org.sketchfield.core.canvas.Viewport
+import org.sketchfield.core.document.DocumentText
 import org.sketchfield.core.document.Stroke
 import org.sketchfield.core.document.StrokeDocument
 import org.sketchfield.core.document.StrokeEraser
@@ -65,6 +66,7 @@ internal class EditorPage(private val view: View, val redraw: () -> Unit) {
     var penStyle = InkStyle.PEN
     var inkColor = InkColor.BLACK
     var zoomRelativeSize = false
+    var customWidthMultiplier = 1f
     var angleSnap = true
     var stylusButtonAction = StylusButtonAction.ERASER
     var rotationLocked = false
@@ -72,15 +74,34 @@ internal class EditorPage(private val view: View, val redraw: () -> Unit) {
             field = value
             navigation.rotationEnabled = undoGesture != null && !value
         }
-    fun currentWidthScale(): Float =
-        if (zoomRelativeSize) (1.0 / camera.scale).toFloat().coerceIn(Stroke.MIN_WIDTH_SCALE, Stroke.MAX_WIDTH_SCALE) else 1f
+    fun currentWidthScale(): Float {
+        val zoom = if (zoomRelativeSize) (1.0 / camera.scale).toFloat() else 1f
+        return (zoom * customWidthMultiplier).coerceIn(Stroke.MIN_WIDTH_SCALE, Stroke.MAX_WIDTH_SCALE)
+    }
     private var draftSize = PenSize.MEDIUM
     private var draftStyle = InkStyle.PEN
     private var draftColor = InkColor.BLACK
     private var draftWidthScale = 1f
     var lineTool = false
+    var textTool = false
     var recognizeShapes = false
     val needsShapePreview get() = lineTool || recognizeShapes
+    var onTextTapped: ((existing: DocumentText?, wx: Double, wy: Double) -> Unit)? = null
+    private data class TextDrag(
+        val item: DocumentText,
+        val pointerId: Int,
+        val startViewX: Float,
+        val startViewY: Float,
+        val startWorldX: Double,
+        val startWorldY: Double,
+        var dx: Double = 0.0,
+        var dy: Double = 0.0,
+        var moved: Boolean = false,
+    )
+    private var textDrag: TextDrag? = null
+    private var textTapPointerId = MotionEvent.INVALID_POINTER_ID
+    private var textTapX = 0f
+    private var textTapY = 0f
     private var drawingLine = false
     private var drawingShape = false
     private var shape: List<StrokeSample>? = null
@@ -145,6 +166,7 @@ internal class EditorPage(private val view: View, val redraw: () -> Unit) {
 
     var front: LiveStrokeSurface? = null
     private val pen = CanvasPen(camera)
+    private val texts = CanvasTexts(camera)
     var inkTimings: InkStageTimings? = null
     private val translucentDraft by lazy { TranslucentDraft(pen, camera) { inkTimings } }
     internal val translucentPreviewSamples get() = translucentDraft.renderedSamples
@@ -215,7 +237,11 @@ internal class EditorPage(private val view: View, val redraw: () -> Unit) {
     fun cancelGesture() {
         imageSelection.cancelDrag()
         strokeSelection.cancelDrag()
+        val hadTextDrag = textDrag?.moved == true
+        textDrag = null
+        textTapPointerId = MotionEvent.INVALID_POINTER_ID
         resetGesture(keepTap = false)
+        if (hadTextDrag) redraw()
     }
 
     private fun resetGesture(keepTap: Boolean) {
@@ -264,6 +290,9 @@ internal class EditorPage(private val view: View, val redraw: () -> Unit) {
                 }
             }
             return true
+        }
+        if (textTool) {
+            return handleTextToolTouch(event, doc)
         }
         val action = event.actionMasked
         if (action == MotionEvent.ACTION_CANCEL) {
@@ -393,6 +422,101 @@ internal class EditorPage(private val view: View, val redraw: () -> Unit) {
                     // The prefix didn't change. Include its last point for the joining segment.
                     repaint(BasicPen.bounds(live.subList(maxOf(0, start - 1), live.size), draftSize, draftStyle, draftWidthScale))
                 } else redraw()
+            }
+        }
+        return true
+    }
+
+    private fun handleTextToolTouch(event: MotionEvent, doc: StrokeDocument): Boolean {
+        val action = event.actionMasked
+        if (action == MotionEvent.ACTION_CANCEL) {
+            textDrag = null
+            textTapPointerId = MotionEvent.INVALID_POINTER_ID
+            navigation.cancel()
+            endNavigation(redrawNow = true)
+            redraw()
+            return true
+        }
+        if (event.pointerCount >= 2 &&
+            event.getToolType(0) == MotionEvent.TOOL_TYPE_FINGER &&
+            event.getToolType(1) == MotionEvent.TOOL_TYPE_FINGER) {
+            textDrag = null
+            textTapPointerId = MotionEvent.INVALID_POINTER_ID
+            navigate(event)
+            return true
+        }
+        if (navPreview.isActive) {
+            navigate(event)
+            return true
+        }
+        val idx = event.actionIndex
+        when (action) {
+            MotionEvent.ACTION_DOWN -> {
+                navigation.startContact()
+                if (!doc.canEditActive) {
+                    onLayerBlocked?.invoke()
+                    return true
+                }
+                val vx = event.getX(0)
+                val vy = event.getY(0)
+                val wx = camera.worldX(vx.toDouble(), vy.toDouble())
+                val wy = camera.worldY(vy.toDouble(), vx.toDouble())
+                val pid = event.getPointerId(0)
+                val hit = doc.textAt(wx, wy, 14.0 / camera.scale)
+                if (hit != null) {
+                    textDrag = TextDrag(hit, pid, vx, vy, wx, wy)
+                    textTapPointerId = MotionEvent.INVALID_POINTER_ID
+                } else {
+                    textDrag = null
+                    textTapPointerId = pid
+                    textTapX = vx
+                    textTapY = vy
+                }
+            }
+            MotionEvent.ACTION_MOVE -> {
+                val drag = textDrag
+                if (drag != null) {
+                    val i = event.findPointerIndex(drag.pointerId)
+                    if (i >= 0) {
+                        val vx = event.getX(i)
+                        val vy = event.getY(i)
+                        if (!drag.moved && hypot((vx - drag.startViewX).toDouble(), (vy - drag.startViewY).toDouble()) > slop) {
+                            drag.moved = true
+                        }
+                        if (drag.moved) {
+                            val wx = camera.worldX(vx.toDouble(), vy.toDouble())
+                            val wy = camera.worldY(vy.toDouble(), vx.toDouble())
+                            drag.dx = wx - drag.startWorldX
+                            drag.dy = wy - drag.startWorldY
+                            redraw()
+                        }
+                    }
+                } else if (textTapPointerId != MotionEvent.INVALID_POINTER_ID) {
+                    val i = event.findPointerIndex(textTapPointerId)
+                    if (i >= 0 && hypot((event.getX(i) - textTapX).toDouble(), (event.getY(i) - textTapY).toDouble()) > slop * 2.0) {
+                        textTapPointerId = MotionEvent.INVALID_POINTER_ID
+                    }
+                }
+            }
+            MotionEvent.ACTION_UP, MotionEvent.ACTION_POINTER_UP -> {
+                val pid = event.getPointerId(idx)
+                val drag = textDrag
+                if (drag != null && drag.pointerId == pid) {
+                    textDrag = null
+                    if (drag.moved) {
+                        commitEdit { it.moveText(drag.item.id, drag.dx, drag.dy) }
+                        redraw()
+                    } else {
+                        onTextTapped?.invoke(drag.item, drag.item.x, drag.item.y)
+                    }
+                } else if (textTapPointerId == pid) {
+                    textTapPointerId = MotionEvent.INVALID_POINTER_ID
+                    val vx = event.getX(idx)
+                    val vy = event.getY(idx)
+                    val wx = camera.worldX(vx.toDouble(), vy.toDouble())
+                    val wy = camera.worldY(vy.toDouble(), vx.toDouble())
+                    onTextTapped?.invoke(null, wx, wy)
+                }
             }
         }
         return true
@@ -614,6 +738,13 @@ internal class EditorPage(private val view: View, val redraw: () -> Unit) {
             }
             val strokes = document.visibleStrokesIn(bounds.left, bounds.top, bounds.right, bounds.bottom)
             val imageRows = if (document.hasImages) document.images else emptyList()
+            val textRows = if (document.textCount > 0) {
+                val drag = textDrag?.takeIf { it.moved }
+                val raw = document.visibleTexts(bounds.left, bounds.top, bounds.right, bounds.bottom)
+                if (drag == null) raw else raw.map { t ->
+                    if (t.id == drag.item.id) t.copy(x = t.x + drag.dx, y = t.y + drag.dy) else t
+                }
+            } else emptyList()
             val hasTranslucentLayer = document.layers.any { it.visible && it.opacity < 1f }
             if (!hasTranslucentLayer) {
                 replayScene(document.layers, imageRows, strokes, { image ->
@@ -627,6 +758,11 @@ internal class EditorPage(private val view: View, val redraw: () -> Unit) {
                     val visible = if (sweep == null) stroke else sweep.preview(stroke)
                     if (visible != null) pen.draw(canvas, if (strokeSelection.enabled) strokeSelection.preview(visible) else visible)
                 })
+                if (textRows.isNotEmpty()) {
+                    for (layer in document.layers) {
+                        if (layer.visible) texts.draw(canvas, textRows, layer.id)
+                    }
+                }
             } else {
                 var strokeIdx = 0
                 for (layer in document.layers) {
@@ -646,6 +782,7 @@ internal class EditorPage(private val view: View, val redraw: () -> Unit) {
                             val visible = if (sweep == null) stroke else sweep.preview(stroke)
                             if (visible != null) pen.draw(canvas, if (strokeSelection.enabled) strokeSelection.preview(visible) else visible)
                         }
+                        if (textRows.isNotEmpty()) texts.draw(canvas, textRows, layer.id)
                         if (insertDraftInStack && pendingDraft && layer.id == document.activeLayerId) {
                             pen.draw(canvas, draft(), draftSize, style = draftStyle, color = draftColor, widthScale = draftWidthScale)
                             pendingDraft = false

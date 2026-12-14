@@ -1,0 +1,24 @@
+<resources>
+    <string name="tool_text">Text label</string>
+    <string name="selection_action_copy">Copy</string>
+    <string name="selection_action_paste">Paste</string>
+    <string name="selection_action_group">Group</string>
+    <string name="selection_action_ungroup">Ungroup</string>
+    <string name="selection_action_flip_h">Flip H</string>
+    <string name="selection_action_flip_v">Flip V</string>
+    <string name="selection_copied">Copied %1$d strokes</string>
+    <string name="selection_pasted">Pasted %1$d strokes</string>
+    <string name="selection_paste_menu">Paste strokes</string>
+    <string name="selection_clipboard_ready">Clipboard ready</string>
+    <string name="text_dialog_add">Add text label</string>
+    <string name="text_dialog_edit">Edit text label</string>
+    <string name="text_dialog_hint">Type label…</string>
+    <string name="text_dialog_save">Save</string>
+    <string name="text_dialog_add_action">Add</string>
+    <string name="text_dialog_delete">Delete</string>
+    <string name="text_size_small">Small</string>
+    <string name="text_size_medium">Medium</string>
+    <string name="text_size_large">Large</string>
+    <string name="text_size_title">Title</string>
+    <string name="text_limit_reached">Text label limit reached</string>
+</resources>

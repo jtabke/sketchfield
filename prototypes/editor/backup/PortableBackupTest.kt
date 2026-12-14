@@ -283,4 +283,23 @@ class PortableBackupTest {
         assertEquals(1f, restored.layers[0].opacity, 0f)
         assertEquals(0.5f, restored.layers[1].opacity, 1f / 255f)
     }
+
+    @Test fun groupsAndTextLabelsRoundTripThroughDraft0() {
+        val doc = StrokeDocument()
+        val s1 = doc.addStroke(listOf(StrokeSample(0.0, 0.0, 1L, 0.5f), StrokeSample(10.0, 0.0, 2L, 0.5f)))
+        val s2 = doc.addStroke(listOf(StrokeSample(0.0, 10.0, 3L, 0.5f), StrokeSample(10.0, 10.0, 4L, 0.5f)))
+        val gid = doc.groupStrokes(setOf(s1.id, s2.id))!!
+        val label = doc.addText(50.0, 60.0, "Hello\nWorld", 24f, org.sketchfield.core.ink.InkColor.TEAL)!!
+
+        val raw = ByteArrayOutputStream()
+        Draft0.write(doc.snapshot(), raw)
+        val bytes = raw.toByteArray()
+        assertEquals(7, ByteBuffer.wrap(bytes).getInt(4))
+        val restored = Draft0.read(bytes.inputStream())
+        assertEquals(2, restored.strokeCount)
+        assertEquals(gid, restored[0].groupId)
+        assertEquals(gid, restored[1].groupId)
+        assertEquals(1, restored.textCount)
+        assertEquals(label, restored.texts().single())
+    }
 }

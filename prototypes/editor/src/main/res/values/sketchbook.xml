@@ -119,10 +119,13 @@
     <string name="pen_thick">Thick ink</string>
     <string name="editor_ink_settings">Ink settings</string>
     <item type="id" name="ink_width_slider" />
+    <item type="id" name="ink_width_scale_slider" />
     <item type="id" name="ink_stroke_preview" />
     <item type="id" name="ink_zoom_relative" />
     <string name="editor_pick_width">Stroke width</string>
     <string name="editor_width_value">Stroke width: %1$s</string>
+    <string name="editor_fine_width_value">Fine size: %1$.1f px (%2$.1f×)</string>
+    <string name="editor_quick_color_pinned">Pinned %1$s to quick slot</string>
     <string name="editor_zoom_relative">Relative to zoom</string>
     <string name="editor_color_value">Ink color: %1$s</string>
     <string name="editor_pick_color">Ink color</string>
@@ -133,9 +136,15 @@
     <string name="brush_ink_brush">Brush</string>
     <string name="ink_black">Black</string>
     <string name="ink_gray">Gray</string>
+    <string name="ink_light_gray">Light gray</string>
+    <string name="ink_brown">Brown</string>
     <string name="ink_blue">Blue</string>
     <string name="ink_red">Red</string>
+    <string name="ink_orange">Orange</string>
     <string name="ink_green">Green</string>
+    <string name="ink_teal">Teal</string>
+    <string name="ink_purple">Purple</string>
+    <string name="ink_pink">Pink</string>
     <string name="ink_yellow">Yellow</string>
     <string name="sketchbook_shape_hold">Recognize shapes on pen hold</string>
     <string name="editor_drawing_tool_initial">Drawing tool</string>

@@ -45,8 +45,10 @@ internal object ViewPdf {
             canvas.clipRect(0f, 0f, region.width.toFloat(), region.height.toFloat())
             val pen = CanvasPen(camera)
             val raster = CanvasImages(camera)
+            val texts = CanvasTexts(camera)
             val strokes = snapshot.visibleStrokes()
             val images = snapshot.images
+            val docTexts = snapshot.texts
             var strokeIndex = 0
             for (layer in snapshot.layers) {
                 if (!layer.visible) continue
@@ -69,6 +71,13 @@ internal object ViewPdf {
                             beginLayer()
                             pen.draw(canvas, stroke)
                         }
+                    }
+                    val layerTexts = docTexts.filter {
+                        it.layerId == layer.id && it.inkBounds.intersects(bounds.left, bounds.top, bounds.right, bounds.bottom)
+                    }
+                    if (layerTexts.isNotEmpty()) {
+                        beginLayer()
+                        texts.draw(canvas, layerTexts, layer.id)
                     }
                 } finally {
                     if (save >= 0) canvas.restoreToCount(save)

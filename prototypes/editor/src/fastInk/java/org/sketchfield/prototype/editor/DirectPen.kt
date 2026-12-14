@@ -227,7 +227,7 @@ private class DirectPen(private val sheet: EditorSheet, private val selection: D
         val host = scene ?: return false
         val page = sheet.page
         val toolOk = if (forLasso) page.strokeSelection.enabled && !page.imageSelection.enabled && page.document?.canEditActive == true
-        else page.topDraft && !page.eraseWithNib && !page.partialErase && !page.lineTool &&
+        else page.topDraft && !page.eraseWithNib && !page.partialErase && !page.lineTool && !page.textTool &&
             (!page.penStyle.isTranslucent || edge?.supportsDryMediaPreview == true)
         return resumed && !menu && host.isAttachedToWindow && host.isShown && host.hasWindowFocus() &&
             host.windowVisibility == View.VISIBLE && host.isLaidOut && !sheet.isLayoutRequested &&
@@ -318,7 +318,7 @@ private class DirectPen(private val sheet: EditorSheet, private val selection: D
             if (hostOk) computeEdgeInsets(capInset)
             val rejection = when {
                 androidOnly -> "android-only"
-                !isLasso && (page.eraseWithNib || page.partialErase || page.lineTool) -> "editing-tool"
+                !isLasso && (page.eraseWithNib || page.partialErase || page.lineTool || page.textTool) -> "editing-tool"
                 !canForwardPointer(event, actionIndex) -> "pointer-or-button"
                 !hostOk -> "host-unavailable"
                 !active && scene?.ready != true -> "pending-scene"
@@ -367,7 +367,7 @@ private class DirectPen(private val sheet: EditorSheet, private val selection: D
         val count = doc?.strokeCount
         val timings = scene?.timings?.takeIf {
             !active && (page.hasTranslucentDraft || (stylusDown &&
-                page.penStyle.isTranslucent && !page.lineTool && !page.partialErase && !page.eraseWithNib))
+                page.penStyle.isTranslucent && !page.lineTool && !page.textTool && !page.partialErase && !page.eraseWithNib))
         }
         if (timings != null) {
             val now = SystemClock.uptimeMillis()

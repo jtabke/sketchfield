@@ -34,11 +34,13 @@ internal class InkPopover(private val content: FrameLayout, private val visible:
         from: View,
         widths: Map<PenSize, Int>,
         selectedWidth: PenSize,
+        widthMultiplier: Float,
         colors: Map<InkColor, Int>,
         selectedColor: InkColor,
         style: InkStyle,
         zoomRelativeSize: Boolean,
         changeWidth: (PenSize) -> Unit,
+        changeWidthMultiplier: (Float) -> Unit,
         changeColor: (InkColor) -> Unit,
         changeZoomRelative: (Boolean) -> Unit,
     ) {
@@ -68,16 +70,18 @@ internal class InkPopover(private val content: FrameLayout, private val visible:
         val target = context.dp(48)
         val innerWidth = width - 2 * edge
         val gap = context.dp(12)
-        val paletteWidth = target * colors.size
+        val paletteCols = minOf(6, colors.size)
+        val paletteWidth = target * paletteCols
         val inline = innerWidth >= paletteWidth + gap + context.dp(172)
         val body = LinearLayout(context).apply {
             orientation = if (inline) LinearLayout.HORIZONTAL else LinearLayout.VERTICAL
-            setPadding(edge, context.dp(6), edge, context.dp(2))
+            setPadding(edge, context.dp(6), edge, context.dp(4))
         }
         val widthControls = LinearLayout(context).apply { orientation = LinearLayout.VERTICAL }
         body.addView(widthControls, if (inline) LinearLayout.LayoutParams(0, -2, 1f)
             else LinearLayout.LayoutParams(-1, -2))
-        val slider = addWidthControl(widthControls, widths, selectedWidth, style, selectedColor, changeWidth)
+        val slider = addWidthControl(widthControls, widths, selectedWidth, widthMultiplier, style, selectedColor,
+            changeWidth, changeWidthMultiplier)
         val ink = context.getColor(R.color.editor_ink)
         widthControls.addView(CheckBox(context).apply {
             id = R.id.ink_zoom_relative
@@ -100,7 +104,7 @@ internal class InkPopover(private val content: FrameLayout, private val visible:
             if (inline) marginStart = gap
         })
         var selected: ImageButton? = null
-        val columns = minOf(colors.size, (innerWidth / target).coerceAtLeast(1))
+        val columns = minOf(paletteCols, (innerWidth / target).coerceAtLeast(1))
         for (swatches in colors.entries.chunked(columns)) {
             val row = LinearLayout(context)
             for ((color, label) in swatches) {
@@ -168,13 +172,17 @@ internal class InkPopover(private val content: FrameLayout, private val visible:
         body: LinearLayout,
         widths: Map<PenSize, Int>,
         selected: PenSize,
+        initialMultiplier: Float,
         style: InkStyle,
         color: InkColor,
-        apply: (PenSize) -> Unit,
+        applySize: (PenSize) -> Unit,
+        applyMultiplier: (Float) -> Unit,
     ): SeekBar {
         val context = body.context
         val choices = widths.keys.toList()
         val ink = context.getColor(R.color.editor_ink)
+        var currentSize = selected
+        var currentMult = initialMultiplier.coerceIn(MIN_WIDTH_MULT, MAX_WIDTH_MULT)
         val sample = ImageView(context).apply {
             id = R.id.ink_stroke_preview
             scaleType = ImageView.ScaleType.CENTER
@@ -200,27 +208,64 @@ internal class InkPopover(private val content: FrameLayout, private val visible:
             addView(sample, LinearLayout.LayoutParams(context.dp(76), context.dp(48)))
         }, LinearLayout.LayoutParams(-1, -2))
 
-        fun showProgress(index: Int) {
-            val size = choices[index]
-            sample.setImageDrawable(context.strokePreview(size, style, color))
-            val name = context.getText(widths.getValue(size))
+        val fineHeading = TextView(context).apply {
+            textSize = 12f
+            includeFontPadding = false
+            setTextColor(context.getColor(R.color.editor_disabled))
+            setPadding(0, context.dp(2), 0, 0)
+        }
+        body.addView(fineHeading, LinearLayout.LayoutParams(-1, -2))
+        val fineSlider = SeekBar(context).apply {
+            id = R.id.ink_width_scale_slider
+            max = ((MAX_WIDTH_MULT - MIN_WIDTH_MULT) * 10f).roundToInt()
+            progress = ((currentMult - MIN_WIDTH_MULT) * 10f).roundToInt().coerceIn(0, max)
+            progressTintList = ColorStateList.valueOf(ink)
+            thumbTintList = ColorStateList.valueOf(ink)
+        }
+        body.addView(fineSlider, LinearLayout.LayoutParams(-1, context.dp(40)))
+
+        fun updatePreview() {
+            sample.setImageDrawable(context.strokePreview(currentSize, style, color, currentMult))
+            val name = context.getText(widths.getValue(currentSize))
             heading.text = context.getString(R.string.editor_width_value, name)
+            val px = BasicPen.width(0.5f, currentSize, style, currentMult)
+            fineHeading.text = context.getString(R.string.editor_fine_width_value, px, currentMult)
             if (Build.VERSION.SDK_INT >= 30) {
                 slider.contentDescription = context.getText(R.string.editor_pick_width)
                 slider.stateDescription = name
             } else slider.contentDescription = context.getString(R.string.editor_width_value, name)
         }
-        showProgress(slider.progress)
+        updatePreview()
         slider.setOnSeekBarChangeListener(object : SeekBar.OnSeekBarChangeListener {
             private var dragging = false
             override fun onStartTrackingTouch(view: SeekBar) { dragging = true }
             override fun onProgressChanged(view: SeekBar, progress: Int, fromUser: Boolean) {
-                showProgress(progress)
-                if (fromUser && !dragging) apply(choices[progress])
+                currentSize = choices[progress]
+                updatePreview()
+                if (fromUser && !dragging) applySize(currentSize)
             }
             override fun onStopTrackingTouch(view: SeekBar) {
                 dragging = false
-                apply(choices[view.progress])
+                currentSize = choices[view.progress]
+                updatePreview()
+                applySize(currentSize)
+            }
+        })
+        fineSlider.setOnSeekBarChangeListener(object : SeekBar.OnSeekBarChangeListener {
+            private var dragging = false
+            private fun valueFor(progress: Int) =
+                ((MIN_WIDTH_MULT * 10f).roundToInt() + progress) / 10f
+            override fun onStartTrackingTouch(view: SeekBar) { dragging = true }
+            override fun onProgressChanged(view: SeekBar, progress: Int, fromUser: Boolean) {
+                currentMult = valueFor(progress)
+                updatePreview()
+                if (fromUser && !dragging) applyMultiplier(currentMult)
+            }
+            override fun onStopTrackingTouch(view: SeekBar) {
+                dragging = false
+                currentMult = valueFor(view.progress)
+                updatePreview()
+                applyMultiplier(currentMult)
             }
         })
         return slider
@@ -258,18 +303,21 @@ internal fun Context.inkSwatch(color: InkColor) = GradientDrawable().apply {
 }
 
 // A stable reference independent of viewport zoom. Use the same brush rules as the saved ink.
-private fun Context.strokePreview(size: PenSize, style: InkStyle, color: InkColor) = GradientDrawable().apply {
+private fun Context.strokePreview(size: PenSize, style: InkStyle, color: InkColor, widthMult: Float = 1f) = GradientDrawable().apply {
     val pressure = .5f
-    val width = BasicPen.width(pressure, size, style) * resources.displayMetrics.density
+    val width = BasicPen.width(pressure, size, style, widthMult) * resources.displayMetrics.density
     val alpha = when (style) {
         InkStyle.HIGHLIGHTER -> HIGHLIGHTER_ALPHA
         InkStyle.PENCIL -> pencilAlpha(pressure)
         else -> 255
     }
-    setSize(dp(64), width.roundToInt().coerceAtLeast(1))
+    setSize(dp(64), width.roundToInt().coerceIn(1, dp(42)))
     setColor((alpha shl 24) or color.rgb)
     cornerRadius = width / 2
 }
+
+private const val MIN_WIDTH_MULT = 0.4f
+private const val MAX_WIDTH_MULT = 3.0f
 
 internal fun Context.widthSample(size: PenSize) = GradientDrawable().apply {
     setSize(dp(24), dp(when (size) { PenSize.THIN -> 1; PenSize.MEDIUM -> 3; PenSize.THICK -> 6 }))

@@ -8,6 +8,7 @@ import kotlin.math.roundToInt
 import org.sketchfield.core.canvas.PaperGrid
 import org.sketchfield.core.canvas.Viewport
 import org.sketchfield.core.document.DocumentImage
+import org.sketchfield.core.document.DocumentText
 import org.sketchfield.core.document.Stroke
 import org.sketchfield.core.document.StrokeDocument
 import org.sketchfield.core.ink.InkBounds
@@ -27,6 +28,7 @@ internal class RetainedInkPage(private val page: EditorPage, private val timings
     private var gridDrawn = false
     private var plannedStrokes: List<Stroke> = emptyList()
     private var plannedImages: List<DocumentImage> = emptyList()
+    private var plannedTexts: List<DocumentText> = emptyList()
     private var layerIndex = 0
     private var imageIndex = 0
     private var strokeIndex = 0
@@ -34,6 +36,7 @@ internal class RetainedInkPage(private val page: EditorPage, private val timings
     private var bounds: InkBounds? = null
     private val pen = CanvasPen(page.camera)
     private val images = CanvasImages(page.camera)
+    private val texts = CanvasTexts(page.camera)
     private val grid = CanvasGrid(page.camera)
     var steps = 0L
         private set
@@ -49,6 +52,7 @@ internal class RetainedInkPage(private val page: EditorPage, private val timings
         prepared = false
         plannedStrokes = emptyList()
         plannedImages = emptyList()
+        plannedTexts = emptyList()
         raster?.recycle()
         raster = null
         backing = null
@@ -90,6 +94,7 @@ internal class RetainedInkPage(private val page: EditorPage, private val timings
                 bounds = visible
                 plannedStrokes = doc.visibleStrokesIn(visible.left, visible.top, visible.right, visible.bottom)
                 plannedImages = if (doc.hasImages) doc.images else emptyList()
+                plannedTexts = if (doc.textCount > 0) doc.visibleTexts(visible.left, visible.top, visible.right, visible.bottom) else emptyList()
                 clearedRows = 0
                 gridDrawn = false
                 layerIndex = 0
@@ -144,7 +149,8 @@ internal class RetainedInkPage(private val page: EditorPage, private val timings
                         return
                     }
                     val hasImages = plannedImages.any { it.layerId == layer.id && it.bounds.intersects(visible) }
-                    if (hasImages || endStroke > strokeIndex) {
+                    val hasTexts = plannedTexts.any { it.layerId == layer.id }
+                    if (hasImages || endStroke > strokeIndex || hasTexts) {
                         val save = canvas.saveLayerAlpha(null, (layer.opacity * 255f).roundToInt().coerceIn(0, 255))
                         try {
                             for (img in plannedImages) {
@@ -156,6 +162,10 @@ internal class RetainedInkPage(private val page: EditorPage, private val timings
                             while (strokeIndex < endStroke) {
                                 pen.draw(canvas, plannedStrokes[strokeIndex++])
                                 visits++
+                            }
+                            if (hasTexts) {
+                                texts.draw(canvas, plannedTexts, layer.id)
+                                visits += 4
                             }
                         } finally {
                             canvas.restoreToCount(save)
@@ -198,6 +208,7 @@ internal class RetainedInkPage(private val page: EditorPage, private val timings
                     }
                 }
                 if (strokeIndex >= plannedStrokes.size || plannedStrokes[strokeIndex].layerId != layer.id) {
+                    if (plannedTexts.isNotEmpty()) texts.draw(canvas, plannedTexts, layer.id)
                     layerIndex++
                     imageIndex = 0
                 }
@@ -205,6 +216,7 @@ internal class RetainedInkPage(private val page: EditorPage, private val timings
             if (layerIndex >= layers.size) {
                 plannedStrokes = emptyList()
                 plannedImages = emptyList()
+                plannedTexts = emptyList()
                 prepared = true
                 builds++
             }

@@ -30,6 +30,7 @@ import java.lang.ref.WeakReference
 import org.sketchfield.core.canvas.PaperGrid
 import org.sketchfield.core.canvas.ViewBookmark
 import org.sketchfield.core.canvas.ViewBookmarks
+import org.sketchfield.core.document.DocumentText
 import org.sketchfield.core.document.ImageAsset
 import org.sketchfield.core.document.StrokeDocument
 import org.sketchfield.core.ink.PenSize
@@ -65,7 +66,16 @@ open class EditorActivity : Activity() {
     private lateinit var focusRestore: View
     private lateinit var selectionBar: View
     private lateinit var selectionCount: TextView
+    private lateinit var selectionCopy: View
+    private lateinit var selectionPaste: View
+    private lateinit var selectionDuplicate: View
+    private lateinit var selectionGroup: TextView
+    private lateinit var selectionFlipH: View
+    private lateinit var selectionFlipV: View
+    private lateinit var selectionRestyle: View
     private lateinit var selectionLayer: View
+    private lateinit var selectionDelete: View
+    private lateinit var selectionDone: View
     private lateinit var overview: View
     private lateinit var undo: View
     private lateinit var redo: View
@@ -75,10 +85,12 @@ open class EditorActivity : Activity() {
     private lateinit var inkEraser: ImageButton
     private lateinit var toolLasso: ImageButton
     private lateinit var toolLine: ImageButton
+    private lateinit var toolText: ImageButton
     private lateinit var inkPopover: InkPopover
     private lateinit var viewPopover: ViewPopover
     private lateinit var brushes: Map<InkStyle, ImageButton>
-    private lateinit var quickColors: Map<InkColor, ImageButton>
+    private lateinit var quickColorButtons: List<ImageButton>
+    private val quickColorSlots = mutableListOf(InkColor.BLACK, InkColor.BLUE, InkColor.RED, InkColor.YELLOW)
     private lateinit var layers: View
     private lateinit var layersBadge: TextView
     private var focusMode = false
@@ -110,7 +122,16 @@ open class EditorActivity : Activity() {
         focusRestore = findViewById(R.id.focus_restore)
         selectionBar = findViewById(R.id.selection_bar)
         selectionCount = findViewById(R.id.selection_count)
+        selectionCopy = findViewById(R.id.selection_copy)
+        selectionPaste = findViewById(R.id.selection_paste)
+        selectionDuplicate = findViewById(R.id.selection_duplicate)
+        selectionGroup = findViewById(R.id.selection_group)
+        selectionFlipH = findViewById(R.id.selection_flip_h)
+        selectionFlipV = findViewById(R.id.selection_flip_v)
+        selectionRestyle = findViewById(R.id.selection_restyle)
         selectionLayer = findViewById(R.id.selection_layer)
+        selectionDelete = findViewById(R.id.selection_delete)
+        selectionDone = findViewById(R.id.selection_done)
         overview = findViewById(R.id.overview)
         overview.setOnClickListener { sheet.overview() }
         undo = findViewById(R.id.undo)
@@ -142,6 +163,7 @@ open class EditorActivity : Activity() {
             sheet.page.undoGesture = { history(StrokeDocument::undo) }
             sheet.page.redoGesture = { history(StrokeDocument::redo) }
             sheet.page.onToolModeChanged = ::updateInkStrip
+            sheet.page.onTextTapped = ::showTextLabelDialog
             toolbar.showNamedTitle(it.title, sheet.page.eraseWithNib)
             backToBook.visibility = View.VISIBLE
             backToBook.setOnClickListener { returnToSketchbook() }
@@ -286,6 +308,12 @@ open class EditorActivity : Activity() {
                     val selected = sheet.page.imageSelection.selected(doc)
                     if (selected != null) add(R.string.image_delete).setOnMenuItemClickListener {
                         history { it.deleteImage(selected.id) }; true
+                    }
+                    if (SketchClipboard.hasContent && doc.canEditActive) {
+                        add(R.string.selection_paste_menu).setOnMenuItemClickListener {
+                            pasteFromClipboard()
+                            true
+                        }
                     }
                     if (sheet.page.strokeSelection.enabled && sheet.page.strokeSelection.hasSelection) {
                         val ids = sheet.page.strokeSelection.selected.toSet()
@@ -459,23 +487,26 @@ open class EditorActivity : Activity() {
 
     private fun addNibTools(menu: Menu) {
         val page = sheet.page
-        for (label in listOf(R.string.sketchbook_pen, R.string.sketchbook_line,
+        for (label in listOf(R.string.sketchbook_pen, R.string.sketchbook_line, R.string.tool_text,
             R.string.sketchbook_lasso, R.string.sketchbook_eraser, R.string.sketchbook_partial_erase)) {
             menu.add(NIB_TOOLS, Menu.NONE, Menu.NONE, label).apply {
                 isChecked = when (label) {
                     R.string.sketchbook_lasso -> page.strokeSelection.enabled
                     R.string.sketchbook_eraser -> page.eraseWithNib
                     R.string.sketchbook_line -> page.lineTool
+                    R.string.tool_text -> page.textTool
                     R.string.sketchbook_partial_erase -> page.partialErase
-                    else -> !page.strokeSelection.enabled && !page.eraseWithNib && !page.lineTool && !page.partialErase
+                    else -> !page.strokeSelection.enabled && !page.eraseWithNib && !page.lineTool && !page.textTool && !page.partialErase
                 }
                 setOnMenuItemClickListener {
                     val lasso = label == R.string.sketchbook_lasso
                     page.strokeSelection.setEnabled(lasso)
                     page.eraseWithNib = label == R.string.sketchbook_eraser
                     page.lineTool = label == R.string.sketchbook_line
+                    page.textTool = label == R.string.tool_text
                     page.partialErase = label == R.string.sketchbook_partial_erase
                     updateInkStrip()
+                    sheet.inkSettingsChanged()
                     true
                 }
             }
@@ -521,20 +552,23 @@ open class EditorActivity : Activity() {
         val (defSize, defColor) = defaultPreset(style)
         val sizeKey = "${PEN_SIZE}_${style.wire}"
         val colorKey = "${INK_COLOR}_${style.wire}"
+        val multKey = "${PEN_WIDTH_MULT}_${style.wire}"
         val sizeWire = if (toolPreferences.contains(sizeKey)) toolPreferences.getInt(sizeKey, defSize.wire)
         else if (style == InkStyle.PEN) toolPreferences.getInt(PEN_SIZE, defSize.wire) else defSize.wire
         val colorWire = if (toolPreferences.contains(colorKey)) toolPreferences.getInt(colorKey, defColor.wire)
         else if (style == InkStyle.PEN) toolPreferences.getInt(INK_COLOR, defColor.wire) else defColor.wire
         sheet.page.penSize = PenSize.entries.firstOrNull { it.wire == sizeWire } ?: defSize
         sheet.page.inkColor = InkColor.entries.firstOrNull { it.wire == colorWire } ?: defColor
+        sheet.page.customWidthMultiplier = toolPreferences.getFloat(multKey, 1f).coerceIn(0.4f, 3.0f)
     }
 
-    private fun saveBrushPreset(style: InkStyle, size: PenSize, color: InkColor) {
+    private fun saveBrushPreset(style: InkStyle, size: PenSize, color: InkColor, widthMult: Float = sheet.page.customWidthMultiplier) {
         toolPreferences.edit()
             .putInt(PEN_SIZE, size.wire)
             .putInt(INK_COLOR, color.wire)
             .putInt("${PEN_SIZE}_${style.wire}", size.wire)
             .putInt("${INK_COLOR}_${style.wire}", color.wire)
+            .putFloat("${PEN_WIDTH_MULT}_${style.wire}", widthMult)
             .apply()
     }
 
@@ -631,15 +665,156 @@ open class EditorActivity : Activity() {
         zoomBadge.tooltipText = zoomBadge.contentDescription
     }
 
+    private fun pasteFromClipboard() {
+        val clip = SketchClipboard.get() ?: return
+        val center = sheet.page.captureCenter()
+        val dx = if (center != null) center.x - clip.centerX else 24.0
+        val dy = if (center != null) center.y - clip.centerY else 24.0
+        var pasted: List<Long> = emptyList()
+        history { pasted = it.pasteStrokes(clip.blueprints, dx, dy) }
+        if (pasted.isNotEmpty()) {
+            val page = sheet.page
+            page.eraseWithNib = false
+            page.partialErase = false
+            page.lineTool = false
+            page.textTool = false
+            page.strokeSelection.setEnabled(true)
+            page.strokeSelection.setSelection(pasted)
+            updateInkStrip()
+            sheet.inkSettingsChanged()
+            Toast.makeText(this, getString(R.string.selection_pasted, pasted.size), Toast.LENGTH_SHORT).show()
+        }
+    }
+
+    private fun showTextLabelDialog(existing: DocumentText?, wx: Double, wy: Double) {
+        val doc = sheet.page.document ?: return
+        if (!doc.canEditActive) {
+            message(R.string.layer_not_editable)
+            return
+        }
+        if (existing == null && !doc.canAddText) {
+            message(R.string.text_limit_reached)
+            return
+        }
+        val pad = dp(16)
+        val input = EditText(this).apply {
+            setHint(R.string.text_dialog_hint)
+            setText(existing?.text ?: "")
+            setSelection(text.length)
+            minLines = 2
+            maxLines = 6
+            textSize = 16f
+            setTextColor(getColor(R.color.editor_ink))
+            gravity = Gravity.TOP or Gravity.START
+        }
+        val sizes = listOf(
+            14f to R.string.text_size_small,
+            20f to R.string.text_size_medium,
+            30f to R.string.text_size_large,
+            44f to R.string.text_size_title,
+        )
+        var chosenSize = existing?.fontSize ?: toolPreferences.getFloat(TEXT_FONT_SIZE, 20f)
+        val pills = ArrayList<TextView>(sizes.size)
+        val sizeRow = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            setPadding(0, dp(10), 0, 0)
+        }
+        fun refreshPills() {
+            for (i in sizes.indices) {
+                val active = kotlin.math.abs(chosenSize - sizes[i].first) < 3f
+                pills[i].isSelected = active
+                pills[i].isActivated = active
+            }
+        }
+        for ((sizeVal, labelRes) in sizes) {
+            val pill = TextView(this).apply {
+                setText(labelRes)
+                setBackgroundResource(R.drawable.editor_pill_background)
+                setTextColor(getColor(R.color.editor_ink))
+                textSize = 13f
+                gravity = Gravity.CENTER
+                setPadding(dp(12), dp(6), dp(12), dp(6))
+                setOnClickListener {
+                    chosenSize = sizeVal
+                    refreshPills()
+                }
+            }
+            pills.add(pill)
+            sizeRow.addView(pill, LinearLayout.LayoutParams(0, dp(36), 1f).apply { marginEnd = dp(6) })
+        }
+        refreshPills()
+        val container = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(pad, dp(12), pad, dp(4))
+            addView(input, LinearLayout.LayoutParams(-1, -2))
+            addView(sizeRow, LinearLayout.LayoutParams(-1, -2))
+        }
+        val builder = AlertDialog.Builder(this)
+            .setTitle(if (existing == null) R.string.text_dialog_add else R.string.text_dialog_edit)
+            .setView(container)
+            .setNegativeButton(android.R.string.cancel, null)
+            .setPositiveButton(if (existing == null) R.string.text_dialog_add_action else R.string.text_dialog_save) { _, _ ->
+                val text = input.text.toString().trim()
+                if (text.isEmpty()) return@setPositiveButton
+                toolPreferences.edit().putFloat(TEXT_FONT_SIZE, chosenSize).apply()
+                if (existing == null) {
+                    history { it.addText(wx, wy, text, chosenSize, sheet.page.inkColor) }
+                } else {
+                    history { it.updateText(existing.id, text = text, fontSize = chosenSize, color = sheet.page.inkColor) }
+                }
+            }
+        if (existing != null) {
+            builder.setNeutralButton(R.string.text_dialog_delete) { _, _ ->
+                history { it.removeText(existing.id) }
+            }
+        }
+        builder.show()
+        input.requestFocus()
+    }
+
     private fun setupSelectionBar() {
-        findViewById<View>(R.id.selection_duplicate).setOnClickListener {
+        selectionCopy.setOnClickListener {
+            val doc = sheet.page.document ?: return@setOnClickListener
+            val strokes = sheet.page.strokeSelection.activeStrokes(doc)
+            if (SketchClipboard.copy(strokes)) {
+                Toast.makeText(this, getString(R.string.selection_copied, strokes.size), Toast.LENGTH_SHORT).show()
+                updateSelectionBar()
+            }
+        }
+        selectionPaste.setOnClickListener { pasteFromClipboard() }
+        selectionDuplicate.setOnClickListener {
             val ids = sheet.page.strokeSelection.selected.toSet()
             if (ids.isEmpty()) return@setOnClickListener
             var copied: List<Long> = emptyList()
             history { copied = it.duplicateStrokes(ids, 24.0, 24.0).map { s -> s.id } }
             if (copied.isNotEmpty()) sheet.page.strokeSelection.setSelection(copied)
         }
-        findViewById<View>(R.id.selection_restyle).setOnClickListener {
+        selectionGroup.setOnClickListener {
+            val doc = sheet.page.document ?: return@setOnClickListener
+            val sel = sheet.page.strokeSelection
+            val ids = sel.selected.toSet()
+            if (ids.isEmpty()) return@setOnClickListener
+            val strokes = sel.activeStrokes(doc)
+            val anyGrouped = strokes.any { it.groupId != 0L }
+            val allSameGroup = anyGrouped && strokes.all { it.groupId == strokes.first().groupId }
+            if (allSameGroup) {
+                history { it.ungroupStrokes(ids) }
+            } else if (strokes.size >= 2) {
+                history { it.groupStrokes(ids) }
+            }
+            updateSelectionBar()
+        }
+        selectionFlipH.setOnClickListener {
+            val ids = sheet.page.strokeSelection.selected.toSet()
+            if (ids.isEmpty()) return@setOnClickListener
+            history { it.flipStrokes(ids, horizontal = true) }
+        }
+        selectionFlipV.setOnClickListener {
+            val ids = sheet.page.strokeSelection.selected.toSet()
+            if (ids.isEmpty()) return@setOnClickListener
+            history { it.flipStrokes(ids, horizontal = false) }
+        }
+        selectionRestyle.setOnClickListener {
             val ids = sheet.page.strokeSelection.selected.toSet()
             if (ids.isEmpty()) return@setOnClickListener
             history { it.restyleStrokes(ids, color = sheet.page.inkColor, size = sheet.page.penSize) }
@@ -651,13 +826,13 @@ open class EditorActivity : Activity() {
             val targets = doc.layers.filter { it.id != doc.activeLayerId && it.visible && !it.locked }
             if (targets.isNotEmpty()) promptMoveSelectionToLayer(ids, targets)
         }
-        findViewById<View>(R.id.selection_delete).setOnClickListener {
+        selectionDelete.setOnClickListener {
             val ids = sheet.page.strokeSelection.selected.toSet()
             if (ids.isEmpty()) return@setOnClickListener
             history { it.deleteStrokes(ids) }
             sheet.page.strokeSelection.clearSelection()
         }
-        findViewById<View>(R.id.selection_done).setOnClickListener {
+        selectionDone.setOnClickListener {
             sheet.page.strokeSelection.clearSelection()
         }
     }
@@ -669,10 +844,39 @@ open class EditorActivity : Activity() {
         }
         val sel = sheet.page.strokeSelection
         val doc = sheet.page.document
-        val show = sel.enabled && sel.hasSelection && doc != null
+        val hasSel = sel.enabled && sel.hasSelection && doc != null
+        val showPasteOnly = sel.enabled && !sel.hasSelection && doc != null && SketchClipboard.hasContent && doc.canEditActive
+        val show = hasSel || showPasteOnly
         selectionBar.visibility = if (show) View.VISIBLE else View.GONE
         if (!show) return
+        val selVis = if (hasSel) View.VISIBLE else View.GONE
+        selectionCopy.visibility = selVis
+        selectionDuplicate.visibility = selVis
+        selectionFlipH.visibility = selVis
+        selectionFlipV.visibility = selVis
+        selectionRestyle.visibility = selVis
+        selectionDelete.visibility = selVis
+        selectionDone.visibility = selVis
+        selectionPaste.visibility = if (SketchClipboard.hasContent && doc!!.canEditActive) View.VISIBLE else View.GONE
+        if (!hasSel) {
+            selectionCount.setText(R.string.selection_clipboard_ready)
+            selectionGroup.visibility = View.GONE
+            selectionLayer.visibility = View.GONE
+            return
+        }
         selectionCount.text = getString(R.string.selection_count, sel.selected.size)
+        val active = sel.activeStrokes(doc!!)
+        val allSameGroup = active.isNotEmpty() && active.first().groupId != 0L &&
+            active.all { it.groupId == active.first().groupId }
+        if (allSameGroup) {
+            selectionGroup.visibility = View.VISIBLE
+            selectionGroup.setText(R.string.selection_action_ungroup)
+        } else if (active.size >= 2) {
+            selectionGroup.visibility = View.VISIBLE
+            selectionGroup.setText(R.string.selection_action_group)
+        } else {
+            selectionGroup.visibility = View.GONE
+        }
         val hasLayerTargets = doc.layers.any { it.id != doc.activeLayerId && it.visible && !it.locked }
         selectionLayer.visibility = if (hasLayerTargets) View.VISIBLE else View.GONE
     }
@@ -685,6 +889,7 @@ open class EditorActivity : Activity() {
         inkEraser = findViewById(R.id.ink_eraser)
         toolLasso = findViewById(R.id.tool_lasso)
         toolLine = findViewById(R.id.tool_line)
+        toolText = findViewById(R.id.tool_text)
         brushes = mapOf(
             InkStyle.FINELINER to findViewById(R.id.brush_fineliner),
             InkStyle.PEN to findViewById(R.id.brush_pen),
@@ -692,12 +897,16 @@ open class EditorActivity : Activity() {
             InkStyle.BRUSH to findViewById(R.id.brush_brush),
             InkStyle.HIGHLIGHTER to findViewById(R.id.brush_highlighter),
         )
-        quickColors = linkedMapOf(
-            InkColor.BLACK to findViewById(R.id.quick_color_black),
-            InkColor.BLUE to findViewById(R.id.quick_color_blue),
-            InkColor.RED to findViewById(R.id.quick_color_red),
-            InkColor.YELLOW to findViewById(R.id.quick_color_yellow),
+        quickColorButtons = listOf(
+            findViewById(R.id.quick_color_black),
+            findViewById(R.id.quick_color_blue),
+            findViewById(R.id.quick_color_red),
+            findViewById(R.id.quick_color_yellow),
         )
+        for (i in quickColorSlots.indices) {
+            val savedWire = toolPreferences.getInt("${QUICK_COLOR_PREFIX}$i", quickColorSlots[i].wire)
+            quickColorSlots[i] = InkColor.entries.firstOrNull { it.wire == savedWire } ?: quickColorSlots[i]
+        }
         toolRail.visibility = View.VISIBLE
         findViewById<View>(R.id.ink_strip).visibility = View.VISIBLE
         inkEraser.visibility = View.VISIBLE
@@ -708,11 +917,12 @@ open class EditorActivity : Activity() {
                 if (page.imageSelection.enabled) setImageMode(false)
                 val wasLasso = page.strokeSelection.enabled
                 if (wasLasso) page.strokeSelection.setEnabled(false)
-                if (wasLasso || page.penStyle != style || page.eraseWithNib || page.partialErase || page.lineTool) {
+                if (wasLasso || page.penStyle != style || page.eraseWithNib || page.partialErase || page.lineTool || page.textTool) {
                     sheet.cancelGesture()
                     page.eraseWithNib = false
                     page.partialErase = false
                     page.lineTool = false
+                    page.textTool = false
                     if (page.penStyle != style) {
                         page.penStyle = style
                         loadBrushPreset(style)
@@ -723,23 +933,32 @@ open class EditorActivity : Activity() {
                 }
             }
         }
-        quickColors.forEach { (color, button) ->
+        quickColorButtons.forEachIndexed { slotIndex, button ->
             button.imageTintList = null
-            button.setImageDrawable(inkSwatch(color))
-            button.tooltipText = button.contentDescription
             button.setOnClickListener {
+                val color = quickColorSlots[slotIndex]
                 if (page.imageSelection.enabled) setImageMode(false)
                 if (page.strokeSelection.enabled) page.strokeSelection.setEnabled(false)
                 sheet.cancelGesture()
                 page.eraseWithNib = false
                 page.partialErase = false
                 page.lineTool = false
+                page.textTool = false
                 if (page.inkColor != color) {
                     page.inkColor = color
                     saveBrushPreset(page.penStyle, page.penSize, color)
                 }
                 updateInkStrip()
                 sheet.inkSettingsChanged()
+            }
+            button.setOnLongClickListener {
+                val color = page.inkColor
+                quickColorSlots[slotIndex] = color
+                toolPreferences.edit().putInt("${QUICK_COLOR_PREFIX}$slotIndex", color.wire).apply()
+                updateInkStrip()
+                val label = getString(colors.getValue(color))
+                Toast.makeText(this, getString(R.string.editor_quick_color_pinned, label), Toast.LENGTH_SHORT).show()
+                true
             }
         }
         inkEraser.tooltipText = inkEraser.contentDescription
@@ -751,6 +970,7 @@ open class EditorActivity : Activity() {
             page.eraseWithNib = turningOn
             page.partialErase = false
             page.lineTool = false
+            page.textTool = false
             updateInkStrip()
             sheet.inkSettingsChanged()
         }
@@ -761,6 +981,7 @@ open class EditorActivity : Activity() {
             page.eraseWithNib = false
             page.partialErase = !page.partialErase
             page.lineTool = false
+            page.textTool = false
             updateInkStrip()
             sheet.inkSettingsChanged()
             true
@@ -773,6 +994,7 @@ open class EditorActivity : Activity() {
             page.eraseWithNib = false
             page.partialErase = false
             page.lineTool = false
+            page.textTool = false
             updateInkStrip()
             sheet.inkSettingsChanged()
         }
@@ -783,17 +1005,36 @@ open class EditorActivity : Activity() {
             page.lineTool = !page.lineTool
             page.eraseWithNib = false
             page.partialErase = false
+            page.textTool = false
+            updateInkStrip()
+            sheet.inkSettingsChanged()
+        }
+        toolText.setOnClickListener {
+            if (page.imageSelection.enabled) setImageMode(false)
+            if (page.strokeSelection.enabled) page.strokeSelection.setEnabled(false)
+            sheet.cancelGesture()
+            page.textTool = !page.textTool
+            page.eraseWithNib = false
+            page.partialErase = false
+            page.lineTool = false
             updateInkStrip()
             sheet.inkSettingsChanged()
         }
         val showInkSettings = View.OnClickListener { anchor ->
-            inkPopover.show(anchor, widths, page.penSize, colors, page.inkColor, page.penStyle,
+            inkPopover.show(anchor, widths, page.penSize, page.customWidthMultiplier, colors, page.inkColor, page.penStyle,
                 page.zoomRelativeSize,
                 changeWidth = { size ->
                     if (page.penSize != size) {
                         page.penSize = size
                         saveBrushPreset(page.penStyle, size, page.inkColor)
                         updateInkStrip()
+                        sheet.inkSettingsChanged()
+                    }
+                },
+                changeWidthMultiplier = { mult ->
+                    if (page.customWidthMultiplier != mult) {
+                        page.customWidthMultiplier = mult
+                        saveBrushPreset(page.penStyle, page.penSize, page.inkColor, mult)
                         sheet.inkSettingsChanged()
                     }
                 },
@@ -820,17 +1061,25 @@ open class EditorActivity : Activity() {
 
     private fun updateInkStrip() {
         val page = sheet.page
-        val freehand = !page.strokeSelection.enabled && !page.eraseWithNib && !page.partialErase && !page.lineTool
+        val freehand = !page.strokeSelection.enabled && !page.eraseWithNib && !page.partialErase && !page.lineTool && !page.textTool
         fun View.markActive(active: Boolean) {
             isActivated = active // The monochrome toolbar background draws a selection outline.
             isSelected = active
         }
         syncImageTool()
         brushes.forEach { (style, button) -> button.markActive(freehand && page.penStyle == style) }
-        quickColors.forEach { (color, button) -> button.markActive(page.inkColor == color) }
+        quickColorButtons.forEachIndexed { i, button ->
+            val color = quickColorSlots[i]
+            val label = getText(colors.getValue(color))
+            button.setImageDrawable(inkSwatch(color))
+            button.contentDescription = label
+            button.tooltipText = label
+            button.markActive(page.inkColor == color)
+        }
         inkEraser.markActive(page.eraseWithNib || page.partialErase)
         toolLasso.markActive(page.strokeSelection.enabled)
         toolLine.markActive(page.lineTool)
+        toolText.markActive(page.textTool)
         updateSelectionBar()
         inkWidth.setImageDrawable(widthSample(page.penSize))
         inkWidth.contentDescription = getString(R.string.editor_width_value, getText(widths.getValue(page.penSize)))
@@ -1083,12 +1332,13 @@ open class EditorActivity : Activity() {
             if (doc == null) inkPopover.dismiss()
             if (doc == null && ::viewPopover.isInitialized) viewPopover.dismiss()
             brushes.values.forEach { it.setEnabledIfChanged(doc != null) }
-            quickColors.values.forEach { it.setEnabledIfChanged(doc != null) }
+            quickColorButtons.forEach { it.setEnabledIfChanged(doc != null) }
             inkWidth.setEnabledIfChanged(doc != null)
             inkColor.setEnabledIfChanged(doc != null)
             inkEraser.setEnabledIfChanged(doc != null)
             toolLasso.setEnabledIfChanged(doc != null)
             toolLine.setEnabledIfChanged(doc != null)
+            toolText.setEnabledIfChanged(doc != null)
             zoomBadge.setEnabledIfChanged(doc != null)
             einkRefresh.setEnabledIfChanged(doc != null)
         }
@@ -1181,18 +1431,32 @@ open class EditorActivity : Activity() {
         const val PARTIAL_ERASE = "partialErase"
         const val PEN_SIZE = "penSize"
         const val PEN_STYLE = "penStyle"
+        const val PEN_WIDTH_MULT = "penWidthMult"
         const val INK_COLOR = "inkColor"
+        const val QUICK_COLOR_PREFIX = "quickColor_"
         const val ZOOM_RELATIVE_SIZE = "zoomRelativeSize"
         const val RAIL_ON_RIGHT = "railOnRight"
         const val FOCUS_MODE = "focusMode"
         const val ROTATION_LOCKED = "rotationLocked"
         const val ANGLE_SNAP = "angleSnap"
         const val STYLUS_BUTTON = "stylusButton"
+        const val TEXT_FONT_SIZE = "textFontSize"
         val widths = linkedMapOf(PenSize.THIN to R.string.pen_thin,
             PenSize.MEDIUM to R.string.pen_medium, PenSize.THICK to R.string.pen_thick)
-        val colors = linkedMapOf(InkColor.BLACK to R.string.ink_black, InkColor.GRAY to R.string.ink_gray,
-            InkColor.BLUE to R.string.ink_blue, InkColor.RED to R.string.ink_red,
-            InkColor.GREEN to R.string.ink_green, InkColor.YELLOW to R.string.ink_yellow)
+        val colors = linkedMapOf(
+            InkColor.BLACK to R.string.ink_black,
+            InkColor.GRAY to R.string.ink_gray,
+            InkColor.LIGHT_GRAY to R.string.ink_light_gray,
+            InkColor.BROWN to R.string.ink_brown,
+            InkColor.RED to R.string.ink_red,
+            InkColor.ORANGE to R.string.ink_orange,
+            InkColor.YELLOW to R.string.ink_yellow,
+            InkColor.GREEN to R.string.ink_green,
+            InkColor.TEAL to R.string.ink_teal,
+            InkColor.BLUE to R.string.ink_blue,
+            InkColor.PURPLE to R.string.ink_purple,
+            InkColor.PINK to R.string.ink_pink,
+        )
         const val SHAPE_HOLD = "recognizeShapes"
         const val EXPORT = 10
         const val RESTORE = 11

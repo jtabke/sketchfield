@@ -2,6 +2,8 @@ package org.sketchfield.prototype.editor
 
 import android.graphics.Bitmap
 import android.graphics.Canvas
+import android.graphics.Color
+import android.graphics.Paint
 import android.graphics.Rect
 import android.os.Build
 import android.view.MotionEvent
@@ -13,6 +15,7 @@ import kotlin.math.roundToInt
 import org.sketchfield.core.canvas.PaperGrid
 import org.sketchfield.core.canvas.ThreeFingerDoubleTap
 import org.sketchfield.core.canvas.TwoFingerDoubleTap
+import org.sketchfield.core.geometry.LassoSelection
 import org.sketchfield.core.ink.ShapeInk
 import org.sketchfield.core.ink.BasicPen
 import org.sketchfield.core.canvas.TwoFingerNavigation
@@ -87,6 +90,32 @@ internal class EditorPage(private val view: View, val redraw: () -> Unit) {
     var recognizeShapes = false
     val needsShapePreview get() = lineTool || recognizeShapes
     var onTextTapped: ((existing: DocumentText?, wx: Double, wy: Double) -> Unit)? = null
+    var selectedTextId: Long? = null
+        private set
+    fun clearTextSelection() {
+        if (selectedTextId != null || textDrag != null) {
+            selectedTextId = null
+            textDrag = null
+            redraw()
+        }
+    }
+
+    /** True when the pointer at [pointerIndex] lands on the selected text box or its resize handle. */
+    fun hitsSelectedText(event: MotionEvent, pointerIndex: Int, doc: StrokeDocument): Boolean {
+        val id = selectedTextId ?: return false
+        val item = doc.editableText(id) ?: return false
+        if (pointerIndex !in 0 until event.pointerCount) return false
+        val vx = event.getX(pointerIndex)
+        val vy = event.getY(pointerIndex)
+        val wx = camera.worldX(vx.toDouble(), vy.toDouble())
+        val wy = camera.worldY(vy.toDouble(), vx.toDouble())
+        if (!wx.isFinite() || !wy.isFinite()) return false
+        val d = view.resources.displayMetrics.density
+        val b = item.inkBounds
+        if (hypot(vx - camera.viewX(b.right, b.bottom), vy - camera.viewY(b.bottom, b.right)) <= 28f * d) return true
+        val pad = camera.worldLength(10.0 * d)
+        return wx in (b.left - pad)..(b.right + pad) && wy in (b.top - pad)..(b.bottom + pad)
+    }
     private data class TextDrag(
         val item: DocumentText,
         val pointerId: Int,
@@ -94,14 +123,22 @@ internal class EditorPage(private val view: View, val redraw: () -> Unit) {
         val startViewY: Float,
         val startWorldX: Double,
         val startWorldY: Double,
+        val resize: Boolean = false,
         var dx: Double = 0.0,
         var dy: Double = 0.0,
+        var previewFontSize: Float = item.fontSize,
         var moved: Boolean = false,
     )
     private var textDrag: TextDrag? = null
     private var textTapPointerId = MotionEvent.INVALID_POINTER_ID
     private var textTapX = 0f
     private var textTapY = 0f
+    private val textFramePaint = Paint(Paint.ANTI_ALIAS_FLAG)
+    private var fingerTapId = MotionEvent.INVALID_POINTER_ID
+    private var fingerTapX = 0f
+    private var fingerTapY = 0f
+    private var fingerTapTime = 0L
+    private var lastStylusUpTime = 0L
     private var drawingLine = false
     private var drawingShape = false
     private var shape: List<StrokeSample>? = null
@@ -159,6 +196,7 @@ internal class EditorPage(private val view: View, val redraw: () -> Unit) {
         if (this.document === document) return
         cancelGesture()
         this.document = document
+        selectedTextId = null
         if (imageSelection.enabled) imageSelection.setEnabled(false)
         else if (strokeSelection.enabled) strokeSelection.setEnabled(false)
         else redraw()
@@ -174,7 +212,7 @@ internal class EditorPage(private val view: View, val redraw: () -> Unit) {
     private var penId = MotionEvent.INVALID_POINTER_ID
     private var penTool = MotionEvent.TOOL_TYPE_UNKNOWN
     val hasPenContact get() = penId != MotionEvent.INVALID_POINTER_ID
-    val topDraft get() = !imageSelection.enabled && !strokeSelection.enabled && document?.topDraft == true
+    val topDraft get() = !imageSelection.enabled && !strokeSelection.enabled && selectedTextId == null && document?.topDraft == true
     var onLayerBlocked: (() -> Unit)? = null
     val hasTranslucentDraft get() = live.isNotEmpty() && !drawingLine && shape == null &&
         draftStyle.isTranslucent && topDraft
@@ -240,6 +278,7 @@ internal class EditorPage(private val view: View, val redraw: () -> Unit) {
         val hadTextDrag = textDrag?.moved == true
         textDrag = null
         textTapPointerId = MotionEvent.INVALID_POINTER_ID
+        fingerTapId = MotionEvent.INVALID_POINTER_ID
         resetGesture(keepTap = false)
         if (hadTextDrag) redraw()
     }
@@ -274,22 +313,37 @@ internal class EditorPage(private val view: View, val redraw: () -> Unit) {
             return true
         }
         if (strokeSelection.enabled) {
-            val twoFingers = event.pointerCount == 2 &&
-                event.getToolType(0) == MotionEvent.TOOL_TYPE_FINGER &&
-                event.getToolType(1) == MotionEvent.TOOL_TYPE_FINGER
-            if (twoFingers && !strokeSelection.hasSelection && !strokeSelection.isDrawingLasso) {
-                navigate(event)
+            val action0 = event.actionMasked
+            val idx0 = event.actionIndex
+            // In quick-select mode (entered by finger tap), starting a stylus stroke outside the
+            // selection frame immediately dismisses selection and draws seamlessly.
+            if (strokeSelection.quickSelect &&
+                (action0 == MotionEvent.ACTION_DOWN || action0 == MotionEvent.ACTION_POINTER_DOWN) &&
+                event.getToolType(idx0) == MotionEvent.TOOL_TYPE_STYLUS &&
+                !strokeSelection.hitsSelectionOrHandles(event, idx0, doc)) {
+                strokeSelection.setEnabled(false)
+                onToolModeChanged?.invoke()
             } else {
-                if ((event.actionMasked == MotionEvent.ACTION_DOWN ||
-                        event.actionMasked == MotionEvent.ACTION_POINTER_DOWN) &&
-                    event.getToolType(event.actionIndex) == MotionEvent.TOOL_TYPE_STYLUS) {
-                    navigation.cancel()
+                val twoFingers = event.pointerCount == 2 &&
+                    event.getToolType(0) == MotionEvent.TOOL_TYPE_FINGER &&
+                    event.getToolType(1) == MotionEvent.TOOL_TYPE_FINGER
+                if (twoFingers && !strokeSelection.isDragging && !strokeSelection.isDrawingLasso) {
+                    navigate(event)
+                } else {
+                    if ((action0 == MotionEvent.ACTION_DOWN || action0 == MotionEvent.ACTION_POINTER_DOWN) &&
+                        event.getToolType(idx0) == MotionEvent.TOOL_TYPE_STYLUS) {
+                        navigation.cancel()
+                    }
+                    strokeSelection.touch(event, doc) { ids, dx, dy, px, py, scale, angleRad ->
+                        commitEdit { it.transformStrokes(ids, dx, dy, px, py, scale, angleRad) }
+                    }
+                    if (!strokeSelection.enabled) onToolModeChanged?.invoke()
                 }
-                strokeSelection.touch(event, doc) { ids, dx, dy, px, py, scale, angleRad ->
-                    commitEdit { it.transformStrokes(ids, dx, dy, px, py, scale, angleRad) }
-                }
+                return true
             }
-            return true
+        }
+        if (selectedTextId != null && !textTool) {
+            if (handleSelectedTextTouch(event, doc)) return true
         }
         if (textTool) {
             return handleTextToolTouch(event, doc)
@@ -307,9 +361,52 @@ internal class EditorPage(private val view: View, val redraw: () -> Unit) {
         val down = action == MotionEvent.ACTION_DOWN || action == MotionEvent.ACTION_POINTER_DOWN
         val up = action == MotionEvent.ACTION_UP || action == MotionEvent.ACTION_POINTER_UP
         if ((undoGesture != null || redoGesture != null) && !hasPenContact) trackTaps(event)
+        // Palm-safe quick single-finger tap to select & resize vector strokes, text labels, or images.
+        if (!hasPenContact && !eraseWithNib && !partialErase && !lineTool && !textTool && doc.canEditActive) {
+            val density = view.resources.displayMetrics.density
+            when (action) {
+                MotionEvent.ACTION_DOWN -> {
+                    val isFinger = event.pointerCount == 1 && event.getToolType(0) == MotionEvent.TOOL_TYPE_FINGER
+                    val major = event.getTouchMajor(0)
+                    val smallContact = major <= 0f || major < 48f * density
+                    if (isFinger && smallContact && event.eventTime - lastStylusUpTime >= 250L) {
+                        fingerTapId = event.getPointerId(0)
+                        fingerTapX = event.getX(0)
+                        fingerTapY = event.getY(0)
+                        fingerTapTime = event.eventTime
+                    } else {
+                        fingerTapId = MotionEvent.INVALID_POINTER_ID
+                    }
+                }
+                MotionEvent.ACTION_POINTER_DOWN -> fingerTapId = MotionEvent.INVALID_POINTER_ID
+                MotionEvent.ACTION_MOVE -> if (fingerTapId != MotionEvent.INVALID_POINTER_ID) {
+                    val fi = event.findPointerIndex(fingerTapId)
+                    if (fi < 0 || hypot((event.getX(fi) - fingerTapX).toDouble(),
+                            (event.getY(fi) - fingerTapY).toDouble()) > slop) {
+                        fingerTapId = MotionEvent.INVALID_POINTER_ID
+                    }
+                }
+                MotionEvent.ACTION_UP -> if (fingerTapId != MotionEvent.INVALID_POINTER_ID &&
+                    event.getPointerId(index) == fingerTapId) {
+                    val elapsed = event.eventTime - fingerTapTime
+                    fingerTapId = MotionEvent.INVALID_POINTER_ID
+                    val canceled = Build.VERSION.SDK_INT >= 33 && event.flags and MotionEvent.FLAG_CANCELED != 0
+                    if (!canceled && elapsed in 0..320L && !navPreview.isActive) {
+                        val vx = event.getX(index).toDouble()
+                        val vy = event.getY(index).toDouble()
+                        val wx = camera.worldX(vx, vy)
+                        val wy = camera.worldY(vy, vx)
+                        if (wx.isFinite() && wy.isFinite() && tryFingerQuickSelect(doc, wx, wy, event.eventTime)) {
+                            return true
+                        }
+                    }
+                }
+            }
+        }
         if (down && penId == MotionEvent.INVALID_POINTER_ID) {
             val tool = event.getToolType(index)
             if (tool == MotionEvent.TOOL_TYPE_STYLUS || tool == MotionEvent.TOOL_TYPE_ERASER) {
+                fingerTapId = MotionEvent.INVALID_POINTER_ID
                 navigation.cancel() // Including fingers already resting on the sheet, even after pen lift.
                 if (!doc.canEditActive) {
                     onLayerBlocked?.invoke()
@@ -400,6 +497,7 @@ internal class EditorPage(private val view: View, val redraw: () -> Unit) {
                 drawingLine = false
                 drawingShape = false
                 penId = MotionEvent.INVALID_POINTER_ID
+                lastStylusUpTime = event.eventTime
                 eraser = null
                 if (doc.revision != before) {
                     if (committedShape) {
@@ -425,6 +523,174 @@ internal class EditorPage(private val view: View, val redraw: () -> Unit) {
             }
         }
         return true
+    }
+
+    private fun tryFingerQuickSelect(doc: StrokeDocument, wx: Double, wy: Double, timeMs: Long): Boolean {
+        val density = view.resources.displayMetrics.density
+        val hits = LassoSelection.select(doc, listOf(StrokeSample(wx, wy, timeMs, 0.5f)),
+            camera.worldLength(18.0 * density))
+        if (hits.isNotEmpty()) {
+            selectedTextId = null
+            strokeSelection.selectQuick(hits)
+            onToolModeChanged?.invoke()
+            return true
+        }
+        val textHit = doc.textAt(wx, wy, 14.0 / camera.scale)
+        if (textHit != null) {
+            selectedTextId = textHit.id
+            onToolModeChanged?.invoke()
+            redraw()
+            return true
+        }
+        val activeLayer = doc.activeLayerId
+        val imageHit = doc.images.lastOrNull {
+            it.layerId == activeLayer && wx in it.bounds.left..it.bounds.right && wy in it.bounds.top..it.bounds.bottom
+        }
+        if (imageHit != null) {
+            selectedTextId = null
+            imageSelection.setEnabled(true, imageHit.id)
+            onToolModeChanged?.invoke()
+            return true
+        }
+        return false
+    }
+
+    /** Handle move, corner font-size resize, tap-to-edit, or dismiss for a finger-selected text label. */
+    private fun handleSelectedTextTouch(event: MotionEvent, doc: StrokeDocument): Boolean {
+        val id = selectedTextId ?: return false
+        val item = doc.editableText(id) ?: run {
+            selectedTextId = null
+            redraw()
+            return false
+        }
+        val action = event.actionMasked
+        val idx = event.actionIndex
+        if (action == MotionEvent.ACTION_CANCEL) {
+            textDrag = null
+            redraw()
+            return true
+        }
+        if (event.pointerCount >= 2 &&
+            event.getToolType(0) == MotionEvent.TOOL_TYPE_FINGER &&
+            event.getToolType(1) == MotionEvent.TOOL_TYPE_FINGER) {
+            textDrag = null
+            navigate(event)
+            return true
+        }
+        if (navPreview.isActive) {
+            navigate(event)
+            return true
+        }
+        val density = view.resources.displayMetrics.density
+        when (action) {
+            MotionEvent.ACTION_DOWN, MotionEvent.ACTION_POINTER_DOWN -> {
+                if (textDrag != null) return true
+                val tool = event.getToolType(idx)
+                val vx = event.getX(idx)
+                val vy = event.getY(idx)
+                val wx = camera.worldX(vx.toDouble(), vy.toDouble())
+                val wy = camera.worldY(vy.toDouble(), vx.toDouble())
+                val b = item.inkBounds
+                val handleDist = hypot(vx - camera.viewX(b.right, b.bottom), vy - camera.viewY(b.bottom, b.right))
+                val onHandle = handleDist <= 28f * density
+                val pad = camera.worldLength(10.0 * density)
+                val inside = wx in (b.left - pad)..(b.right + pad) && wy in (b.top - pad)..(b.bottom + pad)
+                if (onHandle || inside) {
+                    textDrag = TextDrag(item, event.getPointerId(idx), vx, vy, wx, wy, resize = onHandle)
+                    return true
+                }
+                // Outside: dismiss selection. Stylus falls through immediately to draw; finger may select another object.
+                selectedTextId = null
+                textDrag = null
+                onToolModeChanged?.invoke()
+                if (tool == MotionEvent.TOOL_TYPE_STYLUS || tool == MotionEvent.TOOL_TYPE_ERASER) {
+                    redraw()
+                    return false
+                }
+                if (tool == MotionEvent.TOOL_TYPE_FINGER && wx.isFinite() && wy.isFinite()) {
+                    tryFingerQuickSelect(doc, wx, wy, event.eventTime)
+                }
+                redraw()
+                return true
+            }
+            MotionEvent.ACTION_MOVE -> {
+                val drag = textDrag ?: return true
+                val pi = event.findPointerIndex(drag.pointerId)
+                if (pi >= 0) {
+                    val vx = event.getX(pi)
+                    val vy = event.getY(pi)
+                    if (!drag.moved && hypot((vx - drag.startViewX).toDouble(), (vy - drag.startViewY).toDouble()) > slop) {
+                        drag.moved = true
+                    }
+                    if (drag.moved) {
+                        val wx = camera.worldX(vx.toDouble(), vy.toDouble())
+                        val wy = camera.worldY(vy.toDouble(), vx.toDouble())
+                        if (drag.resize) {
+                            val b = drag.item.inkBounds
+                            val startDist = hypot(drag.startWorldX - b.left, drag.startWorldY - b.top).coerceAtLeast(1.0)
+                            val curDist = hypot(wx - b.left, wy - b.top)
+                            val factor = (curDist / startDist).coerceIn(0.25, 6.0)
+                            drag.previewFontSize = (drag.item.fontSize * factor).toFloat()
+                                .coerceIn(DocumentText.MIN_FONT_SIZE, DocumentText.MAX_FONT_SIZE)
+                        } else {
+                            drag.dx = wx - drag.startWorldX
+                            drag.dy = wy - drag.startWorldY
+                        }
+                        redraw()
+                    }
+                }
+                return true
+            }
+            MotionEvent.ACTION_UP, MotionEvent.ACTION_POINTER_UP -> {
+                val drag = textDrag ?: return true
+                if (event.getPointerId(idx) == drag.pointerId) {
+                    textDrag = null
+                    if (drag.moved) {
+                        if (drag.resize) {
+                            commitEdit { it.updateText(drag.item.id, fontSize = drag.previewFontSize) }
+                        } else {
+                            commitEdit { it.moveText(drag.item.id, drag.dx, drag.dy) }
+                        }
+                        redraw()
+                    } else {
+                        onTextTapped?.invoke(drag.item, drag.item.x, drag.item.y)
+                    }
+                }
+                return true
+            }
+        }
+        return true
+    }
+
+    private fun drawSelectedTextFrame(canvas: Canvas, doc: StrokeDocument) {
+        val id = selectedTextId ?: return
+        val base = doc.editableText(id) ?: return
+        val drag = textDrag?.takeIf { it.moved && it.item.id == id }
+        val item = if (drag == null) base else base.copy(
+            x = base.x + drag.dx,
+            y = base.y + drag.dy,
+            fontSize = if (drag.resize) drag.previewFontSize else base.fontSize,
+        )
+        val b = item.inkBounds
+        val d = view.resources.displayMetrics.density
+        val saved = canvas.save()
+        canvas.translate(camera.viewX(b.left, b.top), camera.viewY(b.top, b.left))
+        canvas.rotate(Math.toDegrees(camera.angle).toFloat())
+        val w = camera.viewLength(b.right - b.left)
+        val h = camera.viewLength(b.bottom - b.top)
+        textFramePaint.style = Paint.Style.STROKE
+        textFramePaint.color = Color.WHITE
+        textFramePaint.strokeWidth = 4f * d
+        canvas.drawRect(0f, 0f, w, h, textFramePaint)
+        textFramePaint.color = Color.BLACK
+        textFramePaint.strokeWidth = 2f * d
+        canvas.drawRect(0f, 0f, w, h, textFramePaint)
+        textFramePaint.style = Paint.Style.FILL
+        textFramePaint.color = Color.BLACK
+        canvas.drawCircle(w, h, 8.5f * d, textFramePaint)
+        textFramePaint.color = Color.WHITE
+        canvas.drawCircle(w, h, 5.5f * d, textFramePaint)
+        canvas.restoreToCount(saved)
     }
 
     private fun handleTextToolTouch(event: MotionEvent, doc: StrokeDocument): Boolean {
@@ -742,7 +1008,11 @@ internal class EditorPage(private val view: View, val redraw: () -> Unit) {
                 val drag = textDrag?.takeIf { it.moved }
                 val raw = document.visibleTexts(bounds.left, bounds.top, bounds.right, bounds.bottom)
                 if (drag == null) raw else raw.map { t ->
-                    if (t.id == drag.item.id) t.copy(x = t.x + drag.dx, y = t.y + drag.dy) else t
+                    if (t.id == drag.item.id) t.copy(
+                        x = t.x + drag.dx,
+                        y = t.y + drag.dy,
+                        fontSize = if (drag.resize) drag.previewFontSize else t.fontSize,
+                    ) else t
                 }
             } else emptyList()
             val hasTranslucentLayer = document.layers.any { it.visible && it.opacity < 1f }
@@ -815,5 +1085,6 @@ internal class EditorPage(private val view: View, val redraw: () -> Unit) {
         }
         if (imageSelection.enabled) imageSelection.draw(canvas, document)
         if (strokeSelection.enabled) strokeSelection.draw(canvas, document)
+        if (selectedTextId != null) drawSelectedTextFrame(canvas, document)
     }
 }

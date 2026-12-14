@@ -290,7 +290,18 @@ private class DirectPen(private val sheet: EditorSheet, private val selection: D
             starts = 0; firsts = 0; points = 0; ups = 0; stops = 0
             val page = sheet.page
             val doc = page.document
-            val isLasso = doc != null && page.strokeSelection.enabled &&
+            // Dismiss ephemeral finger quick-selection on stylus down outside its box so the very
+            // first drawing stroke runs on zero-lag BOOX firmware ink.
+            if (doc != null && page.strokeSelection.quickSelect &&
+                !page.strokeSelection.hitsSelectionOrHandles(event, actionIndex, doc)) {
+                page.strokeSelection.setEnabled(false)
+                page.onToolModeChanged?.invoke()
+            }
+            if (doc != null && page.selectedTextId != null && !page.hitsSelectedText(event, actionIndex, doc)) {
+                page.clearTextSelection()
+                page.onToolModeChanged?.invoke()
+            }
+            val isLasso = doc != null && page.strokeSelection.enabled && !page.strokeSelection.quickSelect &&
                 page.strokeSelection.willStartLasso(event, actionIndex, doc)
             val brush: Brush
             val capInset: Float

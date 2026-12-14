@@ -29,6 +29,8 @@ internal class StrokeSelection(
 ) {
     var enabled = false
         private set
+    var quickSelect = false
+        private set
     var redrawDamage: ((InkBounds) -> Unit)? = null
     var firmwareLassoActive: () -> Boolean = { false }
     var onSelectionChanged: (() -> Unit)? = null
@@ -36,11 +38,19 @@ internal class StrokeSelection(
     val selected: Set<Long> get() = selectedIds
     val hasSelection: Boolean get() = selectedIds.isNotEmpty()
     val isDrawingLasso: Boolean get() = lasso.isNotEmpty()
+    val isDragging: Boolean get() = drag != null
 
     private enum class DragMode { MOVE, SCALE, ROTATE }
+    private enum class Corner { TL, TR, BL, BR }
     private val lasso = ArrayList<StrokeSample>()
     private var lassoPointerId = MotionEvent.INVALID_POINTER_ID
-    private data class Drag(val x0: Double, val y0: Double, val bounds: InkBounds, val mode: DragMode)
+    private data class Drag(
+        val x0: Double,
+        val y0: Double,
+        val bounds: InkBounds,
+        val mode: DragMode,
+        val corner: Corner = Corner.BR,
+    )
     private var drag: Drag? = null
     private var dragPointerId = MotionEvent.INVALID_POINTER_ID
     private var dx = 0.0
@@ -59,9 +69,10 @@ internal class StrokeSelection(
     private var lastDashDensity = 0f
 
     fun setEnabled(enabled: Boolean) {
-        if (this.enabled == enabled && selectedIds.isEmpty() && lasso.isEmpty() && drag == null) return
-        val hadSelection = selectedIds.isNotEmpty()
+        if (this.enabled == enabled && !quickSelect && selectedIds.isEmpty() && lasso.isEmpty() && drag == null) return
+        val hadSelection = selectedIds.isNotEmpty() || quickSelect
         this.enabled = enabled
+        this.quickSelect = false
         selectedIds.clear()
         lasso.clear()
         lassoPointerId = MotionEvent.INVALID_POINTER_ID
@@ -69,6 +80,22 @@ internal class StrokeSelection(
         dragPointerId = MotionEvent.INVALID_POINTER_ID
         resetTransform()
         if (hadSelection) onSelectionChanged?.invoke()
+        redraw()
+    }
+
+    /** Enter ephemeral quick-selection mode from a single-finger tap without locking Lasso mode. */
+    fun selectQuick(ids: Collection<Long>) {
+        if (ids.isEmpty()) return
+        this.enabled = true
+        this.quickSelect = true
+        selectedIds.clear()
+        selectedIds.addAll(ids)
+        lasso.clear()
+        lassoPointerId = MotionEvent.INVALID_POINTER_ID
+        drag = null
+        dragPointerId = MotionEvent.INVALID_POINTER_ID
+        resetTransform()
+        onSelectionChanged?.invoke()
         redraw()
     }
 
@@ -85,8 +112,12 @@ internal class StrokeSelection(
     }
 
     fun clearSelection() {
-        if (selectedIds.isEmpty() && lasso.isEmpty() && drag == null) return
-        val hadSelection = selectedIds.isNotEmpty()
+        if (selectedIds.isEmpty() && lasso.isEmpty() && drag == null && !quickSelect) return
+        val hadSelection = selectedIds.isNotEmpty() || quickSelect
+        if (quickSelect) {
+            this.enabled = false
+            this.quickSelect = false
+        }
         selectedIds.clear()
         lasso.clear()
         lassoPointerId = MotionEvent.INVALID_POINTER_ID
@@ -113,8 +144,33 @@ internal class StrokeSelection(
 
     private fun pivotOf(d: Drag): Pair<Double, Double> = when (d.mode) {
         DragMode.ROTATE -> ((d.bounds.left + d.bounds.right) * 0.5) to ((d.bounds.top + d.bounds.bottom) * 0.5)
-        DragMode.SCALE -> d.bounds.left to d.bounds.top
+        DragMode.SCALE -> when (d.corner) {
+            Corner.TL -> d.bounds.right to d.bounds.bottom
+            Corner.TR -> d.bounds.left to d.bounds.bottom
+            Corner.BL -> d.bounds.right to d.bounds.top
+            Corner.BR -> d.bounds.left to d.bounds.top
+        }
         DragMode.MOVE -> 0.0 to 0.0
+    }
+
+    private fun hitCorner(px: Double, py: Double, bounds: InkBounds): Corner? {
+        val hitR = 28.0 * density
+        val corners = arrayOf(
+            Corner.BR to (camera.viewX(bounds.right, bounds.bottom) to camera.viewY(bounds.bottom, bounds.right)),
+            Corner.TL to (camera.viewX(bounds.left, bounds.top) to camera.viewY(bounds.top, bounds.left)),
+            Corner.TR to (camera.viewX(bounds.right, bounds.top) to camera.viewY(bounds.top, bounds.right)),
+            Corner.BL to (camera.viewX(bounds.left, bounds.bottom) to camera.viewY(bounds.bottom, bounds.left)),
+        )
+        var best: Corner? = null
+        var bestDist = hitR
+        for ((corner, pt) in corners) {
+            val d = hypot(px - pt.first, py - pt.second)
+            if (d <= bestDist) {
+                bestDist = d
+                best = corner
+            }
+        }
+        return best
     }
 
     /** Returns transformed stroke during an active drag/scale/rotate preview, or the original stroke. */
@@ -148,9 +204,25 @@ internal class StrokeSelection(
         return hx to hy
     }
 
+    /** True when the pointer at [pointerIndex] lands on the current selection box or one of its handles. */
+    fun hitsSelectionOrHandles(event: MotionEvent, pointerIndex: Int, doc: StrokeDocument): Boolean {
+        if (!enabled || !doc.canEditActive || pointerIndex !in 0 until event.pointerCount) return false
+        val px = event.getX(pointerIndex).toDouble()
+        val py = event.getY(pointerIndex).toDouble()
+        val wx = camera.worldX(px, py)
+        val wy = camera.worldY(py, px)
+        if (!wx.isFinite() || !wy.isFinite()) return false
+        val bounds = LassoSelection.boundsOf(activeStrokes(doc)) ?: return false
+        val (rx, ry) = rotateHandleScreen(bounds)
+        if (hypot(px - rx, py - ry) <= 28.0 * density) return true
+        if (hitCorner(px, py, bounds) != null) return true
+        val pad = camera.worldLength(8.0 * density)
+        return wx in (bounds.left - pad)..(bounds.right + pad) && wy in (bounds.top - pad)..(bounds.bottom + pad)
+    }
+
     /** True when a stylus contact at [pointerIndex] starts a freehand lasso loop rather than dragging handles. */
     fun willStartLasso(event: MotionEvent, pointerIndex: Int, doc: StrokeDocument): Boolean {
-        if (!enabled || !doc.canEditActive) return false
+        if (!enabled || quickSelect || !doc.canEditActive) return false
         if (pointerIndex !in 0 until event.pointerCount ||
             event.getToolType(pointerIndex) != MotionEvent.TOOL_TYPE_STYLUS) return false
         val px = event.getX(pointerIndex).toDouble()
@@ -160,10 +232,8 @@ internal class StrokeSelection(
         if (!wx.isFinite() || !wy.isFinite()) return false
         val bounds = LassoSelection.boundsOf(activeStrokes(doc)) ?: return true
         val (rx, ry) = rotateHandleScreen(bounds)
-        if (hypot(px - rx, py - ry) <= 24 * density) return false
-        val handleDist = hypot(px - camera.viewX(bounds.right, bounds.bottom),
-            py - camera.viewY(bounds.bottom, bounds.right))
-        if (handleDist <= 24 * density) return false
+        if (hypot(px - rx, py - ry) <= 28.0 * density) return false
+        if (hitCorner(px, py, bounds) != null) return false
         return !(wx in bounds.left..bounds.right && wy in bounds.top..bounds.bottom)
     }
 
@@ -201,38 +271,48 @@ internal class StrokeSelection(
             val bounds = LassoSelection.boundsOf(currentStrokes)
             if (bounds != null) {
                 val (rx, ry) = rotateHandleScreen(bounds)
-                if (hypot(px - rx, py - ry) <= 24 * density) {
+                if (hypot(px - rx, py - ry) <= 28.0 * density) {
                     drag = Drag(wx, wy, bounds, DragMode.ROTATE)
                     dragPointerId = event.getPointerId(actionIndex)
                     redraw()
                     return
                 }
-                val handleDist = hypot(px - camera.viewX(bounds.right, bounds.bottom),
-                    py - camera.viewY(bounds.bottom, bounds.right))
-                if (handleDist <= 24 * density) {
-                    drag = Drag(wx, wy, bounds, DragMode.SCALE)
+                val corner = hitCorner(px, py, bounds)
+                if (corner != null) {
+                    drag = Drag(wx, wy, bounds, DragMode.SCALE, corner)
                     dragPointerId = event.getPointerId(actionIndex)
                     redraw()
                     return
                 }
-                if (wx in bounds.left..bounds.right && wy in bounds.top..bounds.bottom) {
+                val pad = if (tool == MotionEvent.TOOL_TYPE_FINGER) camera.worldLength(8.0 * density) else 0.0
+                if (wx in (bounds.left - pad)..(bounds.right + pad) && wy in (bounds.top - pad)..(bounds.bottom + pad)) {
                     drag = Drag(wx, wy, bounds, DragMode.MOVE)
                     dragPointerId = event.getPointerId(actionIndex)
                     redraw()
                     return
                 }
             }
-            if (tool == MotionEvent.TOOL_TYPE_STYLUS) {
+            if (tool == MotionEvent.TOOL_TYPE_STYLUS && !quickSelect) {
                 val hadSelection = selectedIds.isNotEmpty()
                 selectedIds.clear()
                 lassoPointerId = event.getPointerId(actionIndex)
                 lasso.add(StrokeSample(wx, wy, event.eventTime, 0.5f))
                 if (hadSelection) onSelectionChanged?.invoke()
                 if (!firmwareLassoActive() || hadSelection) redraw()
-            } else if (selectedIds.isNotEmpty()) {
-                selectedIds.clear()
-                onSelectionChanged?.invoke()
-                redraw()
+            } else {
+                // Finger tapped outside the current box: switch directly to another tapped stroke/group, or dismiss.
+                val hits = if (tool == MotionEvent.TOOL_TYPE_FINGER) {
+                    LassoSelection.select(doc, listOf(StrokeSample(wx, wy, event.eventTime, 0.5f)),
+                        camera.worldLength(18.0 * density))
+                } else emptySet()
+                if (hits.isNotEmpty()) {
+                    selectedIds.clear()
+                    selectedIds.addAll(hits)
+                    onSelectionChanged?.invoke()
+                    redraw()
+                } else {
+                    clearSelection()
+                }
             }
             return
         }
@@ -256,13 +336,10 @@ internal class StrokeSelection(
                     dx = 0.0; dy = 0.0; scale = 1.0
                 }
                 DragMode.SCALE -> {
-                    val deltaX = wx - activeDrag.x0
-                    val deltaY = wy - activeDrag.y0
-                    val w = (activeDrag.bounds.right - activeDrag.bounds.left).coerceAtLeast(1.0)
-                    val h = (activeDrag.bounds.bottom - activeDrag.bounds.top).coerceAtLeast(1.0)
-                    val diag = hypot(w, h)
-                    val proj = (deltaX * (w / diag) + deltaY * (h / diag)) / diag
-                    scale = (1.0 + proj).coerceIn(0.15, 8.0)
+                    val (pivotX, pivotY) = pivotOf(activeDrag)
+                    val startDist = hypot(activeDrag.x0 - pivotX, activeDrag.y0 - pivotY).coerceAtLeast(1.0)
+                    val curDist = hypot(wx - pivotX, wy - pivotY)
+                    scale = (curDist / startDist).coerceIn(0.15, 8.0)
                     dx = 0.0; dy = 0.0; angleRad = 0.0
                 }
                 DragMode.MOVE -> {
@@ -343,14 +420,18 @@ internal class StrokeSelection(
         }
         val baseBounds = LassoSelection.boundsOf(currentStrokes) ?: return
         val activeDrag = drag
-        val l = if (activeDrag != null && activeDrag.mode != DragMode.ROTATE)
-            activeDrag.bounds.left + (baseBounds.left - activeDrag.bounds.left) * scale + dx else baseBounds.left
-        val t = if (activeDrag != null && activeDrag.mode != DragMode.ROTATE)
-            activeDrag.bounds.top + (baseBounds.top - activeDrag.bounds.top) * scale + dy else baseBounds.top
-        val r = if (activeDrag != null && activeDrag.mode != DragMode.ROTATE)
-            activeDrag.bounds.left + (baseBounds.right - activeDrag.bounds.left) * scale + dx else baseBounds.right
-        val b = if (activeDrag != null && activeDrag.mode != DragMode.ROTATE)
-            activeDrag.bounds.top + (baseBounds.bottom - activeDrag.bounds.top) * scale + dy else baseBounds.bottom
+        val (l, t, r, b) = if (activeDrag != null && activeDrag.mode == DragMode.SCALE) {
+            val (px, py) = pivotOf(activeDrag)
+            val nl = px + (baseBounds.left - px) * scale
+            val nt = py + (baseBounds.top - py) * scale
+            val nr = px + (baseBounds.right - px) * scale
+            val nb = py + (baseBounds.bottom - py) * scale
+            listOf(minOf(nl, nr), minOf(nt, nb), maxOf(nl, nr), maxOf(nt, nb))
+        } else if (activeDrag != null && activeDrag.mode == DragMode.MOVE) {
+            listOf(baseBounds.left + dx, baseBounds.top + dy, baseBounds.right + dx, baseBounds.bottom + dy)
+        } else {
+            listOf(baseBounds.left, baseBounds.top, baseBounds.right, baseBounds.bottom)
+        }
         val saved = canvas.save()
         if (activeDrag?.mode == DragMode.ROTATE && angleRad != 0.0) {
             val (cx, cy) = pivotOf(activeDrag)
@@ -371,13 +452,22 @@ internal class StrokeSelection(
         framePaint.strokeWidth = 2f * d
         canvas.drawRect(0f, 0f, w, h, framePaint)
         canvas.drawLine(w * 0.5f, 0f, w * 0.5f, -stem, framePaint)
-        // Corner scale handle (bottom-right) and top rotation handle.
+        // 4 corner scale handles + top rotation handle.
+        val handleR = 8.5f * d
+        val innerR = 5.5f * d
         framePaint.style = Paint.Style.FILL
-        canvas.drawCircle(w, h, 9f * d, framePaint)
-        canvas.drawCircle(w * 0.5f, -stem, 9f * d, framePaint)
+        framePaint.color = Color.BLACK
+        canvas.drawCircle(0f, 0f, handleR, framePaint)
+        canvas.drawCircle(w, 0f, handleR, framePaint)
+        canvas.drawCircle(0f, h, handleR, framePaint)
+        canvas.drawCircle(w, h, handleR, framePaint)
+        canvas.drawCircle(w * 0.5f, -stem, handleR, framePaint)
         framePaint.color = Color.WHITE
-        canvas.drawCircle(w, h, 6f * d, framePaint)
-        canvas.drawCircle(w * 0.5f, -stem, 6f * d, framePaint)
+        canvas.drawCircle(0f, 0f, innerR, framePaint)
+        canvas.drawCircle(w, 0f, innerR, framePaint)
+        canvas.drawCircle(0f, h, innerR, framePaint)
+        canvas.drawCircle(w, h, innerR, framePaint)
+        canvas.drawCircle(w * 0.5f, -stem, innerR, framePaint)
         canvas.restoreToCount(saved)
     }
 }

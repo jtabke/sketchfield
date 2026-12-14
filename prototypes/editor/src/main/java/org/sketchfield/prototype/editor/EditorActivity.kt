@@ -919,6 +919,7 @@ open class EditorActivity : Activity() {
                 if (wasLasso) page.strokeSelection.setEnabled(false)
                 if (wasLasso || page.penStyle != style || page.eraseWithNib || page.partialErase || page.lineTool || page.textTool) {
                     sheet.cancelGesture()
+                    page.clearTextSelection()
                     page.eraseWithNib = false
                     page.partialErase = false
                     page.lineTool = false
@@ -966,6 +967,7 @@ open class EditorActivity : Activity() {
             if (page.imageSelection.enabled) setImageMode(false)
             if (page.strokeSelection.enabled) page.strokeSelection.setEnabled(false)
             sheet.cancelGesture()
+            page.clearTextSelection()
             val turningOn = !page.eraseWithNib && !page.partialErase
             page.eraseWithNib = turningOn
             page.partialErase = false
@@ -989,7 +991,8 @@ open class EditorActivity : Activity() {
         toolLasso.setOnClickListener {
             if (page.imageSelection.enabled) setImageMode(false)
             sheet.cancelGesture()
-            val enable = !page.strokeSelection.enabled
+            page.clearTextSelection()
+            val enable = !page.strokeSelection.enabled || page.strokeSelection.quickSelect
             page.strokeSelection.setEnabled(enable)
             page.eraseWithNib = false
             page.partialErase = false
@@ -1061,7 +1064,8 @@ open class EditorActivity : Activity() {
 
     private fun updateInkStrip() {
         val page = sheet.page
-        val freehand = !page.strokeSelection.enabled && !page.eraseWithNib && !page.partialErase && !page.lineTool && !page.textTool
+        val freehand = (!page.strokeSelection.enabled || page.strokeSelection.quickSelect) &&
+            !page.eraseWithNib && !page.partialErase && !page.lineTool && !page.textTool
         fun View.markActive(active: Boolean) {
             isActivated = active // The monochrome toolbar background draws a selection outline.
             isSelected = active
@@ -1077,7 +1081,7 @@ open class EditorActivity : Activity() {
             button.markActive(page.inkColor == color)
         }
         inkEraser.markActive(page.eraseWithNib || page.partialErase)
-        toolLasso.markActive(page.strokeSelection.enabled)
+        toolLasso.markActive(page.strokeSelection.enabled && !page.strokeSelection.quickSelect)
         toolLine.markActive(page.lineTool)
         toolText.markActive(page.textTool)
         updateSelectionBar()

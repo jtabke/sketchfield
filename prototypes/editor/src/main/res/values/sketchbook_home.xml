@@ -1,0 +1,32 @@
+<resources>
+    <string name="sketchbook_paper_template">Paper template</string>
+    <string name="sketchbook_template_blank">Blank</string>
+    <string name="sketchbook_template_blank_desc">Blank paper</string>
+    <string name="sketchbook_template_dot">Dot</string>
+    <string name="sketchbook_template_square">Square</string>
+    <string name="sketchbook_template_lined">Lined</string>
+    <string name="sketchbook_template_isometric">Isometric</string>
+
+    <string name="sketchbook_home_empty">No sketches yet. Tap + to start a new page.</string>
+    <string name="sketchbook_home_folder_empty">This folder is empty. Tap + to start a sketch here.</string>
+    <string name="sketchbook_home_no_matches">No sketches match your search.</string>
+    <string name="sketchbook_home_create_failed">Could not create the sketch. Try again.</string>
+    <string name="sketchbook_home_list_failed">Could not load your sketchbook. Reopen Sketchfield to try again.</string>
+
+    <style name="SketchbookBrandTitle" parent="SketchbookSupport">
+        <item name="android:textFontWeight">600</item>
+        <item name="android:textSize">20sp</item>
+        <item name="android:textColor">@color/editor_ink</item>
+    </style>
+
+    <style name="SketchbookFolderItem" parent="SketchbookDestination">
+        <item name="android:minHeight">48dp</item>
+        <item name="android:paddingHorizontal">12dp</item>
+        <item name="android:textSize">15sp</item>
+    </style>
+
+    <style name="SketchbookStatus" parent="SketchbookSupport">
+        <item name="android:textSize">14sp</item>
+        <item name="android:textColor">@color/editor_disabled</item>
+    </style>
+</resources>

@@ -3,28 +3,35 @@
     android:layout_height="match_parent"
     android:background="@color/editor_paper"
     android:orientation="vertical"
-    android:padding="12dp">
+    android:paddingHorizontal="16dp"
+    android:paddingTop="8dp"
+    android:paddingBottom="12dp">
 
     <LinearLayout
         android:layout_width="match_parent"
         android:layout_height="wrap_content"
         android:gravity="center_vertical"
         android:orientation="horizontal"
-        android:paddingBottom="6dp">
+        android:paddingBottom="8dp">
 
         <ImageView
-            android:layout_width="48dp"
-            android:layout_height="48dp"
+            android:layout_width="44dp"
+            android:layout_height="44dp"
             android:importantForAccessibility="no"
             android:scaleType="fitCenter"
-            android:scaleX="1.35"
-            android:scaleY="1.35"
+            android:scaleX="1.3"
+            android:scaleY="1.3"
             android:src="@drawable/sketchfield_ink" />
 
-        <Space
+        <TextView
+            style="@style/SketchbookBrandTitle"
             android:layout_width="0dp"
-            android:layout_height="1dp"
-            android:layout_weight="1" />
+            android:layout_height="wrap_content"
+            android:layout_marginStart="8dp"
+            android:layout_weight="1"
+            android:ellipsize="end"
+            android:maxLines="1"
+            android:text="@string/sketchbook" />
 
         <ImageButton
             android:id="@+id/sketchbook_search"
@@ -58,8 +65,8 @@
 
     <View
         android:layout_width="match_parent"
-        android:layout_height="2dp"
-        android:background="@color/editor_ink" />
+        android:layout_height="1dp"
+        android:background="@color/editor_divider" />
 
     <LinearLayout
         android:layout_width="match_parent"
@@ -72,7 +79,8 @@
             android:id="@+id/sketchbook_folder_panel"
             android:layout_width="@dimen/sketchbook_folder_width"
             android:layout_height="match_parent"
-            android:orientation="vertical">
+            android:orientation="vertical"
+            android:paddingTop="4dp">
 
             <LinearLayout
                 android:layout_width="match_parent"
@@ -86,7 +94,8 @@
                     android:layout_height="wrap_content"
                     android:layout_weight="1"
                     android:accessibilityHeading="true"
-                    android:paddingStart="10dp"
+                    android:paddingStart="12dp"
+                    android:paddingEnd="4dp"
                     android:text="@string/sketchbook_folders" />
 
                 <ImageButton
@@ -102,7 +111,10 @@
                 android:layout_width="match_parent"
                 android:layout_height="0dp"
                 android:layout_weight="1"
+                android:clipToPadding="false"
                 android:divider="@null"
+                android:overScrollMode="never"
+                android:paddingTop="4dp"
                 android:scrollbars="none" />
         </LinearLayout>
 
@@ -111,7 +123,7 @@
             android:layout_width="1dp"
             android:layout_height="match_parent"
             android:layout_marginStart="8dp"
-            android:background="@color/editor_ink" />
+            android:background="@color/editor_divider" />
 
         <LinearLayout
             android:id="@+id/sketchbook_content"
@@ -124,7 +136,8 @@
                 android:layout_width="match_parent"
                 android:layout_height="wrap_content"
                 android:gravity="center_vertical"
-                android:orientation="horizontal">
+                android:orientation="horizontal"
+                android:paddingVertical="4dp">
 
                 <ImageButton
                     android:id="@+id/sketchbook_show_folders"
@@ -153,6 +166,8 @@
                     android:accessibilityHeading="true"
                     android:ellipsize="start"
                     android:maxLines="2"
+                    android:paddingStart="4dp"
+                    android:paddingEnd="8dp"
                     android:text="@string/sketchbook_root" />
 
                 <ImageButton
@@ -175,7 +190,7 @@
             <View
                 android:layout_width="match_parent"
                 android:layout_height="1dp"
-                android:background="@color/editor_ink" />
+                android:background="@color/editor_divider" />
 
             <LinearLayout
                 android:id="@+id/sketchbook_search_bar"
@@ -183,6 +198,7 @@
                 android:layout_height="wrap_content"
                 android:gravity="center_vertical"
                 android:orientation="horizontal"
+                android:paddingVertical="4dp"
                 android:visibility="gone">
 
                 <EditText
@@ -199,6 +215,8 @@
                     android:importantForAutofill="no"
                     android:saveEnabled="false"
                     android:fontFamily="@font/geist"
+                    android:textColor="@color/editor_ink"
+                    android:textColorHint="@color/editor_disabled"
                     android:textFontWeight="400"
                     android:textSize="16sp" />
 
@@ -212,19 +230,23 @@
 
             <TextView
                 android:id="@+id/sketchbook_status"
-                style="@style/SketchbookSupport"
+                style="@style/SketchbookStatus"
                 android:layout_width="match_parent"
                 android:layout_height="wrap_content"
                 android:accessibilityLiveRegion="polite"
-                android:paddingVertical="6dp" />
+                android:paddingHorizontal="4dp"
+                android:paddingVertical="12dp" />
 
             <ListView
                 android:id="@+id/sketchbook_list"
                 android:layout_width="match_parent"
                 android:layout_height="0dp"
                 android:layout_weight="1"
-                android:divider="@color/sketchbook_rule"
-                android:dividerHeight="1dp" />
+                android:clipToPadding="false"
+                android:divider="@color/editor_divider"
+                android:dividerHeight="1dp"
+                android:overScrollMode="never"
+                android:scrollbars="none" />
         </LinearLayout>
     </LinearLayout>
 </LinearLayout>

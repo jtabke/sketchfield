@@ -217,8 +217,13 @@ internal class Sketchbook(private val app: EditorApplication) {
         Files.getLastModifiedTime(file).toMillis()
     } catch (_: IOException) { Long.MIN_VALUE }
 
-    fun create(title: String, folder: UUID?, done: (Result<Entry>) -> Unit) = io(done) {
-        publish(title, StrokeDocument().snapshot(), folder = folder)
+    fun create(
+        title: String,
+        folder: UUID?,
+        grid: PaperGrid = PaperGrid.NONE,
+        done: (Result<Entry>) -> Unit,
+    ) = io(done) {
+        publish(title, StrokeDocument().snapshot(), folder = folder, grid = grid)
     }
 
     fun createFolder(title: String, parent: UUID?, done: (Result<Unit>) -> Unit) = changeEntry(done) {

@@ -1,56 +1,64 @@
-<LinearLayout xmlns:android="http://schemas.android.com/apk/res/android"
+<FrameLayout xmlns:android="http://schemas.android.com/apk/res/android"
     android:layout_width="match_parent"
-    android:layout_height="wrap_content"
-    android:baselineAligned="false"
-    android:orientation="horizontal">
-
-    <ImageView
-        android:id="@+id/sketchbook_preview"
-        android:layout_width="96dp"
-        android:layout_height="72dp"
-        android:layout_marginVertical="4dp"
-        android:layout_gravity="center_vertical"
-        android:background="@drawable/sketchbook_preview_frame"
-        android:padding="1dp"
-        android:scaleType="fitCenter"
-        android:importantForAccessibility="no"
-        android:visibility="gone" />
+    android:layout_height="wrap_content">
 
     <LinearLayout
-        android:layout_width="0dp"
+        android:id="@+id/sketchbook_row_card"
+        android:layout_width="match_parent"
         android:layout_height="wrap_content"
-        android:layout_gravity="center_vertical"
-        android:layout_weight="1"
-        android:orientation="vertical">
+        android:baselineAligned="false"
+        android:gravity="center_vertical"
+        android:orientation="horizontal">
 
-        <Button
-            android:id="@+id/sketchbook_open"
-            style="@style/SketchbookDestination"
-            android:layout_width="match_parent"
-            android:layout_height="wrap_content"
-            android:paddingHorizontal="12dp"
-            android:drawablePadding="8dp"
-            android:ellipsize="end"
-            android:maxLines="2" />
-
-        <TextView
-            android:id="@+id/sketchbook_row_path"
-            style="@style/SketchbookSupport"
-            android:layout_width="match_parent"
-            android:layout_height="wrap_content"
+        <ImageView
+            android:id="@+id/sketchbook_preview"
+            android:layout_width="128dp"
+            android:layout_height="92dp"
+            android:layout_gravity="center_vertical"
+            android:layout_marginEnd="12dp"
+            android:background="@drawable/sketchbook_preview_frame"
             android:importantForAccessibility="no"
-            android:paddingHorizontal="12dp"
-            android:paddingBottom="6dp"
-            android:ellipsize="start"
-            android:maxLines="1"
+            android:padding="1dp"
+            android:scaleType="fitCenter"
             android:visibility="gone" />
 
+        <LinearLayout
+            android:layout_width="0dp"
+            android:layout_height="wrap_content"
+            android:layout_gravity="center_vertical"
+            android:layout_weight="1"
+            android:orientation="vertical">
+
+            <Button
+                android:id="@+id/sketchbook_open"
+                style="@style/SketchbookDestination"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:drawablePadding="8dp"
+                android:ellipsize="end"
+                android:maxLines="2"
+                android:paddingHorizontal="10dp" />
+
+            <TextView
+                android:id="@+id/sketchbook_row_path"
+                style="@style/SketchbookSupport"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:ellipsize="start"
+                android:importantForAccessibility="no"
+                android:maxLines="1"
+                android:paddingHorizontal="10dp"
+                android:paddingBottom="6dp"
+                android:textColor="@color/editor_disabled"
+                android:visibility="gone" />
+
+        </LinearLayout>
+
+        <ImageButton
+            android:id="@+id/sketchbook_row_more"
+            style="@style/EditorAction"
+            android:layout_gravity="center_vertical"
+            android:src="@drawable/ic_more" />
+
     </LinearLayout>
-
-    <ImageButton
-        android:id="@+id/sketchbook_row_more"
-        style="@style/EditorAction"
-        android:layout_gravity="center_vertical"
-        android:src="@drawable/ic_more" />
-
-</LinearLayout>
+</FrameLayout>

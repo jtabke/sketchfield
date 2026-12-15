@@ -79,7 +79,7 @@ See the [latency guide](docs/latency.md) and [BOOX pen lab](docs/boox-pen-lab.md
 
 ## Licensing
 
-No project-wide license has been selected yet for original Sketchfield code. The [reuse review](docs/research.md#reuse-and-license-review) is not a grant to distribute third-party SDKs.
+Original Sketchfield code is licensed under the [Apache License, Version 2.0](LICENSE) (see also [NOTICE](NOTICE)). The [reuse review](docs/research.md#reuse-and-license-review) is not a grant to distribute third-party SDKs.
 
 - The Gradle wrapper carries its own [Apache-2.0 license and notices](third_party/gradle/).
 - The UI bundles Geist Sans under its [SIL Open Font License](prototypes/editor/src/main/assets/licenses/geist-OFL.txt).

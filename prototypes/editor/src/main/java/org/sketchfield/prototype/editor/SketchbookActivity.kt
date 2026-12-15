@@ -1123,6 +1123,7 @@ class SketchbookActivity : Activity() {
         }
         dialog.setOnDismissListener { if (naming === dialog) naming = null }
         naming = dialog
+        @Suppress("DEPRECATION") // Keep input modal clear of soft keyboard across API 29-32.
         dialog.window?.setSoftInputMode(
             WindowManager.LayoutParams.SOFT_INPUT_STATE_VISIBLE or
                 WindowManager.LayoutParams.SOFT_INPUT_ADJUST_RESIZE,

@@ -219,6 +219,7 @@ internal object EInkDialogs {
             card,
             ViewGroup.LayoutParams(cardWidth, ViewGroup.LayoutParams.WRAP_CONTENT),
         )
+        @Suppress("DEPRECATION") // Keep modal clear of soft keyboard across API 29-32.
         dialog.window?.apply {
             setBackgroundDrawable(ColorDrawable(Color.TRANSPARENT))
             setDimAmount(0.18f)

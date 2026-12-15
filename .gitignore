@@ -21,6 +21,7 @@ local.properties
 *.hprof
 *.log
 captures/
+host-artifacts/
 
 # Disposable local checkpoint experiment (data, unfinished writes and writer lock).
 *.sf-checkpoint

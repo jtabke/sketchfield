@@ -39,6 +39,42 @@
                 android:src="@drawable/ic_folder"
                 android:tint="@color/editor_ink" />
         </FrameLayout>
+
+        <LinearLayout
+            android:id="@+id/sketchbook_card_badges"
+            android:layout_width="wrap_content"
+            android:layout_height="wrap_content"
+            android:layout_gravity="top|end"
+            android:layout_margin="6dp"
+            android:gravity="center_vertical"
+            android:importantForAccessibility="no"
+            android:orientation="horizontal"
+            android:visibility="gone">
+
+            <ImageView
+                android:id="@+id/sketchbook_card_grid"
+                android:layout_width="22dp"
+                android:layout_height="22dp"
+                android:background="@drawable/editor_pill_background"
+                android:importantForAccessibility="no"
+                android:padding="4dp"
+                android:scaleType="fitCenter"
+                android:tint="@color/editor_ink"
+                android:visibility="gone" />
+
+            <ImageView
+                android:id="@+id/sketchbook_card_pin"
+                android:layout_width="22dp"
+                android:layout_height="22dp"
+                android:layout_marginStart="4dp"
+                android:background="@drawable/editor_pill_background"
+                android:importantForAccessibility="no"
+                android:padding="4dp"
+                android:scaleType="fitCenter"
+                android:src="@drawable/ic_bookmark"
+                android:tint="@color/editor_ink"
+                android:visibility="gone" />
+        </LinearLayout>
     </FrameLayout>
 
     <LinearLayout

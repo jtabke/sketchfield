@@ -1,13 +1,19 @@
 package org.sketchfield.prototype.editor
 
+import android.annotation.SuppressLint
 import android.content.Context
 import android.content.res.ColorStateList
+import android.graphics.Canvas
 import android.graphics.Color
+import android.graphics.Paint
+import android.graphics.Path
+import android.graphics.RectF
 import android.graphics.Typeface
 import android.graphics.drawable.GradientDrawable
 import android.graphics.drawable.StateListDrawable
 import android.text.TextUtils
 import android.view.Gravity
+import android.view.MotionEvent
 import android.view.View
 import android.view.ViewGroup
 import android.widget.Button
@@ -20,6 +26,8 @@ import android.widget.ScrollView
 import android.widget.TextView
 import org.sketchfield.core.canvas.PaperGrid
 import org.sketchfield.core.canvas.ViewBookmark
+import org.sketchfield.core.document.StrokeDocument
+import org.sketchfield.core.ink.InkBounds
 import kotlin.math.roundToInt
 
 /** Canvas view controls anchored to the top zoom badge, with a shield against accidental marks. */
@@ -38,6 +46,9 @@ internal class ViewPopover(private val content: FrameLayout, private val visible
         currentGrid: PaperGrid,
         bookmarks: List<ViewBookmark>,
         canAddBookmark: Boolean,
+        document: StrokeDocument? = null,
+        visibleWorldBounds: (() -> InkBounds?)? = null,
+        onPanToWorld: ((Double, Double) -> Unit)? = null,
         onResetZoom: () -> Unit,
         onFitAll: () -> Unit,
         onToggleRotationLock: (Boolean) -> Unit,
@@ -67,12 +78,28 @@ internal class ViewPopover(private val content: FrameLayout, private val visible
         val ink = context.getColor(R.color.editor_ink)
         val muted = context.getColor(R.color.editor_disabled)
         val dividerColor = context.getColor(R.color.editor_divider)
-        val pad = context.dp(12)
-        val innerWidth = width - 2 * pad
+        val pad = context.dp(14)
 
         val body = LinearLayout(context).apply {
             orientation = LinearLayout.VERTICAL
             setPadding(pad, pad, pad, pad)
+        }
+
+        // 0. Interactive infinite-canvas minimap (tap or drag to jump anywhere on the board).
+        if (document != null && visibleWorldBounds != null && onPanToWorld != null) {
+            val mapHeader = context.sectionHeading(R.string.view_minimap, semibold, ink)
+            body.addView(mapHeader, LinearLayout.LayoutParams(-1, -2))
+            val minimap = CanvasMinimapView(
+                context = context,
+                document = document,
+                visibleWorldBounds = visibleWorldBounds,
+                emptyLabel = context.getString(R.string.view_minimap_empty),
+                onNavigate = onPanToWorld,
+            )
+            body.addView(minimap, LinearLayout.LayoutParams(-1, context.dp(112)).apply {
+                topMargin = context.dp(6)
+                bottomMargin = context.dp(10)
+            })
         }
 
         // 1. View actions row: equal-width Reset 100% and Fit all pills.
@@ -131,95 +158,77 @@ internal class ViewPopover(private val content: FrameLayout, private val visible
         // 3. Hairline divider.
         body.addView(context.hairline(dividerColor), dividerParams(context))
 
-        // 4. Paper grid section.
+        // 4. Paper grid section — 5 equal visual icon tiles matching New Sketch modal.
         body.addView(context.sectionHeading(R.string.paper_grid, semibold, ink), LinearLayout.LayoutParams(-1, -2))
         var selectedGrid = currentGrid
+        data class GridChoice(val grid: PaperGrid, val shortLabel: Int, val fullLabel: Int, val icon: Int)
         val gridChoices = listOf(
-            Triple(PaperGrid.NONE, R.string.grid_none, R.string.grid_none),
-            Triple(PaperGrid.DOTS, R.string.view_grid_dots, R.string.grid_dots),
-            Triple(PaperGrid.SQUARE, R.string.view_grid_square, R.string.grid_square),
-            Triple(PaperGrid.LINED, R.string.view_grid_lined, R.string.grid_lined),
-            Triple(PaperGrid.ISOMETRIC, R.string.view_grid_iso, R.string.grid_isometric),
+            GridChoice(PaperGrid.NONE, R.string.grid_none, R.string.grid_none, R.drawable.ic_template_blank),
+            GridChoice(PaperGrid.DOTS, R.string.view_grid_dots, R.string.grid_dots, R.drawable.ic_template_dot),
+            GridChoice(PaperGrid.SQUARE, R.string.view_grid_square, R.string.grid_square, R.drawable.ic_template_square),
+            GridChoice(PaperGrid.LINED, R.string.view_grid_lined, R.string.grid_lined, R.drawable.ic_template_lined),
+            GridChoice(PaperGrid.ISOMETRIC, R.string.view_grid_iso, R.string.grid_isometric, R.drawable.ic_template_isometric),
         )
-        val pillHeight = context.dp(38)
-        val pillGap = context.dp(6)
-        val gridButtons = mutableListOf<Pair<PaperGrid, Button>>()
+        val tileHeight = context.dp(54)
+        val tileGap = context.dp(6)
+        val iconSize = context.dp(18)
+        val iconTint = ColorStateList.valueOf(ink)
+        val gridTiles = mutableListOf<Triple<PaperGrid, LinearLayout, TextView>>()
         fun updateGridSelection() {
-            for ((grid, button) in gridButtons) {
+            for ((grid, tile, labelView) in gridTiles) {
                 val active = grid == selectedGrid
-                button.isActivated = active
-                button.isSelected = active
-                button.typeface = if (active) semibold else regular
+                tile.isActivated = active
+                tile.isSelected = active
+                labelView.typeface = if (active) semibold else regular
             }
         }
-        for ((grid, shortLabel, fullLabel) in gridChoices) {
-            val button = Button(context).apply {
-                text = context.getText(shortLabel)
-                contentDescription = context.getText(fullLabel)
-                tooltipText = contentDescription
-                textSize = 13f
-                isAllCaps = false
+        val gridRow = LinearLayout(context).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            isBaselineAligned = false
+        }
+        gridChoices.forEachIndexed { index, choice ->
+            val icon = ImageView(context).apply {
+                setImageResource(choice.icon)
+                imageTintList = iconTint
+                scaleType = ImageView.ScaleType.FIT_CENTER
+                importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO
+            }
+            val labelView = TextView(context).apply {
+                text = context.getText(choice.shortLabel)
+                textSize = 11.5f
+                typeface = regular
+                setTextColor(ink)
                 maxLines = 1
                 includeFontPadding = false
                 gravity = Gravity.CENTER
-                minWidth = 0
-                minHeight = 0
-                stateListAnimator = null
-                elevation = 0f
-                setTextColor(ink)
+            }
+            val tile = LinearLayout(context).apply {
+                orientation = LinearLayout.VERTICAL
+                gravity = Gravity.CENTER
+                contentDescription = context.getText(choice.fullLabel)
+                tooltipText = contentDescription
+                isClickable = true
+                isFocusable = true
                 background = context.gridPillBackground()
-                setPadding(context.dp(8), 0, context.dp(8), 0)
+                setPadding(context.dp(2), context.dp(6), context.dp(2), context.dp(6))
+                addView(icon, LinearLayout.LayoutParams(iconSize, iconSize))
+                addView(labelView, LinearLayout.LayoutParams(-2, -2).apply { topMargin = context.dp(5) })
                 setOnClickListener {
-                    if (selectedGrid != grid) {
-                        selectedGrid = grid
+                    if (selectedGrid != choice.grid) {
+                        selectedGrid = choice.grid
                         updateGridSelection()
-                        onSelectGrid(grid)
+                        onSelectGrid(choice.grid)
                     }
                 }
             }
-            gridButtons += grid to button
+            gridTiles += Triple(choice.grid, tile, labelView)
+            gridRow.addView(tile, LinearLayout.LayoutParams(0, tileHeight, 1f).apply {
+                if (index > 0) marginStart = tileGap
+            })
         }
         updateGridSelection()
-
-        val unspecWidth = View.MeasureSpec.makeMeasureSpec(0, View.MeasureSpec.UNSPECIFIED)
-        val exactHeight = View.MeasureSpec.makeMeasureSpec(pillHeight, View.MeasureSpec.EXACTLY)
-        var maxPillWidth = 0
-        for ((_, button) in gridButtons) {
-            button.measure(unspecWidth, exactHeight)
-            if (button.measuredWidth > maxPillWidth) maxPillWidth = button.measuredWidth
-        }
-        val gridContainer = LinearLayout(context).apply { orientation = LinearLayout.VERTICAL }
-        val fitsEqualSingleRow = maxPillWidth * gridButtons.size + pillGap * (gridButtons.size - 1) <= innerWidth
-        if (fitsEqualSingleRow) {
-            val row = LinearLayout(context).apply { orientation = LinearLayout.HORIZONTAL }
-            gridButtons.forEachIndexed { index, (_, button) ->
-                row.addView(button, LinearLayout.LayoutParams(0, pillHeight, 1f).apply {
-                    if (index > 0) marginStart = pillGap
-                })
-            }
-            gridContainer.addView(row, LinearLayout.LayoutParams(-1, -2))
-        } else {
-            var currentRow = LinearLayout(context).apply { orientation = LinearLayout.HORIZONTAL }
-            var currentRowWidth = 0
-            gridContainer.addView(currentRow, LinearLayout.LayoutParams(-1, -2))
-            for ((_, button) in gridButtons) {
-                val pillWidth = button.measuredWidth
-                val needed = if (currentRow.childCount == 0) pillWidth else pillGap + pillWidth
-                if (currentRow.childCount > 0 && currentRowWidth + needed > innerWidth) {
-                    currentRow = LinearLayout(context).apply { orientation = LinearLayout.HORIZONTAL }
-                    currentRowWidth = 0
-                    gridContainer.addView(currentRow, LinearLayout.LayoutParams(-1, -2).apply {
-                        topMargin = pillGap
-                    })
-                }
-                val startMargin = if (currentRow.childCount == 0) 0 else pillGap
-                currentRow.addView(button, LinearLayout.LayoutParams(-2, pillHeight).apply {
-                    marginStart = startMargin
-                })
-                currentRowWidth += startMargin + pillWidth
-            }
-        }
-        body.addView(gridContainer, LinearLayout.LayoutParams(-1, -2).apply { topMargin = context.dp(8) })
+        body.addView(gridRow, LinearLayout.LayoutParams(-1, -2).apply { topMargin = context.dp(8) })
 
         // 5. Hairline divider.
         body.addView(context.hairline(dividerColor), dividerParams(context))
@@ -255,11 +264,7 @@ internal class ViewPopover(private val content: FrameLayout, private val visible
         val panel = ScrollView(context).apply {
             isClickable = true // Space inside the panel is not an outside tap.
             overScrollMode = View.OVER_SCROLL_NEVER
-            background = GradientDrawable().apply {
-                setColor(Color.WHITE)
-                setStroke(context.dp(1), ink)
-                cornerRadius = context.dp(8).toFloat()
-            }
+            setBackgroundResource(R.drawable.eink_dialog_background)
             addView(body)
         }
 
@@ -443,7 +448,7 @@ internal class ViewPopover(private val content: FrameLayout, private val visible
     }
 
     private fun Context.gridPillBackground(): StateListDrawable {
-        val radius = dp(14).toFloat()
+        val radius = dp(10).toFloat()
         val ink = getColor(R.color.editor_ink)
         val paper = getColor(R.color.editor_paper)
         val divider = getColor(R.color.editor_divider)
@@ -466,6 +471,187 @@ internal class ViewPopover(private val content: FrameLayout, private val visible
             addState(intArrayOf(android.R.attr.state_focused), shape(paper, stroke2, ink))
             addState(intArrayOf(android.R.attr.state_activated), shape(activeFill, stroke15, ink))
             addState(intArrayOf(), shape(paper, stroke1, divider))
+        }
+    }
+}
+
+/** Interactive miniature overview of the infinite canvas; tap or drag to jump viewport center. */
+private class CanvasMinimapView(
+    context: Context,
+    private val document: StrokeDocument,
+    private val visibleWorldBounds: () -> InkBounds?,
+    private val emptyLabel: String,
+    private val onNavigate: (Double, Double) -> Unit,
+) : View(context) {
+    private val density = resources.displayMetrics.density
+    private val pad = 8f * density
+    private val strokePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        style = Paint.Style.STROKE
+        strokeCap = Paint.Cap.ROUND
+        strokeJoin = Paint.Join.ROUND
+        strokeWidth = 1.4f * density
+    }
+    private val boxFillPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        style = Paint.Style.FILL
+        color = Color.argb(26, 23, 23, 23)
+    }
+    private val boxStrokePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        style = Paint.Style.STROKE
+        color = Color.rgb(23, 23, 23)
+        strokeWidth = 1.6f * density
+    }
+    private val itemPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        style = Paint.Style.STROKE
+        color = Color.rgb(110, 110, 110)
+        strokeWidth = 1f * density
+    }
+    private val emptyPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        color = context.getColor(R.color.editor_disabled)
+        textSize = 12f * density
+        textAlign = Paint.Align.CENTER
+    }
+    private val path = Path()
+
+    // Cached transform from the most recent draw so touch-to-world mapping is exact.
+    private var mapWorldLeft = 0.0
+    private var mapWorldTop = 0.0
+    private var mapScale = 1.0
+    private var mapOffsetX = 0f
+    private var mapOffsetY = 0f
+    private var hasTransform = false
+
+    init {
+        isClickable = true
+        isFocusable = true
+        contentDescription = context.getText(R.string.view_minimap)
+        background = GradientDrawable().apply {
+            shape = GradientDrawable.RECTANGLE
+            cornerRadius = 8f * density
+            setColor(context.getColor(R.color.editor_surface_subtle))
+            setStroke((1f * density).roundToInt().coerceAtLeast(1), context.getColor(R.color.editor_divider))
+        }
+    }
+
+    @SuppressLint("ClickableViewAccessibility")
+    override fun onTouchEvent(event: MotionEvent): Boolean {
+        if (!hasTransform) return super.onTouchEvent(event)
+        when (event.actionMasked) {
+            MotionEvent.ACTION_DOWN, MotionEvent.ACTION_MOVE -> {
+                parent?.requestDisallowInterceptTouchEvent(true)
+                val wx = mapWorldLeft + (event.x - mapOffsetX) / mapScale
+                val wy = mapWorldTop + (event.y - mapOffsetY) / mapScale
+                if (wx.isFinite() && wy.isFinite()) {
+                    onNavigate(wx, wy)
+                    invalidate()
+                }
+                return true
+            }
+            MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
+                parent?.requestDisallowInterceptTouchEvent(false)
+                return true
+            }
+        }
+        return super.onTouchEvent(event)
+    }
+
+    override fun onDraw(canvas: Canvas) {
+        val w = width.toFloat()
+        val h = height.toFloat()
+        if (w <= pad * 2f || h <= pad * 2f) return
+        val scene = document.sceneBounds()
+        val viewport = visibleWorldBounds()
+        val combined = when {
+            scene != null && viewport != null -> scene.union(viewport)
+            scene != null -> scene
+            viewport != null -> viewport
+            else -> null
+        }
+        if (combined == null) {
+            hasTransform = false
+            val fm = emptyPaint.fontMetrics
+            canvas.drawText(emptyLabel, w * 0.5f, h * 0.5f - (fm.ascent + fm.descent) * 0.5f, emptyPaint)
+            return
+        }
+
+        val worldW = (combined.right - combined.left).coerceAtLeast(1.0)
+        val worldH = (combined.bottom - combined.top).coerceAtLeast(1.0)
+        val marginW = worldW * 0.12
+        val marginH = worldH * 0.12
+        val left = combined.left - marginW
+        val top = combined.top - marginH
+        val spanW = worldW + marginW * 2.0
+        val spanH = worldH + marginH * 2.0
+
+        val innerW = (w - pad * 2f).toDouble()
+        val innerH = (h - pad * 2f).toDouble()
+        val scale = minOf(innerW / spanW, innerH / spanH)
+        val offsetX = pad + ((innerW - spanW * scale) * 0.5).toFloat()
+        val offsetY = pad + ((innerH - spanH * scale) * 0.5).toFloat()
+        mapWorldLeft = left
+        mapWorldTop = top
+        mapScale = scale
+        mapOffsetX = offsetX
+        mapOffsetY = offsetY
+        hasTransform = true
+
+        fun toX(wx: Double) = offsetX + ((wx - left) * scale).toFloat()
+        fun toY(wy: Double) = offsetY + ((wy - top) * scale).toFloat()
+
+        if (scene == null) {
+            val fm = emptyPaint.fontMetrics
+            canvas.drawText(emptyLabel, w * 0.5f, h * 0.5f - (fm.ascent + fm.descent) * 0.5f, emptyPaint)
+        } else {
+            val visibleLayers = document.layers.filter { it.visible }.mapTo(HashSet()) { it.id }
+            // Render images & text boxes subtly first.
+            for (img in document.images) {
+                if (img.layerId !in visibleLayers) continue
+                val b = img.bounds
+                canvas.drawRect(toX(b.left), toY(b.top), toX(b.right), toY(b.bottom), itemPaint)
+            }
+            for (txt in document.visibleTexts(scene.left, scene.top, scene.right, scene.bottom)) {
+                val b = txt.inkBounds
+                canvas.drawRect(toX(b.left), toY(b.top), toX(b.right), toY(b.bottom), itemPaint)
+            }
+            // Subsample strokes so even dense canvases draw in ~1-2ms.
+            val strokes = document.visibleStrokesIn(scene.left, scene.top, scene.right, scene.bottom)
+            for (stroke in strokes) {
+                val samples = stroke.samples
+                if (samples.isEmpty()) continue
+                val step = (samples.size / 18).coerceAtLeast(1)
+                strokePaint.color = (0xFF shl 24) or stroke.color.rgb
+                path.rewind()
+                var moved = false
+                var i = 0
+                while (i < samples.size) {
+                    val s = samples[i]
+                    val sx = toX(s.x)
+                    val sy = toY(s.y)
+                    if (!moved || (i > 0 && (i - 1) in stroke.breaks)) {
+                        path.moveTo(sx, sy)
+                        moved = true
+                    } else {
+                        path.lineTo(sx, sy)
+                    }
+                    i += step
+                }
+                val last = samples.last()
+                if (samples.size > 1 && (samples.size - 2) !in stroke.breaks) {
+                    path.lineTo(toX(last.x), toY(last.y))
+                }
+                canvas.drawPath(path, strokePaint)
+            }
+        }
+
+        if (viewport != null) {
+            val vr = RectF(
+                toX(viewport.left).coerceIn(2f, w - 2f),
+                toY(viewport.top).coerceIn(2f, h - 2f),
+                toX(viewport.right).coerceIn(2f, w - 2f),
+                toY(viewport.bottom).coerceIn(2f, h - 2f),
+            )
+            val corner = 3f * density
+            canvas.drawRoundRect(vr, corner, corner, boxFillPaint)
+            canvas.drawRoundRect(vr, corner, corner, boxStrokePaint)
         }
     }
 }

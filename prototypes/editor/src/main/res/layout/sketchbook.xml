@@ -37,9 +37,8 @@
             android:id="@+id/sketchbook_search"
             style="@style/EditorAction"
             android:contentDescription="@string/sketchbook_search"
-            android:tooltipText="@string/sketchbook_search"
             android:src="@drawable/ic_search"
-            android:visibility="gone" />
+            android:tooltipText="@string/sketchbook_search" />
 
         <ImageButton
             android:id="@+id/sketchbook_sort"
@@ -240,6 +239,51 @@
                 android:accessibilityLiveRegion="polite"
                 android:paddingHorizontal="4dp"
                 android:paddingVertical="12dp" />
+
+            <LinearLayout
+                android:id="@+id/sketchbook_empty_panel"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:layout_marginTop="24dp"
+                android:gravity="center_horizontal"
+                android:orientation="vertical"
+                android:padding="28dp"
+                android:visibility="gone">
+
+                <ImageView
+                    android:layout_width="48dp"
+                    android:layout_height="48dp"
+                    android:importantForAccessibility="no"
+                    android:scaleType="fitCenter"
+                    android:src="@drawable/sketchfield_ink" />
+
+                <TextView
+                    android:layout_width="wrap_content"
+                    android:layout_height="wrap_content"
+                    android:layout_marginTop="14dp"
+                    android:fontFamily="@font/geist"
+                    android:text="@string/sketchbook_empty_title"
+                    android:textColor="@color/editor_ink"
+                    android:textFontWeight="600"
+                    android:textSize="17sp" />
+
+                <Button
+                    android:id="@+id/sketchbook_empty_create"
+                    android:layout_width="wrap_content"
+                    android:layout_height="wrap_content"
+                    android:layout_marginTop="16dp"
+                    android:background="@drawable/eink_pill_primary"
+                    android:fontFamily="@font/geist"
+                    android:minHeight="48dp"
+                    android:paddingHorizontal="22dp"
+                    android:paddingVertical="10dp"
+                    android:stateListAnimator="@null"
+                    android:text="@string/sketchbook_empty_cta"
+                    android:textAllCaps="false"
+                    android:textColor="@color/editor_paper"
+                    android:textFontWeight="600"
+                    android:textSize="14sp" />
+            </LinearLayout>
 
             <ListView
                 android:id="@+id/sketchbook_list"

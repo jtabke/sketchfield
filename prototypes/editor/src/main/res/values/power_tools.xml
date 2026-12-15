@@ -35,4 +35,18 @@
     <string name="menu_section_export">Export</string>
     <string name="export_svg_short">Vector SVG</string>
     <string name="export_pdf_short">View PDF</string>
+    <string name="gesture_undone">Undone</string>
+    <string name="gesture_redone">Redone</string>
+    <string name="shape_snapped_notice">Shape snapped</string>
+    <string name="shape_keep_raw">Keep raw</string>
+    <string name="offscreen_back_to_drawing">%1$s Back to drawing</string>
+    <string name="view_minimap">Canvas map</string>
+    <string name="view_minimap_empty">Draw to see map</string>
+    <string name="editor_rename_hint">Rename sketch</string>
+    <string name="sketchbook_time_just_now">Just now</string>
+    <string name="sketchbook_time_minutes">%1$dm ago</string>
+    <string name="sketchbook_time_hours">%1$dh ago</string>
+    <string name="sketchbook_time_yesterday">Yesterday</string>
+    <string name="sketchbook_empty_title">No drawings yet</string>
+    <string name="sketchbook_empty_cta">New sketch</string>
 </resources>

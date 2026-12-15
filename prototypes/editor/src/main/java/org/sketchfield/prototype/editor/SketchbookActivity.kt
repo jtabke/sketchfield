@@ -30,6 +30,9 @@ import android.widget.ImageView
 import android.widget.LinearLayout
 import android.widget.ListView
 import android.widget.TextView
+import java.text.SimpleDateFormat
+import java.util.Date
+import java.util.Locale
 import java.util.UUID
 import kotlin.math.roundToInt
 import org.sketchfield.core.canvas.PaperGrid
@@ -53,6 +56,8 @@ class SketchbookActivity : Activity() {
     private lateinit var grid: GridView
     private val activeList: AbsListView get() = if (previewMode) grid else list
     private lateinit var status: TextView
+    private lateinit var emptyPanel: View
+    private lateinit var emptyCreate: View
     private lateinit var location: TextView
     private lateinit var up: View
     private val viewPrefs by lazy { getSharedPreferences("sketchbook-view", MODE_PRIVATE) }
@@ -100,6 +105,10 @@ class SketchbookActivity : Activity() {
         list = findViewById(R.id.sketchbook_list)
         grid = findViewById(R.id.sketchbook_grid)
         status = findViewById(R.id.sketchbook_status)
+        emptyPanel = findViewById(R.id.sketchbook_empty_panel)
+        emptyCreate = findViewById<View>(R.id.sketchbook_empty_create).apply {
+            setOnClickListener { newSketch.performClick() }
+        }
         location = findViewById(R.id.sketchbook_location)
         up = findViewById<View>(R.id.sketchbook_up).apply { setOnClickListener { goUp() } }
         folder = savedInstanceState?.getString("folder")?.let(Sketchbook::parseId)
@@ -261,12 +270,12 @@ class SketchbookActivity : Activity() {
     }
 
     private fun updateSearchUi() {
-        search.visibility = if (allDrawings && !searching) View.VISIBLE else View.GONE
-        searchBar.visibility = if (allDrawings && searching) View.VISIBLE else View.GONE
+        search.visibility = if (!searching) View.VISIBLE else View.GONE
+        searchBar.visibility = if (searching) View.VISIBLE else View.GONE
     }
 
     private fun openSearch() {
-        if (!ready || !allDrawings || searching) return
+        if (!ready || searching) return
         beforeSearch = captureList()
         searching = true
         updateSearchUi()
@@ -367,6 +376,7 @@ class SketchbookActivity : Activity() {
             folder == null -> R.string.sketchbook_empty
             else -> R.string.sketchbook_home_folder_empty
         })
+        emptyPanel.visibility = if (value.rows.isEmpty() && !filtered) View.VISIBLE else View.GONE
         bindList(value.rows, listAnchor)
         listAnchor = null
         allowActions(true)
@@ -474,10 +484,12 @@ class SketchbookActivity : Activity() {
     private fun showStatus(label: Int?) {
         status.text = label?.let(::getText)
         status.visibility = if (label == null) View.GONE else View.VISIBLE
+        if (::emptyPanel.isInitialized) emptyPanel.visibility = View.GONE
     }
 
     private fun allowActions(enabled: Boolean, allowTyping: Boolean = false) {
         ready = enabled
+        if (::emptyCreate.isInitialized) emptyCreate.isEnabled = enabled
         searchInput.isEnabled = enabled || allowTyping
         closeSearchButton.isEnabled = searchInput.isEnabled
         if (!searchInput.isEnabled) searchInput.removeCallbacks(applySearch)
@@ -631,6 +643,7 @@ class SketchbookActivity : Activity() {
                 card.setOnClickListener { openFolderIfReady() }
                 card.setOnLongClickListener { openFolderMenu() }
                 row.findViewById<View>(R.id.sketchbook_folder_frame)?.visibility = View.VISIBLE
+                row.findViewById<View>(R.id.sketchbook_card_badges)?.visibility = View.GONE
             }
             row.findViewById<Button>(R.id.sketchbook_open).apply {
                 text = item.title
@@ -664,16 +677,32 @@ class SketchbookActivity : Activity() {
                 previews.request(entry) { bitmap ->
                     if (image.tag == entry && previewMode) image.setImageBitmap(bitmap)
                 }
+                val showGrid = item.paperGrid != PaperGrid.NONE
+                val showPin = item.pinned
+                row.findViewById<View>(R.id.sketchbook_card_badges)?.visibility =
+                    if (showGrid || showPin) View.VISIBLE else View.GONE
+                row.findViewById<ImageView>(R.id.sketchbook_card_grid)?.apply {
+                    visibility = if (showGrid) View.VISIBLE else View.GONE
+                    if (showGrid) setImageResource(paperTemplateIcon(item.paperGrid))
+                }
+                row.findViewById<View>(R.id.sketchbook_card_pin)?.visibility =
+                    if (showPin) View.VISIBLE else View.GONE
             }
             val place = if (allDrawings) item.folder?.let { listing?.path(it) }
                 ?: getString(R.string.sketchbook_root) else null
-            val subtitle = if (allDrawings && groupByProject) listing?.let {
+            val pathText = if (allDrawings && groupByProject) listing?.let {
                 it.path(item.folder, excluding = it.project(item.folder)).takeIf(String::isNotEmpty)
             } else place
-            if (subtitle != null) row.findViewById<TextView>(R.id.sketchbook_row_path).apply {
-                text = subtitle
-                visibility = View.VISIBLE
-                if (!gridMode) setOnClickListener { openIfReady() }
+            val timeText = formatRelativeTime(item.inkModifiedAt)
+            val subtitle = listOfNotNull(pathText, timeText).joinToString(" \u00B7 ").takeIf(String::isNotEmpty)
+            row.findViewById<TextView>(R.id.sketchbook_row_path).apply {
+                if (subtitle != null) {
+                    text = subtitle
+                    visibility = View.VISIBLE
+                    if (!gridMode) setOnClickListener { openIfReady() }
+                } else {
+                    visibility = View.GONE
+                }
             }
             row.findViewById<Button>(R.id.sketchbook_open).apply {
                 text = if (item.pinned) getString(R.string.sketchbook_pinned_title, entry.title) else entry.title
@@ -1150,6 +1179,18 @@ class SketchbookActivity : Activity() {
                 showStatus(R.string.sketchbook_home_create_failed)
                 allowActions(true)
             }
+        }
+    }
+
+    private fun formatRelativeTime(epochMs: Long): String? {
+        if (epochMs <= 0L) return null
+        val diff = System.currentTimeMillis() - epochMs
+        return when {
+            diff < 60_000L -> getString(R.string.sketchbook_time_just_now)
+            diff < 3_600_000L -> getString(R.string.sketchbook_time_minutes, (diff / 60_000L).coerceAtLeast(1L))
+            diff < 86_400_000L -> getString(R.string.sketchbook_time_hours, (diff / 3_600_000L).coerceAtLeast(1L))
+            diff < 172_800_000L -> getString(R.string.sketchbook_time_yesterday)
+            else -> SimpleDateFormat("MMM d", Locale.getDefault()).format(Date(epochMs))
         }
     }
 

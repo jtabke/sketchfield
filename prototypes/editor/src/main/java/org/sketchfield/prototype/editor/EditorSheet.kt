@@ -33,6 +33,8 @@ internal class EditorSheet(context: Context, attrs: AttributeSet) : FrameLayout(
     private var navOverlay: FrameLayout? = null
     private var navImage: ImageView? = null
     private var navOverlayActive = false
+    internal var onStylusHover: ((MotionEvent, Boolean) -> Unit)? = null
+    internal var onStylusTouchStart: (() -> Unit)? = null
 
     init {
         setWillNotDraw(false)
@@ -167,10 +169,16 @@ internal class EditorSheet(context: Context, attrs: AttributeSet) : FrameLayout(
     }
 
     @SuppressLint("ClickableViewAccessibility") // Continuous input; toolbar actions are Buttons.
-    override fun onTouchEvent(event: MotionEvent) = fastInk?.touch(event) ?: page.touch(event)
+    override fun onTouchEvent(event: MotionEvent): Boolean {
+        if (event.actionMasked == MotionEvent.ACTION_DOWN || event.actionMasked == MotionEvent.ACTION_POINTER_DOWN) {
+            onStylusTouchStart?.invoke()
+        }
+        return fastInk?.touch(event) ?: page.touch(event)
+    }
 
     override fun onHoverEvent(event: MotionEvent): Boolean {
         fastInk?.hover(event)
+        onStylusHover?.invoke(event, fastInk?.androidOnly != false)
         return super.onHoverEvent(event)
     }
 

@@ -11,11 +11,12 @@ import android.view.MotionEvent
 import android.view.View
 import android.view.ViewConfiguration
 import org.sketchfield.prototype.editor.InkStageTimings.Stage.VECTOR_REPLAY
+import kotlin.math.PI
+import kotlin.math.abs
+import kotlin.math.atan2
 import kotlin.math.hypot
 import kotlin.math.roundToInt
 import org.sketchfield.core.canvas.PaperGrid
-import org.sketchfield.core.canvas.ThreeFingerDoubleTap
-import org.sketchfield.core.canvas.TwoFingerDoubleTap
 import org.sketchfield.core.geometry.LassoSelection
 import org.sketchfield.core.ink.ShapeInk
 import org.sketchfield.core.ink.BasicPen
@@ -163,11 +164,27 @@ internal class EditorPage(private val view: View, val redraw: () -> Unit) {
     private var shape: List<StrokeSample>? = null
     private var holdPoint: StrokeSample? = null
     private val slop = ViewConfiguration.get(view.context).scaledTouchSlop.toFloat()
-    private val taps = TwoFingerDoubleTap(slop, ViewConfiguration.get(view.context).scaledDoubleTapSlop.toFloat(),
-        ViewConfiguration.getDoubleTapTimeout())
-    private val redoTaps = ThreeFingerDoubleTap(slop, ViewConfiguration.get(view.context).scaledDoubleTapSlop.toFloat(),
-        ViewConfiguration.getDoubleTapTimeout())
     private val fingers = HashMap<Int, Pair<Float, Float>>(3)
+    private var multiTapActive = false
+    private var multiTapStartTime = 0L
+    private var multiTapMaxPointers = 0
+    private var multiTapMoved = false
+    private var cachedBoundsDoc: StrokeDocument? = null
+    private var cachedBoundsRev = Long.MIN_VALUE
+    private var cachedBoundsLayers: Any? = null
+    private var cachedSceneBounds: InkBounds? = null
+    private val lineBadgeBgPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        style = Paint.Style.FILL
+        color = Color.WHITE
+    }
+    private val lineBadgeStrokePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        style = Paint.Style.STROKE
+        color = Color.rgb(23, 23, 23)
+    }
+    private val lineBadgeTextPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        color = Color.rgb(23, 23, 23)
+        textAlign = Paint.Align.CENTER
+    }
     private val hold = Runnable {
         if (drawingShape && hasPenContact && live.size in 5..4096) {
             val previous = if (canRepairDraft()) draftBounds() else null
@@ -197,6 +214,7 @@ internal class EditorPage(private val view: View, val redraw: () -> Unit) {
     var redrawDamage: ((InkBounds) -> Unit)? = null
     var canRepairDraft: () -> Boolean = { false }
     var onShapeRecognized: (() -> Unit)? = null
+    var onShapeCommitted: ((Long) -> Unit)? = null
     var onNavigationChanged: ((Boolean) -> Unit)? = null
     var onViewportChanged: (() -> Unit)? = null
     var captureCachedScene: ((Canvas, Int, Int) -> Boolean)? = null
@@ -263,13 +281,71 @@ internal class EditorPage(private val view: View, val redraw: () -> Unit) {
         return true
     }
 
+    fun sceneBoundsCached(): InkBounds? {
+        val doc = document ?: return null
+        if (doc === cachedBoundsDoc && doc.revision == cachedBoundsRev && doc.layers === cachedBoundsLayers) {
+            return cachedSceneBounds
+        }
+        val b = doc.sceneBounds()
+        cachedBoundsDoc = doc
+        cachedBoundsRev = doc.revision
+        cachedBoundsLayers = doc.layers
+        cachedSceneBounds = b
+        return b
+    }
+
+    /**
+     * Returns a directional arrow ("↑", "↗", ..., "↖") when the document has visible marks
+     * completely outside the current viewport, or null when marks are visible or the sheet is blank.
+     */
+    fun offscreenArrow(): String? {
+        if (!hasSheetArea) return null
+        val ink = sceneBoundsCached() ?: return null
+        val visible = camera.worldBounds(0.0, 0.0, view.width.toDouble(), view.height.toDouble())
+        if (ink.intersects(visible.left, visible.top, visible.right, visible.bottom)) return null
+        val targetWorldX = (ink.left + ink.right) * 0.5
+        val targetWorldY = (ink.top + ink.bottom) * 0.5
+        val vx = camera.viewX(targetWorldX, targetWorldY)
+        val vy = camera.viewY(targetWorldY, targetWorldX)
+        val dx = vx - view.width * 0.5f
+        val dy = vy - view.height * 0.5f
+        if (!dx.isFinite() || !dy.isFinite()) return "\u2191"
+        val deg = ((atan2(dy.toDouble(), dx.toDouble()) * 180.0 / PI) + 360.0) % 360.0
+        val sector = (((deg + 22.5) % 360.0) / 45.0).toInt().coerceIn(0, 7)
+        return when (sector) {
+            0 -> "\u2192" // →
+            1 -> "\u2198" // ↘
+            2 -> "\u2193" // ↓
+            3 -> "\u2199" // ↙
+            4 -> "\u2190" // ←
+            5 -> "\u2196" // ↖
+            6 -> "\u2191" // ↑
+            else -> "\u2197" // ↗
+        }
+    }
+
+    /** Pan the viewport center directly to a world coordinate (used by the interactive minimap). */
+    fun panToWorld(wx: Double, wy: Double): Boolean {
+        if (penId != MotionEvent.INVALID_POINTER_ID || !hasSheetArea || !wx.isFinite() || !wy.isFinite()) return false
+        val current = camera.center(view.width, view.height)
+        if (camera.restoreCenter(current.copy(x = wx, y = wy), view.width, view.height)) {
+            endNavigation(redrawNow = true)
+            cancelMultiTap()
+            navigation.cancel()
+            onViewportChanged?.invoke()
+            redraw()
+            return true
+        }
+        return false
+    }
+
     fun resetZoomTo100(): Boolean {
         if (penId != MotionEvent.INVALID_POINTER_ID || !hasSheetArea) return false
         val current = camera.center(view.width, view.height)
         if (current.scale == 1.0 && current.angle == 0.0) return false
         if (camera.restoreCenter(current.copy(scale = 1.0, angle = 0.0), view.width, view.height)) {
             endNavigation(redrawNow = true)
-            taps.cancel()
+            cancelMultiTap()
             navigation.cancel()
             onViewportChanged?.invoke()
             redraw()
@@ -284,11 +360,17 @@ internal class EditorPage(private val view: View, val redraw: () -> Unit) {
         val ink = document?.sceneBounds()
         if (camera.fitInk(ink, view.paddingLeft, view.paddingTop, view.width - view.paddingRight, view.height - view.paddingBottom)) {
             endNavigation(redrawNow = true)
-            taps.cancel()
+            cancelMultiTap()
             navigation.cancel() // Do not bridge a resting pair's old centroid across this camera change.
             onViewportChanged?.invoke()
             redraw()
         }
+    }
+
+    private fun cancelMultiTap() {
+        multiTapActive = false
+        multiTapMaxPointers = 0
+        multiTapMoved = false
     }
 
     fun cancelGesture() {
@@ -309,8 +391,7 @@ internal class EditorPage(private val view: View, val redraw: () -> Unit) {
         drawingLine = false
         drawingShape = false
         if (!keepTap) {
-            taps.cancel()
-            redoTaps.cancel()
+            cancelMultiTap()
         }
         fingers.clear()
         front?.finish()
@@ -473,8 +554,8 @@ internal class EditorPage(private val view: View, val redraw: () -> Unit) {
 
         val canceledUp = up && Build.VERSION.SDK_INT >= 33 && event.flags and MotionEvent.FLAG_CANCELED != 0
         if (penId == MotionEvent.INVALID_POINTER_ID) {
-            if (canceledUp) { navigation.cancel(); taps.cancel(); redoTaps.cancel() }
-            else if (!taps.pending && !redoTaps.pending) navigate(event)
+            if (canceledUp) { navigation.cancel(); cancelMultiTap() }
+            else if (!multiTapActive || multiTapMoved) navigate(event)
             else if (action == MotionEvent.ACTION_POINTER_DOWN) navigate(event) // Seed the pair without moving.
             return true
         }
@@ -522,6 +603,7 @@ internal class EditorPage(private val view: View, val redraw: () -> Unit) {
                     if (committedShape) {
                         // Full redraw guarantees no residual pixels from the raw freehand preview remain.
                         redraw()
+                        onShapeCommitted?.invoke(doc.revision)
                     } else if (!retained) {
                         previous?.let(::repaint) // The final endpoint may move away from the last preview.
                         redrawEdit(before)
@@ -886,47 +968,58 @@ internal class EditorPage(private val view: View, val redraw: () -> Unit) {
     private fun trackTaps(event: MotionEvent) {
         val i = event.actionIndex
         val action = event.actionMasked
-        if (event.pointerCount > 3 || (0 until event.pointerCount).any {
+        val density = view.resources.displayMetrics.density
+        val palmRejected = (0 until event.pointerCount).any { idx ->
+            val major = event.getTouchMajor(idx)
+            major > 0f && major >= 48f * density
+        }
+        if (event.pointerCount > 3 || palmRejected || (0 until event.pointerCount).any {
                 event.getToolType(it) != MotionEvent.TOOL_TYPE_FINGER
             } || (Build.VERSION.SDK_INT >= 33 && event.flags and MotionEvent.FLAG_CANCELED != 0)) {
-            taps.cancel()
-            redoTaps.cancel()
+            cancelMultiTap()
             return
         }
-        if (event.pointerCount > 2) taps.cancel()
+        val moveLimit = slop * 1.4f
         if (action == MotionEvent.ACTION_DOWN) {
-            if (undoGesture != null) taps.begin(event.eventTime, event.getX(i), event.getY(i))
-            if (redoGesture != null) redoTaps.begin(event.eventTime, event.getX(i), event.getY(i))
+            fingers.clear()
+            val afterStylus = event.eventTime - lastStylusUpTime >= 220L
+            multiTapActive = afterStylus && !navPreview.isActive
+            multiTapStartTime = event.eventTime
+            multiTapMaxPointers = 1
+            multiTapMoved = false
             fingers[event.getPointerId(i)] = event.getX(i) to event.getY(i)
         } else if (action == MotionEvent.ACTION_POINTER_DOWN) {
-            if (event.pointerCount == 2 && undoGesture != null) taps.join(event.eventTime)
-            if (redoGesture != null) redoTaps.join(event.eventTime)
             fingers[event.getPointerId(i)] = event.getX(i) to event.getY(i)
-        }
-        if (!taps.pending && !redoTaps.pending) return
-        for (j in 0 until event.pointerCount) {
-            val (x, y) = fingers[event.getPointerId(j)] ?: continue
-            val outsideUndo = !taps.inside(event.getX(j), event.getY(j), x, y) ||
-                (0 until event.historySize).any { h ->
-                    !taps.inside(event.getHistoricalX(j, h), event.getHistoricalY(j, h), x, y)
+            if (multiTapActive) {
+                if (event.eventTime - multiTapStartTime > 200L) {
+                    cancelMultiTap()
+                } else {
+                    multiTapMaxPointers = maxOf(multiTapMaxPointers, event.pointerCount)
                 }
-            if (outsideUndo) {
-                taps.move(false)
-                redoTaps.move(false)
             }
         }
-        if (action == MotionEvent.ACTION_POINTER_UP) {
-            taps.leave(event.eventTime)
-            redoTaps.leave(event.eventTime)
+        if (!multiTapActive) return
+        for (j in 0 until event.pointerCount) {
+            val (x, y) = fingers[event.getPointerId(j)] ?: continue
+            val drifted = hypot((event.getX(j) - x).toDouble(), (event.getY(j) - y).toDouble()) > moveLimit ||
+                (0 until event.historySize).any { h ->
+                    hypot((event.getHistoricalX(j, h) - x).toDouble(), (event.getHistoricalY(j, h) - y).toDouble()) > moveLimit
+                }
+            if (drifted) {
+                multiTapMoved = true
+                multiTapActive = false
+                return
+            }
         }
         if (action == MotionEvent.ACTION_UP) {
             navigation.clearPair()
-            if (redoTaps.end(event.eventTime)) {
-                taps.cancel()
-                redoGesture?.invoke()
-            } else if (taps.end(event.eventTime)) {
-                redoTaps.cancel()
-                undoGesture?.invoke()
+            val elapsed = event.eventTime - multiTapStartTime
+            val pointers = multiTapMaxPointers
+            val valid = multiTapActive && !multiTapMoved && !navPreview.isActive && elapsed in 0L..320L
+            cancelMultiTap()
+            if (valid) {
+                if (pointers == 3) redoGesture?.invoke()
+                else if (pointers == 2) undoGesture?.invoke()
             }
         }
     }
@@ -937,6 +1030,7 @@ internal class EditorPage(private val view: View, val redraw: () -> Unit) {
         if (navigatingGesture) {
             navigatingGesture = false
             onNavigationChanged?.invoke(false)
+            onViewportChanged?.invoke()
         }
         return settled
     }
@@ -1104,9 +1198,57 @@ internal class EditorPage(private val view: View, val redraw: () -> Unit) {
         if (stillPending) {
             val cached = hasTranslucentDraft && drawTranslucentDraft(canvas)
             if (!cached) pen.draw(canvas, draft(), draftSize, style = draftStyle, color = draftColor, widthScale = draftWidthScale)
+            if (drawingLine && live.size >= 2) drawLineReadoutBadge(canvas)
         }
         if (imageSelection.enabled) imageSelection.draw(canvas, document)
         if (strokeSelection.enabled) strokeSelection.draw(canvas, document)
         if (selectedTextId != null) drawSelectedTextFrame(canvas, document)
+    }
+
+    private fun drawLineReadoutBadge(canvas: Canvas) {
+        val pts = draft()
+        if (pts.size < 2) return
+        val a = pts.first()
+        val b = pts.last()
+        val x0 = camera.viewX(a.x, a.y)
+        val y0 = camera.viewY(a.y, a.x)
+        val x1 = camera.viewX(b.x, b.y)
+        val y1 = camera.viewY(b.y, b.x)
+        val dx = x1 - x0
+        val dy = y1 - y0
+        val viewLen = hypot(dx.toDouble(), dy.toDouble())
+        val d = view.resources.displayMetrics.density
+        if (viewLen < 24.0 * d) return
+
+        val worldLen = hypot(b.x - a.x, b.y - a.y).roundToInt()
+        val rawDeg = (-atan2(dy.toDouble(), dx.toDouble()) * 180.0 / PI + 360.0) % 180.0
+        val deg = rawDeg.roundToInt().let { if (it == 180) 0 else it }
+        val snapped = angleSnap && (deg % 15 == 0 || abs(rawDeg - deg) < 0.35 && deg % 15 == 0)
+        val label = if (snapped) "${deg}\u00B0 \u00B7 ${worldLen}px" else "${deg}\u00B0 \u00B7 ${worldLen}"
+
+        lineBadgeTextPaint.textSize = 11.5f * d
+        lineBadgeTextPaint.isFakeBoldText = snapped
+        lineBadgeStrokePaint.strokeWidth = (if (snapped) 1.5f else 1f) * d
+        val textW = lineBadgeTextPaint.measureText(label)
+        val padH = 9f * d
+        val pillW = textW + padH * 2f
+        val pillH = 24f * d
+
+        val mx = (x0 + x1) * 0.5f
+        val my = (y0 + y1) * 0.5f
+        // Offset perpendicular to line so the badge never covers the active stroke.
+        val nx = (-dy / viewLen).toFloat()
+        val ny = (dx / viewLen).toFloat()
+        val offset = 24f * d
+        val preferUp = if (ny <= 0f) 1f else -1f
+        val cx = (mx + nx * offset * preferUp).coerceIn(pillW * 0.5f + 8f * d, (view.width - pillW * 0.5f - 8f * d).coerceAtLeast(pillW * 0.5f))
+        val cy = (my + ny * offset * preferUp).coerceIn(pillH * 0.5f + 8f * d, (view.height - pillH * 0.5f - 8f * d).coerceAtLeast(pillH * 0.5f))
+        val rect = RectF(cx - pillW * 0.5f, cy - pillH * 0.5f, cx + pillW * 0.5f, cy + pillH * 0.5f)
+        val r = pillH * 0.5f
+        canvas.drawRoundRect(rect, r, r, lineBadgeBgPaint)
+        canvas.drawRoundRect(rect, r, r, lineBadgeStrokePaint)
+        val fm = lineBadgeTextPaint.fontMetrics
+        val baseline = cy - (fm.ascent + fm.descent) * 0.5f
+        canvas.drawText(label, cx, baseline, lineBadgeTextPaint)
     }
 }

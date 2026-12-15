@@ -42,7 +42,13 @@ internal class Sketchbook(private val app: EditorApplication) {
     enum class Order { NAME_ASC, NAME_DESC, RECENT }
     sealed interface Item
     data class Entry(val id: UUID, val title: String, val storage: Storage)
-    data class Row(val entry: Entry, val pinned: Boolean, val folder: UUID?, val inkModifiedAt: Long) : Item
+    data class Row(
+        val entry: Entry,
+        val pinned: Boolean,
+        val folder: UUID?,
+        val inkModifiedAt: Long,
+        val paperGrid: PaperGrid = PaperGrid.NONE,
+    ) : Item
     data class ProjectHeading(val folder: UUID?) : Item
     data class Listing(val folder: UUID?, val allDrawings: Boolean, val folders: Map<UUID, SketchFolders.Folder>,
         val rows: List<Item>) {
@@ -166,8 +172,7 @@ internal class Sketchbook(private val app: EditorApplication) {
         }
         val current = if (allDrawings) null else requested?.takeIf { it in folders }
         val scope = Listing(current, allDrawings, folders, emptyList())
-        val terms = if (allDrawings) query.lowercase(Locale.ROOT).split(Regex("[/\\s]+")).filter { it.isNotEmpty() }
-            else emptyList()
+        val terms = query.lowercase(Locale.ROOT).split(Regex("[/\\s]+")).filter { it.isNotEmpty() }
         val paths = hashMapOf<UUID?, String>()
         val names = Collator.getInstance()
         val byName = compareBy<Row, String>(names) { it.entry.title }
@@ -191,16 +196,17 @@ internal class Sketchbook(private val app: EditorApplication) {
                         val title = entry.title.lowercase(Locale.ROOT)
                         if (!terms.all { it in title || it in path }) return@mapNotNull null
                     }
-                    val stamp = if (order == Order.RECENT) inkModifiedAt(directory.resolve(entry.storage.dataFile))
-                        else Long.MIN_VALUE
-                    Row(entry, Files.isRegularFile(directory.resolve(PINNED)), folder, stamp)
+                    val stamp = inkModifiedAt(directory.resolve(entry.storage.dataFile))
+                    val grid = readPaperGrid(directory)
+                    Row(entry, Files.isRegularFile(directory.resolve(PINNED)), folder, stamp, grid)
                 } catch (_: NoSuchFileException) {
                     null // An interrupted New or Restore never published a title.
                 }
             }.sortedWith(compareByDescending<Row> { it.pinned }.then(ordering).thenBy { it.entry.id })
         }
-        val children = if (allDrawings) emptyList() else folders.values.filter { it.parent == current }
-            .sortedWith(compareBy(names) { it.title })
+        val children = if (allDrawings) emptyList() else folders.values.filter { folder ->
+            folder.parent == current && (terms.isEmpty() || terms.all { it in folder.title.lowercase(Locale.ROOT) })
+        }.sortedWith(compareBy(names) { it.title })
         val listing = scope.copy(rows = children + sketches)
         if (!allDrawings || !groupByProject) listing else {
             // groupBy preserves the selected order inside each project, including its pins.
@@ -263,10 +269,27 @@ internal class Sketchbook(private val app: EditorApplication) {
     // A paused editor can still own a picker, and a transfer can outlive its editor.
     // Keep their fixed Entry valid until release and transfer completion.
     fun rename(entry: Entry, title: String, done: (Result<Unit>) -> Unit): Boolean = changeEntry(done) {
+        writeTitleAtomically(entry, title)
+    }
+
+    /** Safely rename the currently open named sketch in place without disrupting its live data session. */
+    fun renameActive(entry: Entry, title: String, done: (Result<String>) -> Unit): Boolean {
+        if (active?.entry?.id != entry.id || app.backups.busy || changingEntry) return false
+        val valid = validTitle(title) ?: return false
+        changingEntry = true
+        io({ result ->
+            changingEntry = false
+            done(result)
+        }) {
+            writeTitleAtomically(entry, valid)
+            valid
+        }
+        return true
+    }
+
+    private fun writeTitleAtomically(entry: Entry, title: String) {
         require(validTitle(title) == title)
         val directory = publishedDirectory(entry)
-        if (title == entry.title) return@changeEntry
-        // A previous interrupted write may have left a stage. Only the title is published.
         val target = directory.resolve(entry.storage.titleFile)
         val stage = directory.resolve("${entry.storage.titleFile}.pending")
         try {

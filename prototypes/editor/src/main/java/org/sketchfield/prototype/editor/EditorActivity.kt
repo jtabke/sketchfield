@@ -79,9 +79,23 @@ open class EditorActivity : Activity() {
     private lateinit var selectionDelete: View
     private lateinit var selectionDone: View
     private lateinit var sheetHost: FrameLayout
+    private lateinit var hoverCursor: HoverCursorView
     private lateinit var modeHintChip: TextView
-    private lateinit var toastPill: TextView
-    private val hideToastPill = Runnable { if (::toastPill.isInitialized) toastPill.visibility = View.GONE }
+    private lateinit var offscreenReturnPill: TextView
+    private lateinit var toastPill: LinearLayout
+    private lateinit var toastText: TextView
+    private lateinit var toastDivider: View
+    private lateinit var toastAction: TextView
+    private val hideToastPill = Runnable {
+        if (::toastPill.isInitialized) {
+            toastPill.visibility = View.GONE
+            toastDivider.visibility = View.GONE
+            toastAction.visibility = View.GONE
+            toastAction.setOnClickListener(null)
+        }
+    }
+    private var currentTitle: String? = null
+    private var lastOffscreenArrow: String? = null
     private lateinit var floatingSelectionPill: LinearLayout
     private lateinit var floatingEdit: TextView
     private lateinit var floatingDup: TextView
@@ -146,8 +160,14 @@ open class EditorActivity : Activity() {
         selectionDelete = findViewById(R.id.selection_delete)
         selectionDone = findViewById(R.id.selection_done)
         sheetHost = findViewById(R.id.sheet_host)
+        hoverCursor = findViewById(R.id.hover_cursor)
         modeHintChip = findViewById(R.id.mode_hint_chip)
+        offscreenReturnPill = findViewById(R.id.offscreen_return_pill)
+        offscreenReturnPill.setOnClickListener { sheet.overview() }
         toastPill = findViewById(R.id.editor_toast_pill)
+        toastText = findViewById(R.id.editor_toast_text)
+        toastDivider = findViewById(R.id.editor_toast_divider)
+        toastAction = findViewById(R.id.editor_toast_action)
         floatingSelectionPill = findViewById(R.id.floating_selection_pill)
         floatingEdit = findViewById(R.id.floating_edit)
         floatingDup = findViewById(R.id.floating_dup)
@@ -182,11 +202,64 @@ open class EditorActivity : Activity() {
                 toolPreferences.getInt(STYLUS_BUTTON, EditorPage.StylusButtonAction.ERASER.wire),
             )
             sheet.page.recognizeShapes = savedInstanceState?.getBoolean(SHAPE_HOLD) == true
-            sheet.page.undoGesture = { history(StrokeDocument::undo) }
-            sheet.page.redoGesture = { history(StrokeDocument::redo) }
+            sheet.page.undoGesture = {
+                if (attachment?.document?.canUndo == true) {
+                    history(StrokeDocument::undo)
+                    showNotice(R.string.gesture_undone, 1100L)
+                }
+            }
+            sheet.page.redoGesture = {
+                if (attachment?.document?.canRedo == true) {
+                    history(StrokeDocument::redo)
+                    showNotice(R.string.gesture_redone, 1100L)
+                }
+            }
+            sheet.page.onShapeCommitted = { rev ->
+                showActionNotice(
+                    text = getString(R.string.shape_snapped_notice),
+                    actionLabel = getString(R.string.shape_keep_raw),
+                    durationMs = 4000L,
+                ) {
+                    if (attachment?.document?.revision == rev) {
+                        history(StrokeDocument::undo)
+                    }
+                }
+            }
             sheet.page.onToolModeChanged = ::updateInkStrip
             sheet.page.onTextTapped = ::showTextLabelDialog
-            toolbar.showNamedTitle(it.title, sheet.page.eraseWithNib)
+            currentTitle = savedInstanceState?.getString(CURRENT_TITLE) ?: it.title
+            toolbar.showNamedTitle(currentTitle ?: it.title, sheet.page.eraseWithNib)
+            val activeEntry = it
+            findViewById<TextView>(R.id.sheet_title).apply {
+                setBackgroundResource(R.drawable.editor_action_background)
+                tooltipText = getText(R.string.editor_rename_hint)
+                setOnClickListener { promptRenameActive(activeEntry) }
+            }
+            (sheet as? EditorSheet)?.let { editorSheet ->
+                editorSheet.onStylusTouchStart = { hoverCursor.clear() }
+                editorSheet.onStylusHover = { event, androidOnly ->
+                    val p = sheet.page
+                    val nonRawTool = p.eraseWithNib || p.partialErase || p.lineTool || p.textTool || p.strokeSelection.enabled
+                    val allowHover = androidOnly || nonRawTool
+                    if (!allowHover || p.hasPenContact || p.isNavigating) {
+                        hoverCursor.clear()
+                    } else {
+                        val toolType = event.getToolType(0)
+                        val isEraser = p.eraseWithNib || toolType == MotionEvent.TOOL_TYPE_ERASER
+                        val isPartial = p.partialErase
+                        val style = when {
+                            isPartial -> HoverCursorView.Style.PARTIAL_ERASER
+                            isEraser -> HoverCursorView.Style.ERASER
+                            else -> HoverCursorView.Style.PRECISION
+                        }
+                        val radiusPx = when (style) {
+                            HoverCursorView.Style.ERASER, HoverCursorView.Style.PARTIAL_ERASER -> 11f * resources.displayMetrics.density
+                            else -> 6f * resources.displayMetrics.density
+                        }
+                        hoverCursor.update(event, style, radiusPx)
+                    }
+                }
+            }
             backToBook.visibility = View.VISIBLE
             backToBook.setOnClickListener { returnToSketchbook() }
             viewPopover = ViewPopover(findViewById<FrameLayout>(android.R.id.content), sheet::menuVisible)
@@ -210,9 +283,11 @@ open class EditorActivity : Activity() {
             sheet.page.onViewportChanged = {
                 updateZoomBadge()
                 updateFloatingSelectionPill()
+                updateOffscreenReturnPill()
             }
             sheet.page.strokeSelection.onSelectionChanged = ::updateSelectionBar
             updateZoomBadge()
+            updateOffscreenReturnPill()
             if (savedInstanceState?.getBoolean(FOCUS_MODE) == true) setFocusMode(true)
             // Recovery can finish before the first layout. If so, finish opening at the
             // first usable sheet size, before its drawing or input is enabled.
@@ -600,11 +675,58 @@ open class EditorActivity : Activity() {
             .apply()
     }
 
+    private fun promptRenameActive(sketch: Sketchbook.Entry) {
+        val current = currentTitle ?: sketch.title
+        val input = EInkDialogs.styleInput(this, EditText(this)).apply {
+            hint = getText(R.string.sketchbook_name)
+            setSingleLine(true)
+            setText(current)
+            setSelection(length())
+            filters = arrayOf(android.text.InputFilter.LengthFilter(Sketchbook.TITLE_LIMIT))
+        }
+        sheet.menuVisible(true)
+        var dialogRef: android.app.Dialog? = null
+        val dialog = EInkDialogs.show(
+            context = this,
+            title = getString(R.string.sketchbook_rename_title),
+            contentView = input,
+            positiveText = getString(R.string.sketchbook_rename),
+            dismissOnPositive = false,
+            onPositive = {
+                val valid = Sketchbook.validTitle(input.text.toString())
+                if (valid == null) {
+                    input.error = getString(R.string.sketchbook_name_required)
+                } else if (valid == current) {
+                    dialogRef?.dismiss()
+                } else {
+                    val started = app.sketchbook.renameActive(sketch, valid) { result ->
+                        if (isFinishing || isDestroyed) return@renameActive
+                        result.onSuccess { updated ->
+                            currentTitle = updated
+                            toolbar.showNamedTitle(updated, sheet.page.eraseWithNib)
+                            showNotice(updated, 1500L)
+                        }.onFailure {
+                            showNotice(R.string.sketchbook_rename_failed)
+                        }
+                    }
+                    if (started) dialogRef?.dismiss() else showNotice(R.string.sketchbook_busy)
+                }
+            },
+            negativeText = getString(android.R.string.cancel),
+        )
+        dialogRef = dialog
+        dialog.window?.setSoftInputMode(WindowManager.LayoutParams.SOFT_INPUT_STATE_VISIBLE)
+        dialog.setOnDismissListener { sheet.menuVisible(false) }
+        input.requestFocus()
+        input.selectAll()
+    }
+
     private fun showViewPopover(anchor: View, sketch: Sketchbook.Entry) {
         if (!::viewPopover.isInitialized) return
         val page = sheet.page
         val pct = (page.camera.scale * 100.0).roundToInt().coerceAtLeast(1)
         val bookmarks = app.sketchbook.bookmarks(sketch)
+        val sheetView = findViewById<View>(R.id.sheet)
         viewPopover.show(
             from = anchor,
             zoomPercent = pct,
@@ -613,6 +735,16 @@ open class EditorActivity : Activity() {
             currentGrid = page.paperGrid,
             bookmarks = bookmarks,
             canAddBookmark = bookmarks.size < ViewBookmarks.MAX_COUNT,
+            document = page.document,
+            visibleWorldBounds = {
+                if (sheetView.width > 0 && sheetView.height > 0) {
+                    page.camera.worldBounds(0.0, 0.0, sheetView.width.toDouble(), sheetView.height.toDouble())
+                } else null
+            },
+            onPanToWorld = { wx, wy ->
+                sheet.cancelGesture()
+                page.panToWorld(wx, wy)
+            },
             onResetZoom = {
                 sheet.cancelGesture()
                 page.resetZoomTo100()
@@ -691,6 +823,19 @@ open class EditorActivity : Activity() {
         zoomBadge.text = getString(R.string.editor_zoom_percent, pct)
         zoomBadge.contentDescription = getString(R.string.editor_zoom_reset_hint, pct)
         zoomBadge.tooltipText = zoomBadge.contentDescription
+    }
+
+    private fun updateOffscreenReturnPill() {
+        if (!::offscreenReturnPill.isInitialized || namedSketch == null) return
+        val arrow = if (sheet.page.isNavigating || sheet.page.hasPenContact) null else sheet.page.offscreenArrow()
+        if (arrow == lastOffscreenArrow && (arrow != null) == (offscreenReturnPill.visibility == View.VISIBLE)) return
+        lastOffscreenArrow = arrow
+        if (arrow == null) {
+            offscreenReturnPill.visibility = View.GONE
+        } else {
+            offscreenReturnPill.text = getString(R.string.offscreen_back_to_drawing, arrow)
+            offscreenReturnPill.visibility = View.VISIBLE
+        }
     }
 
     private fun pasteFromClipboard() {
@@ -1329,7 +1474,31 @@ open class EditorActivity : Activity() {
             return
         }
         toastPill.removeCallbacks(hideToastPill)
-        toastPill.text = text
+        toastText.text = text
+        toastDivider.visibility = View.GONE
+        toastAction.visibility = View.GONE
+        toastAction.setOnClickListener(null)
+        toastPill.visibility = View.VISIBLE
+        toastPill.postDelayed(hideToastPill, durationMs)
+    }
+
+    private fun showActionNotice(
+        text: CharSequence,
+        actionLabel: CharSequence,
+        durationMs: Long = 3800L,
+        onAction: () -> Unit,
+    ) {
+        if (!::toastPill.isInitialized) return
+        toastPill.removeCallbacks(hideToastPill)
+        toastText.text = text
+        toastDivider.visibility = View.VISIBLE
+        toastAction.text = actionLabel
+        toastAction.visibility = View.VISIBLE
+        toastAction.setOnClickListener {
+            toastPill.removeCallbacks(hideToastPill)
+            hideToastPill.run()
+            onAction()
+        }
         toastPill.visibility = View.VISIBLE
         toastPill.postDelayed(hideToastPill, durationMs)
     }
@@ -1481,6 +1650,7 @@ open class EditorActivity : Activity() {
             outState.putBoolean(PARTIAL_ERASE, sheet.page.partialErase)
             outState.putBoolean(SHAPE_HOLD, sheet.page.recognizeShapes)
             outState.putBoolean(FOCUS_MODE, focusMode)
+            currentTitle?.let { outState.putString(CURRENT_TITLE, it) }
         }
         outState.putInt("picker", picker)
         outState.putLong("imageLayer", imageLayer)
@@ -1594,6 +1764,7 @@ open class EditorActivity : Activity() {
         updateLayersBadge()
         updateSelectionBar()
         updateZoomBadge()
+        updateOffscreenReturnPill()
         toolbar.display(if (document != null && doc == null) Status.OPENING else editor.status)
         if (pendingImage != null && (doc != null || editor.status == Status.OPEN_FAILED)) {
             // Session refresh can run inside attach or edit. Finish on the next owner turn.
@@ -1652,9 +1823,10 @@ open class EditorActivity : Activity() {
     }
 
     override fun onPause() {
+        if (::hoverCursor.isInitialized) hoverCursor.clear()
         if (::toastPill.isInitialized) {
             toastPill.removeCallbacks(hideToastPill)
-            toastPill.visibility = View.GONE
+            hideToastPill.run()
         }
         activeMenu?.dismiss()
         activeMenu = null
@@ -1680,6 +1852,7 @@ open class EditorActivity : Activity() {
 
     private companion object {
         const val NIB_ERASER = "eraseWithNib"
+        const val CURRENT_TITLE = "currentTitle"
         const val LINE_TOOL = "lineTool"
         const val PARTIAL_ERASE = "partialErase"
         const val PEN_SIZE = "penSize"

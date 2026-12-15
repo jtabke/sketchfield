@@ -4,7 +4,6 @@ import android.content.Context
 import android.content.res.ColorStateList
 import android.graphics.Color
 import android.graphics.Rect
-import android.graphics.Typeface
 import android.graphics.drawable.ColorDrawable
 import android.graphics.drawable.GradientDrawable
 import android.text.TextPaint
@@ -172,11 +171,10 @@ internal class EInkMenu private constructor(private val popup: PopupWindow) {
             build: Builder.() -> Unit,
         ): EInkMenu {
             val rootEntries = Builder(context).apply(build).entries.toList()
-            val geist = context.resources.getFont(R.font.geist)
-            val regular = Typeface.create(geist, 400, false)
-            val medium = Typeface.create(geist, 500, false)
-            val semibold = Typeface.create(geist, 600, false)
-            val bold = Typeface.create(geist, 700, false)
+            val regular = EInkTheme.regular(context)
+            val medium = EInkTheme.medium(context)
+            val semibold = EInkTheme.semibold(context)
+            val bold = EInkTheme.bold(context)
             val ink = context.getColor(R.color.editor_ink)
             val muted = context.getColor(R.color.editor_disabled)
             val subtleBg = context.getColor(R.color.editor_surface_subtle)

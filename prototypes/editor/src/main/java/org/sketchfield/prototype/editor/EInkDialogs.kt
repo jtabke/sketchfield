@@ -23,8 +23,7 @@ import kotlin.math.roundToInt
 internal object EInkDialogs {
     /** Style an EditText with Sketchfield's crisp rounded E Ink input frame. */
     fun styleInput(context: Context, input: EditText, multiline: Boolean = false): EditText = input.apply {
-        val geist = context.resources.getFont(R.font.geist)
-        typeface = Typeface.create(geist, 400, false)
+        typeface = EInkTheme.regular(context)
         textSize = 15.5f
         setTextColor(context.getColor(R.color.editor_ink))
         setHintTextColor(context.getColor(R.color.editor_disabled))
@@ -54,10 +53,9 @@ internal object EInkDialogs {
         dialog.setCancelable(cancelable)
         dialog.setCanceledOnTouchOutside(cancelable)
 
-        val geist = context.resources.getFont(R.font.geist)
-        val regular = Typeface.create(geist, 400, false)
-        val semibold = Typeface.create(geist, 600, false)
-        val bold = Typeface.create(geist, 700, false)
+        val regular = EInkTheme.regular(context)
+        val semibold = EInkTheme.semibold(context)
+        val bold = EInkTheme.bold(context)
         val ink = context.getColor(R.color.editor_ink)
         val paper = context.getColor(R.color.editor_paper)
         val muted = context.getColor(R.color.editor_disabled)
@@ -236,8 +234,7 @@ internal object EInkDialogs {
         items: List<CharSequence>,
         onSelected: (index: Int) -> Unit,
     ): Dialog {
-        val geist = context.resources.getFont(R.font.geist)
-        val regular = Typeface.create(geist, 400, false)
+        val regular = EInkTheme.regular(context)
         val ink = context.getColor(R.color.editor_ink)
         val dividerColor = context.getColor(R.color.editor_divider)
         val dividerHeight = context.dp(1).coerceAtLeast(1)

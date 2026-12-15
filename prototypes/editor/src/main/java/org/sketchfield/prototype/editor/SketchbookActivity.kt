@@ -5,11 +5,7 @@ import android.app.Dialog
 import android.content.ActivityNotFoundException
 import android.content.Context
 import android.content.Intent
-import android.content.res.ColorStateList
-import android.graphics.Typeface
 import android.graphics.drawable.ColorDrawable
-import android.graphics.drawable.GradientDrawable
-import android.graphics.drawable.StateListDrawable
 import android.os.Bundle
 import android.text.Editable
 import android.text.InputFilter
@@ -65,8 +61,8 @@ class SketchbookActivity : Activity() {
     private var previewMode = true
     private var shelfVisible = false
     private val wide get() = resources.configuration.screenWidthDp >= 600
-    private val regular by lazy { Typeface.create(resources.getFont(R.font.geist), 400, false) }
-    private val semibold by lazy { Typeface.create(resources.getFont(R.font.geist), 600, false) }
+    private val regular get() = EInkTheme.regular(this)
+    private val semibold get() = EInkTheme.semibold(this)
     private var folder: UUID? = null
     private var allDrawings = false
     private var searching = false
@@ -683,7 +679,7 @@ class SketchbookActivity : Activity() {
                     if (showGrid || showPin) View.VISIBLE else View.GONE
                 row.findViewById<ImageView>(R.id.sketchbook_card_grid)?.apply {
                     visibility = if (showGrid) View.VISIBLE else View.GONE
-                    if (showGrid) setImageResource(paperTemplateIcon(item.paperGrid))
+                    if (showGrid) setImageResource(PaperTemplatePicker.iconRes(item.paperGrid))
                 }
                 row.findViewById<View>(R.id.sketchbook_card_pin)?.visibility =
                     if (showPin) View.VISIBLE else View.GONE
@@ -912,62 +908,8 @@ class SketchbookActivity : Activity() {
         return PaperGrid.entries.firstOrNull { it.name == saved } ?: PaperGrid.NONE
     }
 
-    private fun paperTemplateLabel(grid: PaperGrid): Int = when (grid) {
-        PaperGrid.NONE -> R.string.sketchbook_template_blank
-        PaperGrid.DOTS -> R.string.sketchbook_template_dot
-        PaperGrid.SQUARE -> R.string.sketchbook_template_square
-        PaperGrid.LINED -> R.string.sketchbook_template_lined
-        PaperGrid.ISOMETRIC -> R.string.sketchbook_template_isometric
-    }
-
-    private fun paperTemplateDescription(grid: PaperGrid): Int = when (grid) {
-        PaperGrid.NONE -> R.string.sketchbook_template_blank_desc
-        PaperGrid.DOTS -> R.string.grid_dots
-        PaperGrid.SQUARE -> R.string.grid_square
-        PaperGrid.LINED -> R.string.grid_lined
-        PaperGrid.ISOMETRIC -> R.string.grid_isometric
-    }
-
-    private fun paperTemplateIcon(grid: PaperGrid): Int = when (grid) {
-        PaperGrid.NONE -> R.drawable.ic_template_blank
-        PaperGrid.DOTS -> R.drawable.ic_template_dot
-        PaperGrid.SQUARE -> R.drawable.ic_template_square
-        PaperGrid.LINED -> R.drawable.ic_template_lined
-        PaperGrid.ISOMETRIC -> R.drawable.ic_template_isometric
-    }
-
-    private fun templatePillBackground(): StateListDrawable {
-        val radius = dp(10).toFloat()
-        val ink = getColor(R.color.editor_ink)
-        val paper = getColor(R.color.editor_paper)
-        val divider = getColor(R.color.editor_divider)
-        val pressed = getColor(R.color.editor_pressed)
-        val activeFill = getColor(R.color.editor_active_fill)
-        val stroke1 = dp(1).coerceAtLeast(1)
-        val stroke15 = (resources.displayMetrics.density * 1.5f).roundToInt().coerceAtLeast(1)
-        val stroke2 = dp(2).coerceAtLeast(1)
-
-        fun shape(fill: Int, strokeWidth: Int, strokeColor: Int) = GradientDrawable().apply {
-            shape = GradientDrawable.RECTANGLE
-            setColor(fill)
-            setStroke(strokeWidth, strokeColor)
-            cornerRadius = radius
-        }
-
-        return StateListDrawable().apply {
-            addState(intArrayOf(android.R.attr.state_pressed), shape(pressed, stroke15, ink))
-            addState(intArrayOf(android.R.attr.state_focused, android.R.attr.state_activated), shape(activeFill, stroke2, ink))
-            addState(intArrayOf(android.R.attr.state_focused), shape(paper, stroke2, ink))
-            addState(intArrayOf(android.R.attr.state_activated), shape(activeFill, stroke15, ink))
-            addState(intArrayOf(), shape(paper, stroke1, divider))
-        }
-    }
-
     private fun buildPaperTemplatePicker(initial: PaperGrid, onSelect: (PaperGrid) -> Unit): View {
-        val ink = getColor(R.color.editor_ink)
         val muted = getColor(R.color.editor_disabled)
-        var selected = initial
-
         val container = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
         }
@@ -982,77 +924,13 @@ class SketchbookActivity : Activity() {
             LinearLayout.LayoutParams.MATCH_PARENT,
             LinearLayout.LayoutParams.WRAP_CONTENT,
         ).apply { bottomMargin = dp(10) })
-
-        val row = LinearLayout(this).apply {
-            orientation = LinearLayout.HORIZONTAL
-            gravity = Gravity.CENTER_VERTICAL
-            isBaselineAligned = false
-        }
-        val tiles = mutableListOf<Triple<PaperGrid, LinearLayout, TextView>>()
-        fun updateSelection() {
-            for ((grid, tile, labelView) in tiles) {
-                val active = grid == selected
-                tile.isActivated = active
-                tile.isSelected = active
-                labelView.typeface = if (active) semibold else regular
-            }
-        }
-
-        val tileHeight = dp(60)
-        val tileGap = dp(8)
-        val iconSize = dp(20)
-        val iconTint = ColorStateList.valueOf(ink)
-        PaperGrid.entries.forEachIndexed { index, grid ->
-            val label = getText(paperTemplateLabel(grid))
-            val desc = getText(paperTemplateDescription(grid))
-            val icon = ImageView(this).apply {
-                setImageResource(paperTemplateIcon(grid))
-                imageTintList = iconTint
-                scaleType = ImageView.ScaleType.FIT_CENTER
-                importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO
-            }
-            val labelView = TextView(this).apply {
-                text = label
-                textSize = 12f
-                typeface = regular
-                setTextColor(ink)
-                maxLines = 1
-                includeFontPadding = false
-                gravity = Gravity.CENTER
-            }
-            val tile = LinearLayout(this).apply {
-                orientation = LinearLayout.VERTICAL
-                gravity = Gravity.CENTER
-                contentDescription = desc
-                tooltipText = desc
-                isClickable = true
-                isFocusable = true
-                background = templatePillBackground()
-                setPadding(dp(4), dp(8), dp(4), dp(8))
-                addView(icon, LinearLayout.LayoutParams(iconSize, iconSize))
-                addView(labelView, LinearLayout.LayoutParams(
-                    LinearLayout.LayoutParams.WRAP_CONTENT,
-                    LinearLayout.LayoutParams.WRAP_CONTENT,
-                ).apply { topMargin = dp(6) })
-                setOnClickListener {
-                    if (selected != grid) {
-                        selected = grid
-                        updateSelection()
-                        onSelect(grid)
-                    }
-                }
-            }
-            tiles += Triple(grid, tile, labelView)
-            row.addView(tile, LinearLayout.LayoutParams(0, tileHeight, 1f).apply {
-                if (index > 0) marginStart = tileGap
-            })
-        }
-        updateSelection()
-
-        container.addView(row, LinearLayout.LayoutParams(
-            LinearLayout.LayoutParams.MATCH_PARENT,
-            LinearLayout.LayoutParams.WRAP_CONTENT,
-        ))
+        container.addView(
+            PaperTemplatePicker.buildTileRow(this, initial, compact = false, onSelect = onSelect),
+            LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT,
+            ),
+        )
         return container
     }
 

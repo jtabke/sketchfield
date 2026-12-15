@@ -10,7 +10,6 @@ import android.graphics.Path
 import android.graphics.RectF
 import android.graphics.Typeface
 import android.graphics.drawable.GradientDrawable
-import android.graphics.drawable.StateListDrawable
 import android.text.TextUtils
 import android.view.Gravity
 import android.view.MotionEvent
@@ -72,9 +71,8 @@ internal class ViewPopover(private val content: FrameLayout, private val visible
         val maxHeight = content.height - top - edge
         if (width <= context.dp(120) || maxHeight < context.dp(48)) return
 
-        val geist = context.resources.getFont(R.font.geist)
-        val regular = Typeface.create(geist, 400, false)
-        val semibold = Typeface.create(geist, 600, false)
+        val regular = EInkTheme.regular(context)
+        val semibold = EInkTheme.semibold(context)
         val ink = context.getColor(R.color.editor_ink)
         val muted = context.getColor(R.color.editor_disabled)
         val dividerColor = context.getColor(R.color.editor_divider)
@@ -158,77 +156,12 @@ internal class ViewPopover(private val content: FrameLayout, private val visible
         // 3. Hairline divider.
         body.addView(context.hairline(dividerColor), dividerParams(context))
 
-        // 4. Paper grid section — 5 equal visual icon tiles matching New Sketch modal.
+        // 4. Paper grid section — shared 5-tile visual icon picker.
         body.addView(context.sectionHeading(R.string.paper_grid, semibold, ink), LinearLayout.LayoutParams(-1, -2))
-        var selectedGrid = currentGrid
-        data class GridChoice(val grid: PaperGrid, val shortLabel: Int, val fullLabel: Int, val icon: Int)
-        val gridChoices = listOf(
-            GridChoice(PaperGrid.NONE, R.string.grid_none, R.string.grid_none, R.drawable.ic_template_blank),
-            GridChoice(PaperGrid.DOTS, R.string.view_grid_dots, R.string.grid_dots, R.drawable.ic_template_dot),
-            GridChoice(PaperGrid.SQUARE, R.string.view_grid_square, R.string.grid_square, R.drawable.ic_template_square),
-            GridChoice(PaperGrid.LINED, R.string.view_grid_lined, R.string.grid_lined, R.drawable.ic_template_lined),
-            GridChoice(PaperGrid.ISOMETRIC, R.string.view_grid_iso, R.string.grid_isometric, R.drawable.ic_template_isometric),
+        body.addView(
+            PaperTemplatePicker.buildTileRow(context, currentGrid, compact = true, onSelect = onSelectGrid),
+            LinearLayout.LayoutParams(-1, -2).apply { topMargin = context.dp(8) },
         )
-        val tileHeight = context.dp(54)
-        val tileGap = context.dp(6)
-        val iconSize = context.dp(18)
-        val iconTint = ColorStateList.valueOf(ink)
-        val gridTiles = mutableListOf<Triple<PaperGrid, LinearLayout, TextView>>()
-        fun updateGridSelection() {
-            for ((grid, tile, labelView) in gridTiles) {
-                val active = grid == selectedGrid
-                tile.isActivated = active
-                tile.isSelected = active
-                labelView.typeface = if (active) semibold else regular
-            }
-        }
-        val gridRow = LinearLayout(context).apply {
-            orientation = LinearLayout.HORIZONTAL
-            gravity = Gravity.CENTER_VERTICAL
-            isBaselineAligned = false
-        }
-        gridChoices.forEachIndexed { index, choice ->
-            val icon = ImageView(context).apply {
-                setImageResource(choice.icon)
-                imageTintList = iconTint
-                scaleType = ImageView.ScaleType.FIT_CENTER
-                importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO
-            }
-            val labelView = TextView(context).apply {
-                text = context.getText(choice.shortLabel)
-                textSize = 11.5f
-                typeface = regular
-                setTextColor(ink)
-                maxLines = 1
-                includeFontPadding = false
-                gravity = Gravity.CENTER
-            }
-            val tile = LinearLayout(context).apply {
-                orientation = LinearLayout.VERTICAL
-                gravity = Gravity.CENTER
-                contentDescription = context.getText(choice.fullLabel)
-                tooltipText = contentDescription
-                isClickable = true
-                isFocusable = true
-                background = context.gridPillBackground()
-                setPadding(context.dp(2), context.dp(6), context.dp(2), context.dp(6))
-                addView(icon, LinearLayout.LayoutParams(iconSize, iconSize))
-                addView(labelView, LinearLayout.LayoutParams(-2, -2).apply { topMargin = context.dp(5) })
-                setOnClickListener {
-                    if (selectedGrid != choice.grid) {
-                        selectedGrid = choice.grid
-                        updateGridSelection()
-                        onSelectGrid(choice.grid)
-                    }
-                }
-            }
-            gridTiles += Triple(choice.grid, tile, labelView)
-            gridRow.addView(tile, LinearLayout.LayoutParams(0, tileHeight, 1f).apply {
-                if (index > 0) marginStart = tileGap
-            })
-        }
-        updateGridSelection()
-        body.addView(gridRow, LinearLayout.LayoutParams(-1, -2).apply { topMargin = context.dp(8) })
 
         // 5. Hairline divider.
         body.addView(context.hairline(dividerColor), dividerParams(context))
@@ -445,33 +378,6 @@ internal class ViewPopover(private val content: FrameLayout, private val visible
         isChecked = checked
         minHeight = minHeightPx
         setOnCheckedChangeListener { _, isChecked -> onChange(isChecked) }
-    }
-
-    private fun Context.gridPillBackground(): StateListDrawable {
-        val radius = dp(10).toFloat()
-        val ink = getColor(R.color.editor_ink)
-        val paper = getColor(R.color.editor_paper)
-        val divider = getColor(R.color.editor_divider)
-        val pressed = getColor(R.color.editor_pressed)
-        val activeFill = getColor(R.color.editor_active_fill)
-        val stroke1 = dp(1).coerceAtLeast(1)
-        val stroke15 = (resources.displayMetrics.density * 1.5f).roundToInt().coerceAtLeast(1)
-        val stroke2 = dp(2).coerceAtLeast(1)
-
-        fun shape(fill: Int, strokeWidth: Int, strokeColor: Int) = GradientDrawable().apply {
-            shape = GradientDrawable.RECTANGLE
-            setColor(fill)
-            setStroke(strokeWidth, strokeColor)
-            cornerRadius = radius
-        }
-
-        return StateListDrawable().apply {
-            addState(intArrayOf(android.R.attr.state_pressed), shape(pressed, stroke15, ink))
-            addState(intArrayOf(android.R.attr.state_focused, android.R.attr.state_activated), shape(activeFill, stroke2, ink))
-            addState(intArrayOf(android.R.attr.state_focused), shape(paper, stroke2, ink))
-            addState(intArrayOf(android.R.attr.state_activated), shape(activeFill, stroke15, ink))
-            addState(intArrayOf(), shape(paper, stroke1, divider))
-        }
     }
 }
 

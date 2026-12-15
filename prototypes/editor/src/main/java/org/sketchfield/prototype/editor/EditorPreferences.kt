@@ -1,0 +1,106 @@
+package org.sketchfield.prototype.editor
+
+import android.content.Context
+import android.content.SharedPreferences
+import org.sketchfield.core.ink.InkColor
+import org.sketchfield.core.ink.InkStyle
+import org.sketchfield.core.ink.PenSize
+
+/** Typed SharedPreferences wrapper for editor tool presets, quick colors, and canvas toggles. */
+internal class EditorPreferences(context: Context) {
+    private val prefs: SharedPreferences =
+        context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+
+    data class BrushPreset(val size: PenSize, val color: InkColor, val widthMultiplier: Float)
+
+    var penStyle: InkStyle
+        get() {
+            val wire = prefs.getInt(PEN_STYLE, InkStyle.PEN.wire)
+            return InkStyle.entries.firstOrNull { it.wire == wire } ?: InkStyle.PEN
+        }
+        set(value) { prefs.edit().putInt(PEN_STYLE, value.wire).apply() }
+
+    var zoomRelativeSize: Boolean
+        get() = prefs.getBoolean(ZOOM_RELATIVE_SIZE, false)
+        set(value) { prefs.edit().putBoolean(ZOOM_RELATIVE_SIZE, value).apply() }
+
+    var rotationLocked: Boolean
+        get() = prefs.getBoolean(ROTATION_LOCKED, false)
+        set(value) { prefs.edit().putBoolean(ROTATION_LOCKED, value).apply() }
+
+    var angleSnap: Boolean
+        get() = prefs.getBoolean(ANGLE_SNAP, true)
+        set(value) { prefs.edit().putBoolean(ANGLE_SNAP, value).apply() }
+
+    var railOnRight: Boolean
+        get() = prefs.getBoolean(RAIL_ON_RIGHT, false)
+        set(value) { prefs.edit().putBoolean(RAIL_ON_RIGHT, value).apply() }
+
+    var stylusButtonAction: EditorPage.StylusButtonAction
+        get() = EditorPage.StylusButtonAction.fromWire(
+            prefs.getInt(STYLUS_BUTTON, EditorPage.StylusButtonAction.ERASER.wire),
+        )
+        set(value) { prefs.edit().putInt(STYLUS_BUTTON, value.wire).apply() }
+
+    var textFontSize: Float
+        get() = prefs.getFloat(TEXT_FONT_SIZE, 20f)
+        set(value) { prefs.edit().putFloat(TEXT_FONT_SIZE, value).apply() }
+
+    fun defaultPreset(style: InkStyle): Pair<PenSize, InkColor> = when (style) {
+        InkStyle.PEN -> PenSize.MEDIUM to InkColor.BLACK
+        InkStyle.FINELINER -> PenSize.THIN to InkColor.BLACK
+        InkStyle.HIGHLIGHTER -> PenSize.THICK to InkColor.YELLOW
+        InkStyle.PENCIL -> PenSize.MEDIUM to InkColor.GRAY
+        InkStyle.BRUSH -> PenSize.MEDIUM to InkColor.BLACK
+    }
+
+    fun loadBrushPreset(style: InkStyle): BrushPreset {
+        val (defSize, defColor) = defaultPreset(style)
+        val sizeKey = "${PEN_SIZE}_${style.wire}"
+        val colorKey = "${INK_COLOR}_${style.wire}"
+        val multKey = "${PEN_WIDTH_MULT}_${style.wire}"
+        val sizeWire = if (prefs.contains(sizeKey)) prefs.getInt(sizeKey, defSize.wire)
+        else if (style == InkStyle.PEN) prefs.getInt(PEN_SIZE, defSize.wire) else defSize.wire
+        val colorWire = if (prefs.contains(colorKey)) prefs.getInt(colorKey, defColor.wire)
+        else if (style == InkStyle.PEN) prefs.getInt(INK_COLOR, defColor.wire) else defColor.wire
+        val size = PenSize.entries.firstOrNull { it.wire == sizeWire } ?: defSize
+        val color = InkColor.entries.firstOrNull { it.wire == colorWire } ?: defColor
+        val mult = prefs.getFloat(multKey, 1f).coerceIn(0.4f, 3.0f)
+        return BrushPreset(size, color, mult)
+    }
+
+    fun saveBrushPreset(style: InkStyle, size: PenSize, color: InkColor, widthMult: Float) {
+        prefs.edit()
+            .putInt(PEN_SIZE, size.wire)
+            .putInt(INK_COLOR, color.wire)
+            .putInt("${PEN_SIZE}_${style.wire}", size.wire)
+            .putInt("${INK_COLOR}_${style.wire}", color.wire)
+            .putFloat("${PEN_WIDTH_MULT}_${style.wire}", widthMult)
+            .apply()
+    }
+
+    fun loadQuickColors(defaults: List<InkColor>): MutableList<InkColor> =
+        defaults.mapIndexed { i, fallback ->
+            val savedWire = prefs.getInt("${QUICK_COLOR_PREFIX}$i", fallback.wire)
+            InkColor.entries.firstOrNull { it.wire == savedWire } ?: fallback
+        }.toMutableList()
+
+    fun saveQuickColor(slotIndex: Int, color: InkColor) {
+        prefs.edit().putInt("${QUICK_COLOR_PREFIX}$slotIndex", color.wire).apply()
+    }
+
+    companion object {
+        private const val PREFS_NAME = "editor-tools"
+        private const val PEN_SIZE = "penSize"
+        private const val PEN_STYLE = "penStyle"
+        private const val PEN_WIDTH_MULT = "penWidthMult"
+        private const val INK_COLOR = "inkColor"
+        private const val QUICK_COLOR_PREFIX = "quickColor_"
+        private const val ZOOM_RELATIVE_SIZE = "zoomRelativeSize"
+        private const val RAIL_ON_RIGHT = "railOnRight"
+        private const val ROTATION_LOCKED = "rotationLocked"
+        private const val ANGLE_SNAP = "angleSnap"
+        private const val STYLUS_BUTTON = "stylusButton"
+        private const val TEXT_FONT_SIZE = "textFontSize"
+    }
+}

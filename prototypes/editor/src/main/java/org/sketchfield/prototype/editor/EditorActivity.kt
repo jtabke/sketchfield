@@ -17,8 +17,6 @@ import android.view.MotionEvent
 import android.view.View
 import android.view.ViewTreeObserver
 import android.view.WindowInsetsController
-import android.view.WindowManager
-import android.widget.EditText
 import android.widget.FrameLayout
 import android.widget.ImageButton
 import android.widget.LinearLayout
@@ -46,7 +44,7 @@ open class EditorActivity : Activity() {
     internal open val slot = Sheet.ORIGINAL
     internal open val namedSketch: Sketchbook.Entry? get() = null
     private val app get() = application as EditorApplication
-    private val toolPreferences by lazy { getSharedPreferences("editor-tools", MODE_PRIVATE) }
+    private val prefs by lazy { EditorPreferences(this) }
     private val trial get() = if (slot == Sheet.ORIGINAL && namedSketch == null) app.editDispatchTrial else null
     private data class SavedExport(val revision: Long, val sketchId: String?, val region: ViewPng.Region?)
 
@@ -191,16 +189,13 @@ open class EditorActivity : Activity() {
             sheet.page.eraseWithNib = savedInstanceState?.getBoolean(NIB_ERASER) == true
             sheet.page.lineTool = savedInstanceState?.getBoolean(LINE_TOOL) == true
             sheet.page.partialErase = savedInstanceState?.getBoolean(PARTIAL_ERASE) == true
-            val styleWire = toolPreferences.getInt(PEN_STYLE, InkStyle.PEN.wire)
-            val style = InkStyle.entries.firstOrNull { it.wire == styleWire } ?: InkStyle.PEN
+            val style = prefs.penStyle
             sheet.page.penStyle = style
             loadBrushPreset(style)
-            sheet.page.zoomRelativeSize = toolPreferences.getBoolean(ZOOM_RELATIVE_SIZE, false)
-            sheet.page.rotationLocked = toolPreferences.getBoolean(ROTATION_LOCKED, false)
-            sheet.page.angleSnap = toolPreferences.getBoolean(ANGLE_SNAP, true)
-            sheet.page.stylusButtonAction = EditorPage.StylusButtonAction.fromWire(
-                toolPreferences.getInt(STYLUS_BUTTON, EditorPage.StylusButtonAction.ERASER.wire),
-            )
+            sheet.page.zoomRelativeSize = prefs.zoomRelativeSize
+            sheet.page.rotationLocked = prefs.rotationLocked
+            sheet.page.angleSnap = prefs.angleSnap
+            sheet.page.stylusButtonAction = prefs.stylusButtonAction
             sheet.page.recognizeShapes = savedInstanceState?.getBoolean(SHAPE_HOLD) == true
             sheet.page.undoGesture = {
                 if (attachment?.document?.canUndo == true) {
@@ -276,7 +271,7 @@ open class EditorActivity : Activity() {
             focusRestore.setOnClickListener { setFocusMode(false) }
             redo.visibility = View.VISIBLE
             overview.visibility = View.GONE
-            railOnRight = toolPreferences.getBoolean(RAIL_ON_RIGHT, false)
+            railOnRight = prefs.railOnRight
             applyRailSide()
             setupInkStrip()
             setupSelectionBar()
@@ -325,162 +320,73 @@ open class EditorActivity : Activity() {
 
     private fun showMenu(anchor: View) {
         val editor = attachment ?: return
+        val sketch = namedSketch
+        val transfers = app.backups
+        val params = EditorMenus.OverflowParams(
+            sketch = sketch,
+            doc = editor.document,
+            isTrial = trial != null,
+            isOriginalSlot = slot == Sheet.ORIGINAL,
+            overviewEnabled = overview.isEnabled,
+            railOnRight = railOnRight,
+            imagePickerReady = picker == 0 && !loadingImage,
+            savedRevision = editor.document?.revision?.takeIf { editor.status == Status.SAVED },
+            transfersReady = !transfers.busy && picker == 0,
+            transferNotice = transfers.notice,
+            bookmarks = sketch?.let(app.sketchbook::bookmarks) ?: emptyList(),
+            page = sheet.page,
+        )
         showSheetMenu(anchor) {
-            val sketch = namedSketch
-            if (sketch == null) {
-                item(R.string.redo, iconRes = R.drawable.ic_redo, enabled = editor.document?.canRedo == true) {
-                    history(StrokeDocument::redo)
+            EditorMenus.buildOverflow(this@EditorActivity, this, params, object : EditorMenus.OverflowCallbacks {
+                override fun onRedo() = history(StrokeDocument::redo)
+                override fun onOverview() = sheet.overview()
+                override fun onSaveBookmark() { sketch?.let(::promptSaveBookmark) }
+                override fun onRestoreBookmark(bookmark: ViewBookmark) {
+                    sheet.cancelGesture()
+                    if (sheet.page.restoreCenter(bookmark.center)) sheet.page.redraw()
                 }
-            } else {
-                section(R.string.menu_section_canvas)
-                item(R.string.overview, iconRes = R.drawable.ic_overview, enabled = overview.isEnabled) { sheet.overview() }
-                val saved = app.sketchbook.bookmarks(sketch)
-                subMenu(
-                    labelRes = R.string.saved_views,
-                    iconRes = R.drawable.ic_bookmark,
-                    detail = if (saved.isNotEmpty()) saved.size.toString() else null,
-                ) {
-                    item(R.string.save_current_view, iconRes = R.drawable.ic_add) { promptSaveBookmark(sketch) }
-                    if (saved.isNotEmpty()) divider()
-                    for (bm in saved) {
-                        item(bm.name, iconRes = R.drawable.ic_bookmark) {
-                            sheet.cancelGesture()
-                            if (sheet.page.restoreCenter(bm.center)) sheet.page.redraw()
-                        }
-                    }
-                    if (saved.isNotEmpty()) {
-                        divider()
-                        item(R.string.delete_saved_view, iconRes = R.drawable.ic_trash, destructive = true) {
-                            promptDeleteBookmark(sketch)
-                        }
-                    }
+                override fun onDeleteBookmark() { sketch?.let(::promptDeleteBookmark) }
+                override fun onSelectPaperGrid(grid: PaperGrid) {
+                    sheet.page.paperGrid = grid
+                    sketch?.let { app.sketchbook.setPaperGrid(it, grid) }
                 }
-                val gridOptions = listOf(
-                    Triple(PaperGrid.NONE, R.string.grid_none, R.drawable.ic_template_blank),
-                    Triple(PaperGrid.DOTS, R.string.grid_dots, R.drawable.ic_template_dot),
-                    Triple(PaperGrid.SQUARE, R.string.grid_square, R.drawable.ic_template_square),
-                    Triple(PaperGrid.LINED, R.string.grid_lined, R.drawable.ic_template_lined),
-                    Triple(PaperGrid.ISOMETRIC, R.string.grid_isometric, R.drawable.ic_template_isometric),
-                )
-                val activeGrid = gridOptions.firstOrNull { it.first == sheet.page.paperGrid } ?: gridOptions.first()
-                subMenu(
-                    labelRes = R.string.paper_grid,
-                    iconRes = activeGrid.third,
-                    detail = getText(activeGrid.second),
-                ) {
-                    for ((grid, label, icon) in gridOptions) {
-                        item(label, iconRes = icon, checked = sheet.page.paperGrid == grid) {
-                            sheet.page.paperGrid = grid
-                            app.sketchbook.setPaperGrid(sketch, grid)
-                        }
-                    }
-                }
-                item(
-                    labelRes = if (railOnRight) R.string.editor_rail_to_left else R.string.editor_rail_to_right,
-                    iconRes = R.drawable.ic_swap_rail,
-                ) {
+                override fun onToggleRailSide() {
                     railOnRight = !railOnRight
-                    toolPreferences.edit().putBoolean(RAIL_ON_RIGHT, railOnRight).apply()
+                    prefs.railOnRight = railOnRight
                     applyRailSide()
                 }
-            }
-            if (trial == null) {
-                val doc = editor.document
-                if (doc != null) {
-                    section(R.string.menu_section_insert)
-                    val ready = picker == 0 && !loadingImage
-                    actionRow {
-                        tile(R.string.image_paste, iconRes = R.drawable.ic_clipboard, enabled = ready) { pasteImage() }
-                        tile(R.string.image_insert, iconRes = R.drawable.ic_image, enabled = ready) { pick(INSERT_IMAGE) }
-                    }
-                    val editing = sheet.page.imageSelection.enabled
-                    if (doc.hasImages || editing) {
-                        item(if (editing) R.string.image_done else R.string.image_edit, iconRes = R.drawable.ic_image) {
-                            setImageMode(!editing)
-                            if (!editing) message(R.string.image_edit_help)
-                        }
-                    }
-                    val selected = sheet.page.imageSelection.selected(doc)
-                    if (selected != null) {
-                        item(R.string.image_delete, iconRes = R.drawable.ic_trash, destructive = true) {
-                            history { it.deleteImage(selected.id) }
-                        }
-                    }
-                    if (SketchClipboard.hasContent && doc.canEditActive) {
-                        item(R.string.selection_paste_menu, iconRes = R.drawable.ic_clipboard) { pasteFromClipboard() }
-                    }
-                    if (sheet.page.strokeSelection.enabled && sheet.page.strokeSelection.hasSelection) {
-                        section(R.string.menu_section_selection)
-                        val ids = sheet.page.strokeSelection.selected.toSet()
-                        item(R.string.selection_duplicate, iconRes = R.drawable.ic_add) {
-                            var copied: List<Long> = emptyList()
-                            history { copied = it.duplicateStrokes(ids, 24.0, 24.0).map { s -> s.id } }
-                            if (copied.isNotEmpty()) sheet.page.strokeSelection.setSelection(copied)
-                        }
-                        item(R.string.selection_restyle, iconRes = R.drawable.ic_edit) {
-                            history { it.restyleStrokes(ids, color = sheet.page.inkColor, size = sheet.page.penSize) }
-                        }
-                        val layerTargets = doc.layers.filter { it.id != doc.activeLayerId && it.visible && !it.locked }
-                        if (layerTargets.isNotEmpty()) {
-                            item(R.string.selection_move_layer, iconRes = R.drawable.ic_layers) {
-                                promptMoveSelectionToLayer(ids, layerTargets)
-                            }
-                        }
-                        item(R.string.selection_delete, iconRes = R.drawable.ic_trash, destructive = true) {
-                            history { it.deleteStrokes(ids) }
-                            sheet.page.strokeSelection.clearSelection()
-                        }
-                        item(R.string.selection_clear, iconRes = R.drawable.ic_close) {
-                            sheet.page.strokeSelection.clearSelection()
-                        }
-                    }
+                override fun onPasteImage() = pasteImage()
+                override fun onInsertImage() = pick(INSERT_IMAGE)
+                override fun onToggleImageEdit(enable: Boolean) {
+                    setImageMode(enable)
+                    if (enable) message(R.string.image_edit_help)
                 }
-                val transfers = app.backups
-                val revision = editor.document?.revision?.takeIf { editor.status == Status.SAVED }
-                val ready = !transfers.busy && picker == 0
-                if (sketch == null) note(R.string.backup_heading) else section(R.string.menu_section_export)
-                item(
-                    label = revision?.let { getString(R.string.export_saved, it) } ?: getString(R.string.export_disabled),
-                    iconRes = R.drawable.ic_export,
-                    enabled = ready && revision != null,
-                ) { pick(EXPORT, revision) }
-                if (sketch != null) {
-                    item(R.string.export_view_png, iconRes = R.drawable.ic_image, enabled = ready && revision != null) {
-                        pick(EXPORT_PNG, revision)
-                    }
-                    actionRow {
-                        tile(
-                            labelRes = R.string.export_svg_short,
-                            iconRes = R.drawable.ic_export,
-                            enabled = ready && revision != null,
-                            contentDescriptionRes = R.string.export_svg,
-                        ) { pick(EXPORT_SVG, revision) }
-                        tile(
-                            labelRes = R.string.export_pdf_short,
-                            iconRes = R.drawable.ic_export,
-                            enabled = ready && revision != null,
-                            contentDescriptionRes = R.string.export_view_pdf,
-                        ) { pick(EXPORT_PDF, revision) }
-                    }
-                } else {
-                    if (slot == Sheet.ORIGINAL) {
-                        item(R.string.restore_copy, iconRes = R.drawable.ic_export, enabled = ready) { pick(RESTORE) }
-                        item(R.string.open_copy, iconRes = R.drawable.ic_folder, enabled = ready) {
-                            startActivity(Intent(this@EditorActivity, RecoveredActivity::class.java))
-                        }
-                    } else {
-                        item(R.string.back_to_original, iconRes = R.drawable.ic_back) { finish() }
-                    }
+                override fun onDeleteSelectedImage(id: Long) = history { it.deleteImage(id) }
+                override fun onPasteClipboardStrokes() = pasteFromClipboard()
+                override fun onDuplicateSelectedStrokes(ids: Set<Long>) {
+                    var copied: List<Long> = emptyList()
+                    history { copied = it.duplicateStrokes(ids, 24.0, 24.0).map { s -> s.id } }
+                    if (copied.isNotEmpty()) sheet.page.strokeSelection.setSelection(copied)
                 }
-                transfers.notice?.let {
-                    divider()
-                    note(it)
+                override fun onRestyleSelectedStrokes(ids: Set<Long>) =
+                    history { it.restyleStrokes(ids, color = sheet.page.inkColor, size = sheet.page.penSize) }
+                override fun onMoveSelectionToLayer(ids: Set<Long>, targets: List<org.sketchfield.core.document.DocumentLayer>) =
+                    promptMoveSelectionToLayer(ids, targets)
+                override fun onDeleteSelectedStrokes(ids: Set<Long>) {
+                    history { it.deleteStrokes(ids) }
+                    sheet.page.strokeSelection.clearSelection()
                 }
-            }
-            if (sketch != null) {
-                divider()
-                item(R.string.sketchbook_return, iconRes = R.drawable.ic_back) { returnToSketchbook() }
-            }
+                override fun onClearStrokeSelection() = sheet.page.strokeSelection.clearSelection()
+                override fun onExportSaved(revision: Long?) = pick(EXPORT, revision)
+                override fun onExportPng(revision: Long?) = pick(EXPORT_PNG, revision)
+                override fun onExportSvg(revision: Long?) = pick(EXPORT_SVG, revision)
+                override fun onExportPdf(revision: Long?) = pick(EXPORT_PDF, revision)
+                override fun onRestoreCopy() = pick(RESTORE)
+                override fun onOpenRecoveredCopy() =
+                    startActivity(Intent(this@EditorActivity, RecoveredActivity::class.java))
+                override fun onBackToOriginal() = finish()
+                override fun onReturnToSketchbook() = returnToSketchbook()
+            })
         }
     }
 
@@ -491,57 +397,28 @@ open class EditorActivity : Activity() {
             return
         }
         val center = sheet.page.captureCenter() ?: return
-        val input = EInkDialogs.styleInput(this, EditText(this)).apply {
-            hint = getString(R.string.save_view_hint)
-            setSingleLine(true)
-            setText(getString(R.string.save_view_default, current.size + 1))
-            selectAll()
-        }
-        sheet.menuVisible(true)
-        val dialog = EInkDialogs.show(
+        EditorDialogs.showSaveBookmark(
             context = this,
-            title = getString(R.string.save_view_title),
-            contentView = input,
-            positiveText = getString(R.string.save_view_action),
-            onPositive = {
-                val name = ViewBookmarks.validName(input.text.toString()) ?: return@show
-                val updated = current.filterNot { it.name == name } + ViewBookmark(name, center)
-                app.sketchbook.setBookmarks(sketch, updated)
-            },
-            negativeText = getString(android.R.string.cancel),
-        )
-        dialog.window?.setSoftInputMode(WindowManager.LayoutParams.SOFT_INPUT_STATE_VISIBLE)
-        dialog.setOnDismissListener { sheet.menuVisible(false) }
+            defaultName = getString(R.string.save_view_default, current.size + 1),
+            onMenuVisibility = sheet::menuVisible,
+        ) { name ->
+            val updated = current.filterNot { it.name == name } + ViewBookmark(name, center)
+            app.sketchbook.setBookmarks(sketch, updated)
+        }
     }
 
     private fun promptMoveSelectionToLayer(ids: Set<Long>, targets: List<org.sketchfield.core.document.DocumentLayer>) {
-        sheet.menuVisible(true)
-        val dialog = EInkDialogs.showChoices(
-            context = this,
-            title = getString(R.string.selection_move_layer),
-            items = targets.map { it.name },
-            onSelected = { which ->
-                val destination = targets[which]
-                history { it.restyleStrokes(ids, targetLayerId = destination.id) }
-                sheet.page.strokeSelection.clearSelection()
-            },
-        )
-        dialog.setOnDismissListener { sheet.menuVisible(false) }
+        EditorDialogs.showMoveSelectionToLayer(this, targets, sheet::menuVisible) { destination ->
+            history { it.restyleStrokes(ids, targetLayerId = destination.id) }
+            sheet.page.strokeSelection.clearSelection()
+        }
     }
 
     private fun promptDeleteBookmark(sketch: Sketchbook.Entry) {
         val current = app.sketchbook.bookmarks(sketch)
-        if (current.isEmpty()) return
-        sheet.menuVisible(true)
-        val dialog = EInkDialogs.showChoices(
-            context = this,
-            title = getString(R.string.delete_saved_view),
-            items = current.map { it.name },
-            onSelected = { which ->
-                app.sketchbook.setBookmarks(sketch, current.filterIndexed { i, _ -> i != which })
-            },
-        )
-        dialog.setOnDismissListener { sheet.menuVisible(false) }
+        EditorDialogs.showDeleteBookmark(this, current, sheet::menuVisible) { which ->
+            app.sketchbook.setBookmarks(sketch, current.filterIndexed { i, _ -> i != which })
+        }
     }
 
     private fun showLayers() {
@@ -583,7 +460,18 @@ open class EditorActivity : Activity() {
 
     private fun showToolMenu(anchor: View) {
         if (!drawingTool.isEnabled || namedSketch == null || attachment?.document == null) return
-        showSheetMenu(anchor) { addNibTools(this) }
+        showSheetMenu(anchor) {
+            EditorMenus.buildNibTools(
+                context = this@EditorActivity,
+                menu = this,
+                page = sheet.page,
+                onToolChanged = {
+                    updateInkStrip()
+                    sheet.inkSettingsChanged()
+                },
+                onStylusButtonChanged = { prefs.stylusButtonAction = it },
+            )
+        }
     }
 
     private fun showSheetMenu(anchor: View, build: EInkMenu.Builder.() -> Unit) {
@@ -599,126 +487,32 @@ open class EditorActivity : Activity() {
         activeMenu = handle
     }
 
-    private fun addNibTools(menu: EInkMenu.Builder) {
-        val page = sheet.page
-        for (label in listOf(R.string.sketchbook_pen, R.string.sketchbook_line, R.string.tool_text,
-            R.string.sketchbook_lasso, R.string.sketchbook_eraser, R.string.sketchbook_partial_erase)) {
-            val isChecked = when (label) {
-                R.string.sketchbook_lasso -> page.strokeSelection.enabled
-                R.string.sketchbook_eraser -> page.eraseWithNib
-                R.string.sketchbook_line -> page.lineTool
-                R.string.tool_text -> page.textTool
-                R.string.sketchbook_partial_erase -> page.partialErase
-                else -> !page.strokeSelection.enabled && !page.eraseWithNib && !page.lineTool && !page.textTool && !page.partialErase
-            }
-            menu.item(label, checked = isChecked) {
-                val lasso = label == R.string.sketchbook_lasso
-                page.strokeSelection.setEnabled(lasso)
-                page.eraseWithNib = label == R.string.sketchbook_eraser
-                page.lineTool = label == R.string.sketchbook_line
-                page.textTool = label == R.string.tool_text
-                page.partialErase = label == R.string.sketchbook_partial_erase
-                updateInkStrip()
-                sheet.inkSettingsChanged()
-            }
-        }
-        menu.divider()
-        menu.item(R.string.sketchbook_shape_hold, checked = page.recognizeShapes) {
-            page.recognizeShapes = !page.recognizeShapes
-            updateInkStrip()
-        }
-        val stylusOptions = listOf(
-            EditorPage.StylusButtonAction.ERASER to R.string.editor_stylus_button_eraser,
-            EditorPage.StylusButtonAction.PARTIAL_ERASER to R.string.editor_stylus_button_partial,
-            EditorPage.StylusButtonAction.LASSO to R.string.editor_stylus_button_lasso,
-        )
-        val activeStylusLabel = stylusOptions.firstOrNull { it.first == page.stylusButtonAction }?.second
-        menu.subMenu(R.string.editor_stylus_button, detail = activeStylusLabel?.let(::getText)) {
-            for ((action, label) in stylusOptions) {
-                item(label, checked = page.stylusButtonAction == action) {
-                    page.stylusButtonAction = action
-                    toolPreferences.edit().putInt(STYLUS_BUTTON, action.wire).apply()
-                }
-            }
-        }
-    }
-
-    private fun defaultPreset(style: InkStyle): Pair<PenSize, InkColor> = when (style) {
-        InkStyle.PEN -> PenSize.MEDIUM to InkColor.BLACK
-        InkStyle.FINELINER -> PenSize.THIN to InkColor.BLACK
-        InkStyle.HIGHLIGHTER -> PenSize.THICK to InkColor.YELLOW
-        InkStyle.PENCIL -> PenSize.MEDIUM to InkColor.GRAY
-        InkStyle.BRUSH -> PenSize.MEDIUM to InkColor.BLACK
-    }
-
     private fun loadBrushPreset(style: InkStyle) {
-        val (defSize, defColor) = defaultPreset(style)
-        val sizeKey = "${PEN_SIZE}_${style.wire}"
-        val colorKey = "${INK_COLOR}_${style.wire}"
-        val multKey = "${PEN_WIDTH_MULT}_${style.wire}"
-        val sizeWire = if (toolPreferences.contains(sizeKey)) toolPreferences.getInt(sizeKey, defSize.wire)
-        else if (style == InkStyle.PEN) toolPreferences.getInt(PEN_SIZE, defSize.wire) else defSize.wire
-        val colorWire = if (toolPreferences.contains(colorKey)) toolPreferences.getInt(colorKey, defColor.wire)
-        else if (style == InkStyle.PEN) toolPreferences.getInt(INK_COLOR, defColor.wire) else defColor.wire
-        sheet.page.penSize = PenSize.entries.firstOrNull { it.wire == sizeWire } ?: defSize
-        sheet.page.inkColor = InkColor.entries.firstOrNull { it.wire == colorWire } ?: defColor
-        sheet.page.customWidthMultiplier = toolPreferences.getFloat(multKey, 1f).coerceIn(0.4f, 3.0f)
+        val preset = prefs.loadBrushPreset(style)
+        sheet.page.penSize = preset.size
+        sheet.page.inkColor = preset.color
+        sheet.page.customWidthMultiplier = preset.widthMultiplier
     }
 
     private fun saveBrushPreset(style: InkStyle, size: PenSize, color: InkColor, widthMult: Float = sheet.page.customWidthMultiplier) {
-        toolPreferences.edit()
-            .putInt(PEN_SIZE, size.wire)
-            .putInt(INK_COLOR, color.wire)
-            .putInt("${PEN_SIZE}_${style.wire}", size.wire)
-            .putInt("${INK_COLOR}_${style.wire}", color.wire)
-            .putFloat("${PEN_WIDTH_MULT}_${style.wire}", widthMult)
-            .apply()
+        prefs.saveBrushPreset(style, size, color, widthMult)
     }
 
     private fun promptRenameActive(sketch: Sketchbook.Entry) {
         val current = currentTitle ?: sketch.title
-        val input = EInkDialogs.styleInput(this, EditText(this)).apply {
-            hint = getText(R.string.sketchbook_name)
-            setSingleLine(true)
-            setText(current)
-            setSelection(length())
-            filters = arrayOf(android.text.InputFilter.LengthFilter(Sketchbook.TITLE_LIMIT))
-        }
-        sheet.menuVisible(true)
-        var dialogRef: android.app.Dialog? = null
-        val dialog = EInkDialogs.show(
-            context = this,
-            title = getString(R.string.sketchbook_rename_title),
-            contentView = input,
-            positiveText = getString(R.string.sketchbook_rename),
-            dismissOnPositive = false,
-            onPositive = {
-                val valid = Sketchbook.validTitle(input.text.toString())
-                if (valid == null) {
-                    input.error = getString(R.string.sketchbook_name_required)
-                } else if (valid == current) {
-                    dialogRef?.dismiss()
-                } else {
-                    val started = app.sketchbook.renameActive(sketch, valid) { result ->
-                        if (isFinishing || isDestroyed) return@renameActive
-                        result.onSuccess { updated ->
-                            currentTitle = updated
-                            toolbar.showNamedTitle(updated, sheet.page.eraseWithNib)
-                            showNotice(updated, 1500L)
-                        }.onFailure {
-                            showNotice(R.string.sketchbook_rename_failed)
-                        }
-                    }
-                    if (started) dialogRef?.dismiss() else showNotice(R.string.sketchbook_busy)
+        EditorDialogs.showRenameActive(this, current, sheet::menuVisible) { valid, dismiss ->
+            val started = app.sketchbook.renameActive(sketch, valid) { result ->
+                if (isFinishing || isDestroyed) return@renameActive
+                result.onSuccess { updated ->
+                    currentTitle = updated
+                    toolbar.showNamedTitle(updated, sheet.page.eraseWithNib)
+                    showNotice(updated, 1500L)
+                }.onFailure {
+                    showNotice(R.string.sketchbook_rename_failed)
                 }
-            },
-            negativeText = getString(android.R.string.cancel),
-        )
-        dialogRef = dialog
-        dialog.window?.setSoftInputMode(WindowManager.LayoutParams.SOFT_INPUT_STATE_VISIBLE)
-        dialog.setOnDismissListener { sheet.menuVisible(false) }
-        input.requestFocus()
-        input.selectAll()
+            }
+            if (started) dismiss() else showNotice(R.string.sketchbook_busy)
+        }
     }
 
     private fun showViewPopover(anchor: View, sketch: Sketchbook.Entry) {
@@ -752,11 +546,11 @@ open class EditorActivity : Activity() {
             onFitAll = { sheet.overview() },
             onToggleRotationLock = { locked ->
                 page.rotationLocked = locked
-                toolPreferences.edit().putBoolean(ROTATION_LOCKED, locked).apply()
+                prefs.rotationLocked = locked
             },
             onToggleAngleSnap = { snap ->
                 page.angleSnap = snap
-                toolPreferences.edit().putBoolean(ANGLE_SNAP, snap).apply()
+                prefs.angleSnap = snap
             },
             onSelectGrid = { grid ->
                 page.paperGrid = grid
@@ -869,85 +663,26 @@ open class EditorActivity : Activity() {
             message(R.string.text_limit_reached)
             return
         }
-        val input = EInkDialogs.styleInput(this, EditText(this), multiline = true).apply {
-            setHint(R.string.text_dialog_hint)
-            setText(existing?.text ?: "")
-            setSelection(text.length)
-            minLines = 2
-            maxLines = 6
-            gravity = Gravity.TOP or Gravity.START
-        }
-        val sizes = listOf(
-            14f to R.string.text_size_small,
-            20f to R.string.text_size_medium,
-            30f to R.string.text_size_large,
-            44f to R.string.text_size_title,
-        )
-        var chosenSize = existing?.fontSize ?: toolPreferences.getFloat(TEXT_FONT_SIZE, 20f)
-        val pills = ArrayList<TextView>(sizes.size)
-        val sizeRow = LinearLayout(this).apply {
-            orientation = LinearLayout.HORIZONTAL
-            setPadding(0, dp(14), 0, 0)
-        }
-        fun refreshPills() {
-            for (i in sizes.indices) {
-                val active = kotlin.math.abs(chosenSize - sizes[i].first) < 3f
-                pills[i].isSelected = active
-                pills[i].isActivated = active
-            }
-        }
-        for ((sizeVal, labelRes) in sizes) {
-            val pill = TextView(this).apply {
-                setText(labelRes)
-                setBackgroundResource(R.drawable.editor_pill_background)
-                setTextColor(getColor(R.color.editor_ink))
-                textSize = 13f
-                gravity = Gravity.CENTER
-                setPadding(dp(12), dp(6), dp(12), dp(6))
-                setOnClickListener {
-                    chosenSize = sizeVal
-                    refreshPills()
-                }
-            }
-            pills.add(pill)
-            sizeRow.addView(pill, LinearLayout.LayoutParams(0, dp(38), 1f).apply {
-                if (pills.size < sizes.size) marginEnd = dp(8)
-            })
-        }
-        refreshPills()
-        val container = LinearLayout(this).apply {
-            orientation = LinearLayout.VERTICAL
-            addView(input, LinearLayout.LayoutParams(-1, -2))
-            addView(sizeRow, LinearLayout.LayoutParams(-1, -2))
-        }
-        sheet.menuVisible(true)
-        val dialog = EInkDialogs.show(
+        EditorDialogs.showTextLabel(
             context = this,
-            title = getString(if (existing == null) R.string.text_dialog_add else R.string.text_dialog_edit),
-            contentView = container,
-            positiveText = getString(if (existing == null) R.string.text_dialog_add_action else R.string.text_dialog_save),
-            onPositive = {
-                val text = input.text.toString().trim()
-                if (text.isEmpty()) return@show
-                toolPreferences.edit().putFloat(TEXT_FONT_SIZE, chosenSize).apply()
+            existing = existing,
+            initialFontSize = prefs.textFontSize,
+            onMenuVisibility = sheet::menuVisible,
+            onCommit = { text, chosenSize ->
+                prefs.textFontSize = chosenSize
                 if (existing == null) {
                     history { it.addText(wx, wy, text, chosenSize, sheet.page.inkColor) }
                 } else {
                     history { it.updateText(existing.id, text = text, fontSize = chosenSize, color = sheet.page.inkColor) }
                 }
             },
-            negativeText = getString(android.R.string.cancel),
-            neutralText = if (existing != null) getString(R.string.text_dialog_delete) else null,
-            onNeutral = if (existing != null) {
+            onDelete = if (existing != null) {
                 {
                     history { it.removeText(existing.id) }
                     sheet.page.clearTextSelection()
                 }
             } else null,
         )
-        dialog.window?.setSoftInputMode(WindowManager.LayoutParams.SOFT_INPUT_STATE_VISIBLE)
-        dialog.setOnDismissListener { sheet.menuVisible(false) }
-        input.requestFocus()
     }
 
     private fun setupSelectionBar() {
@@ -1171,14 +906,8 @@ open class EditorActivity : Activity() {
         }
     }
 
-    private fun rememberedColorFor(style: InkStyle): InkColor {
-        if (sheet.page.penStyle == style) return sheet.page.inkColor
-        val (_, defColor) = defaultPreset(style)
-        val colorKey = "${INK_COLOR}_${style.wire}"
-        val colorWire = if (toolPreferences.contains(colorKey)) toolPreferences.getInt(colorKey, defColor.wire)
-        else if (style == InkStyle.PEN) toolPreferences.getInt(INK_COLOR, defColor.wire) else defColor.wire
-        return InkColor.entries.firstOrNull { it.wire == colorWire } ?: defColor
-    }
+    private fun rememberedColorFor(style: InkStyle): InkColor =
+        if (sheet.page.penStyle == style) sheet.page.inkColor else prefs.loadBrushPreset(style).color
 
     private fun brushIconWithColorBadge(style: InkStyle, iconRes: Int, enabled: Boolean): Drawable {
         val base = getDrawable(iconRes)!!.mutate()
@@ -1231,7 +960,7 @@ open class EditorActivity : Activity() {
             changeZoomRelative = { relative ->
                 if (page.zoomRelativeSize != relative) {
                     page.zoomRelativeSize = relative
-                    toolPreferences.edit().putBoolean(ZOOM_RELATIVE_SIZE, relative).apply()
+                    prefs.zoomRelativeSize = relative
                     sheet.inkSettingsChanged()
                 }
             })
@@ -1259,10 +988,8 @@ open class EditorActivity : Activity() {
             findViewById(R.id.quick_color_red),
             findViewById(R.id.quick_color_yellow),
         )
-        for (i in quickColorSlots.indices) {
-            val savedWire = toolPreferences.getInt("${QUICK_COLOR_PREFIX}$i", quickColorSlots[i].wire)
-            quickColorSlots[i] = InkColor.entries.firstOrNull { it.wire == savedWire } ?: quickColorSlots[i]
-        }
+        val loadedSlots = prefs.loadQuickColors(quickColorSlots)
+        for (i in quickColorSlots.indices) quickColorSlots[i] = loadedSlots[i]
         toolRail.visibility = View.VISIBLE
         findViewById<View>(R.id.ink_strip).visibility = View.VISIBLE
         inkEraser.visibility = View.VISIBLE
@@ -1291,7 +1018,7 @@ open class EditorActivity : Activity() {
                     page.penStyle = style
                     loadBrushPreset(style)
                 }
-                toolPreferences.edit().putInt(PEN_STYLE, style.wire).apply()
+                prefs.penStyle = style
                 updateInkStrip()
                 sheet.inkSettingsChanged()
             }
@@ -1336,7 +1063,7 @@ open class EditorActivity : Activity() {
             button.setOnLongClickListener {
                 val color = page.inkColor
                 quickColorSlots[slotIndex] = color
-                toolPreferences.edit().putInt("${QUICK_COLOR_PREFIX}$slotIndex", color.wire).apply()
+                prefs.saveQuickColor(slotIndex, color)
                 updateInkStrip()
                 val label = getString(colors.getValue(color))
                 showNotice(getString(R.string.editor_quick_color_pinned, label))
@@ -1855,18 +1582,7 @@ open class EditorActivity : Activity() {
         const val CURRENT_TITLE = "currentTitle"
         const val LINE_TOOL = "lineTool"
         const val PARTIAL_ERASE = "partialErase"
-        const val PEN_SIZE = "penSize"
-        const val PEN_STYLE = "penStyle"
-        const val PEN_WIDTH_MULT = "penWidthMult"
-        const val INK_COLOR = "inkColor"
-        const val QUICK_COLOR_PREFIX = "quickColor_"
-        const val ZOOM_RELATIVE_SIZE = "zoomRelativeSize"
-        const val RAIL_ON_RIGHT = "railOnRight"
         const val FOCUS_MODE = "focusMode"
-        const val ROTATION_LOCKED = "rotationLocked"
-        const val ANGLE_SNAP = "angleSnap"
-        const val STYLUS_BUTTON = "stylusButton"
-        const val TEXT_FONT_SIZE = "textFontSize"
         val widths = linkedMapOf(PenSize.THIN to R.string.pen_thin,
             PenSize.MEDIUM to R.string.pen_medium, PenSize.THICK to R.string.pen_thick)
         val colors = linkedMapOf(

@@ -16,6 +16,8 @@ import kotlin.math.abs
 import kotlin.math.atan2
 import kotlin.math.hypot
 import kotlin.math.roundToInt
+import org.sketchfield.core.canvas.MultiFingerTap
+import org.sketchfield.core.canvas.OffscreenCompass
 import org.sketchfield.core.canvas.PaperGrid
 import org.sketchfield.core.geometry.LassoSelection
 import org.sketchfield.core.ink.ShapeInk
@@ -164,11 +166,7 @@ internal class EditorPage(private val view: View, val redraw: () -> Unit) {
     private var shape: List<StrokeSample>? = null
     private var holdPoint: StrokeSample? = null
     private val slop = ViewConfiguration.get(view.context).scaledTouchSlop.toFloat()
-    private val fingers = HashMap<Int, Pair<Float, Float>>(3)
-    private var multiTapActive = false
-    private var multiTapStartTime = 0L
-    private var multiTapMaxPointers = 0
-    private var multiTapMoved = false
+    private val multiTap = MultiFingerTap(moveLimitPx = slop * 1.4f)
     private var cachedBoundsDoc: StrokeDocument? = null
     private var cachedBoundsRev = Long.MIN_VALUE
     private var cachedBoundsLayers: Any? = null
@@ -298,30 +296,8 @@ internal class EditorPage(private val view: View, val redraw: () -> Unit) {
      * Returns a directional arrow ("↑", "↗", ..., "↖") when the document has visible marks
      * completely outside the current viewport, or null when marks are visible or the sheet is blank.
      */
-    fun offscreenArrow(): String? {
-        if (!hasSheetArea) return null
-        val ink = sceneBoundsCached() ?: return null
-        val visible = camera.worldBounds(0.0, 0.0, view.width.toDouble(), view.height.toDouble())
-        if (ink.intersects(visible.left, visible.top, visible.right, visible.bottom)) return null
-        val targetWorldX = (ink.left + ink.right) * 0.5
-        val targetWorldY = (ink.top + ink.bottom) * 0.5
-        val vx = camera.viewX(targetWorldX, targetWorldY)
-        val vy = camera.viewY(targetWorldY, targetWorldX)
-        val dx = vx - view.width * 0.5f
-        val dy = vy - view.height * 0.5f
-        if (!dx.isFinite() || !dy.isFinite()) return "\u2191"
-        val deg = ((atan2(dy.toDouble(), dx.toDouble()) * 180.0 / PI) + 360.0) % 360.0
-        val sector = (((deg + 22.5) % 360.0) / 45.0).toInt().coerceIn(0, 7)
-        return when (sector) {
-            0 -> "\u2192" // →
-            1 -> "\u2198" // ↘
-            2 -> "\u2193" // ↓
-            3 -> "\u2199" // ↙
-            4 -> "\u2190" // ←
-            5 -> "\u2196" // ↖
-            6 -> "\u2191" // ↑
-            else -> "\u2197" // ↗
-        }
+    fun offscreenArrow(): String? = if (!hasSheetArea) null else {
+        OffscreenCompass.directionArrow(camera, view.width, view.height, sceneBoundsCached())
     }
 
     /** Pan the viewport center directly to a world coordinate (used by the interactive minimap). */
@@ -367,11 +343,7 @@ internal class EditorPage(private val view: View, val redraw: () -> Unit) {
         }
     }
 
-    private fun cancelMultiTap() {
-        multiTapActive = false
-        multiTapMaxPointers = 0
-        multiTapMoved = false
-    }
+    private fun cancelMultiTap() = multiTap.cancel()
 
     fun cancelGesture() {
         imageSelection.cancelDrag()
@@ -393,7 +365,6 @@ internal class EditorPage(private val view: View, val redraw: () -> Unit) {
         if (!keepTap) {
             cancelMultiTap()
         }
-        fingers.clear()
         front?.finish()
         val inkDraft = live.isNotEmpty()
         if (inkDraft && draftStyle.isTranslucent) translucentDraft.reset()
@@ -555,7 +526,7 @@ internal class EditorPage(private val view: View, val redraw: () -> Unit) {
         val canceledUp = up && Build.VERSION.SDK_INT >= 33 && event.flags and MotionEvent.FLAG_CANCELED != 0
         if (penId == MotionEvent.INVALID_POINTER_ID) {
             if (canceledUp) { navigation.cancel(); cancelMultiTap() }
-            else if (!multiTapActive || multiTapMoved) navigate(event)
+            else if (!multiTap.active || multiTap.moved) navigate(event)
             else if (action == MotionEvent.ACTION_POINTER_DOWN) navigate(event) // Seed the pair without moving.
             return true
         }
@@ -976,50 +947,28 @@ internal class EditorPage(private val view: View, val redraw: () -> Unit) {
         if (event.pointerCount > 3 || palmRejected || (0 until event.pointerCount).any {
                 event.getToolType(it) != MotionEvent.TOOL_TYPE_FINGER
             } || (Build.VERSION.SDK_INT >= 33 && event.flags and MotionEvent.FLAG_CANCELED != 0)) {
-            cancelMultiTap()
+            multiTap.cancel()
             return
         }
-        val moveLimit = slop * 1.4f
         if (action == MotionEvent.ACTION_DOWN) {
-            fingers.clear()
-            val afterStylus = event.eventTime - lastStylusUpTime >= 220L
-            multiTapActive = afterStylus && !navPreview.isActive
-            multiTapStartTime = event.eventTime
-            multiTapMaxPointers = 1
-            multiTapMoved = false
-            fingers[event.getPointerId(i)] = event.getX(i) to event.getY(i)
+            multiTap.begin(event.getPointerId(i), event.getX(i), event.getY(i), event.eventTime, lastStylusUpTime, navPreview.isActive)
         } else if (action == MotionEvent.ACTION_POINTER_DOWN) {
-            fingers[event.getPointerId(i)] = event.getX(i) to event.getY(i)
-            if (multiTapActive) {
-                if (event.eventTime - multiTapStartTime > 200L) {
-                    cancelMultiTap()
-                } else {
-                    multiTapMaxPointers = maxOf(multiTapMaxPointers, event.pointerCount)
-                }
-            }
+            multiTap.join(event.getPointerId(i), event.getX(i), event.getY(i), event.eventTime, event.pointerCount)
         }
-        if (!multiTapActive) return
+        if (!multiTap.active) return
         for (j in 0 until event.pointerCount) {
-            val (x, y) = fingers[event.getPointerId(j)] ?: continue
-            val drifted = hypot((event.getX(j) - x).toDouble(), (event.getY(j) - y).toDouble()) > moveLimit ||
-                (0 until event.historySize).any { h ->
-                    hypot((event.getHistoricalX(j, h) - x).toDouble(), (event.getHistoricalY(j, h) - y).toDouble()) > moveLimit
-                }
-            if (drifted) {
-                multiTapMoved = true
-                multiTapActive = false
-                return
+            val id = event.getPointerId(j)
+            if (multiTap.checkMove(id, event.getX(j), event.getY(j))) return
+            for (h in 0 until event.historySize) {
+                if (multiTap.checkMove(id, event.getHistoricalX(j, h), event.getHistoricalY(j, h))) return
             }
         }
         if (action == MotionEvent.ACTION_UP) {
             navigation.clearPair()
-            val elapsed = event.eventTime - multiTapStartTime
-            val pointers = multiTapMaxPointers
-            val valid = multiTapActive && !multiTapMoved && !navPreview.isActive && elapsed in 0L..320L
-            cancelMultiTap()
-            if (valid) {
-                if (pointers == 3) redoGesture?.invoke()
-                else if (pointers == 2) undoGesture?.invoke()
+            when (multiTap.end(event.eventTime, navPreview.isActive)) {
+                MultiFingerTap.Action.REDO -> redoGesture?.invoke()
+                MultiFingerTap.Action.UNDO -> undoGesture?.invoke()
+                null -> Unit
             }
         }
     }

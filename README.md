@@ -1,3 +1,7 @@
+<p>
+  <img src="docs/design/sketchfield-mark.svg" alt="Sketchfield logo" width="56" height="56" />
+</p>
+
 # Sketchfield
 
 *Space to think. Freedom to draw.*

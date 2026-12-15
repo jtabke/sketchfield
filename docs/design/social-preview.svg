@@ -1,0 +1,49 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1280 640" width="1280" height="640" fill="none">
+  <defs>
+    <pattern id="dots" width="32" height="32" patternUnits="userSpaceOnUse">
+      <circle cx="16" cy="16" r="1.4" fill="#D4D4D4" />
+    </pattern>
+  </defs>
+
+  <!-- Crisp E Ink paper background with subtle dot grid -->
+  <rect width="1280" height="640" fill="#FFFFFF" />
+  <rect x="28" y="28" width="1224" height="584" rx="24" fill="url(#dots)" stroke="#171717" stroke-width="2.5" />
+
+  <!-- Subtle white card behind hero lockup for razor-sharp readability -->
+  <rect x="88" y="132" width="1104" height="376" rx="20" fill="#FFFFFF" stroke="#D4D4D4" stroke-width="1.5" />
+
+  <!-- Breaking the Page brand mark -->
+  <g transform="translate(148, 224)">
+    <rect x="0" y="0" width="192" height="192" rx="40" fill="#FFFFFF" stroke="#171717" stroke-width="5" />
+    <g transform="translate(12, 12) scale(2.625)">
+      <path
+        d="M46 21 V16 C46 12.7 43.3 10 40 10 H16 C12.7 10 10 12.7 10 16 V48 C10 51.3 12.7 54 16 54 H40 C43.3 54 46 51.3 46 48 V41"
+        stroke="#171717"
+        stroke-width="3.2"
+        stroke-linecap="round"
+        stroke-linejoin="round" />
+      <path
+        d="M17 44.5 C21 34 27 26.5 34.5 28.5 C40.2 30 39.2 36.8 44.2 35.8 C48.8 34.8 53 28.8 56.8 23.2 C57.8 21.8 59.6 22.8 58.6 24.4 C54.2 31.6 49.8 39.6 43.2 41 C36.2 42.4 36.2 34.8 32.4 33.8 C27.8 32.6 23.6 38.2 20.6 46 C19.8 47.8 16.2 46.5 17 44.5 Z"
+        fill="#171717" />
+    </g>
+  </g>
+
+  <!-- Title & tagline -->
+  <text x="392" y="286" fill="#171717" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="80" font-weight="700" letter-spacing="-2">Sketchfield</text>
+  <text x="396" y="344" fill="#595959" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="30" font-weight="400">Space to think. Freedom to draw.</text>
+
+  <!-- Feature pills -->
+  <g transform="translate(396, 384)" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="18" font-weight="600">
+    <rect x="0" y="0" width="224" height="42" rx="21" fill="#F7F7F7" stroke="#171717" stroke-width="1.5" />
+    <text x="112" y="27" text-anchor="middle" fill="#171717">Infinite Vector Canvas</text>
+
+    <rect x="238" y="0" width="144" height="42" rx="21" fill="#F7F7F7" stroke="#171717" stroke-width="1.5" />
+    <text x="310" y="27" text-anchor="middle" fill="#171717">E Ink Native</text>
+
+    <rect x="396" y="0" width="150" height="42" rx="21" fill="#F7F7F7" stroke="#171717" stroke-width="1.5" />
+    <text x="471" y="27" text-anchor="middle" fill="#171717">Local-First</text>
+
+    <rect x="560" y="0" width="136" height="42" rx="21" fill="#171717" />
+    <text x="628" y="27" text-anchor="middle" fill="#FFFFFF">Apache-2.0</text>
+  </g>
+</svg>

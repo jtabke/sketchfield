@@ -1,28 +1,64 @@
-<p>
-  <img src="docs/design/sketchfield-mark.svg" alt="Sketchfield logo" width="56" height="56" />
-</p>
+<div align="center">
+  <img src="docs/design/sketchfield-mark.svg" alt="Sketchfield logo" width="72" height="72" />
+  <h1>Sketchfield</h1>
+  <p><em>Space to think. Freedom to draw.</em></p>
+  <p>
+    <a href="LICENSE"><img src="https://img.shields.io/badge/License-Apache--2.0-171717?style=flat-square" alt="Apache-2.0 License" /></a>
+    <img src="https://img.shields.io/badge/Kotlin-2.1-171717?style=flat-square" alt="Kotlin 2.1" />
+    <img src="https://img.shields.io/badge/Platform-Android%2010%2B%20%C2%B7%20E%20Ink-171717?style=flat-square" alt="Android 10+ · E Ink" />
+    <img src="https://img.shields.io/badge/Storage-Local--First%20SQLite-171717?style=flat-square" alt="Local-First SQLite" />
+  </p>
+</div>
 
-# Sketchfield
-
-*Space to think. Freedom to draw.*
-
-Sketchfield is a local-first, two-dimensional infinite-canvas sketchbook engineered for E Ink tablets, starting with the **BOOX Note Air 3 C (Android 12)**. Its core document, geometry, ink, and canvas math live in a pure-Kotlin JVM module (`core/`) with zero Android or vendor SDK dependencies, paired with a high-contrast E Ink Android editor and an opt-in BOOX direct-pen backend.
+Sketchfield is a local-first, two-dimensional infinite-canvas sketchbook engineered for E Ink tablets, starting with the **BOOX Note Air 3 C (Android 12)**. Its document model, spatial index, brushes, geometry, and SVG export live in a pure-Kotlin JVM module (`core/`) with zero Android or vendor SDK dependencies, paired with a high-contrast E Ink Android editor and an opt-in BOOX direct-pen backend.
 
 > **Status: Active prototype & Phase 0 hardware validation.** Physical pen-to-panel latency has not yet been formally measured; treat installed builds as prototype software and keep backups of important sketches.
 
 ## Highlights
 
-- **Infinite vector canvas:** Pan, pinch-zoom (0.125×–16×), two-finger rotation with optional lock/angle snap, Overview fit-all, named saved views, an interactive **Canvas Minimap**, and an off-screen directional **"Back to drawing"** compass pill.
-- **Brushes & Kaleido 3 palette:** Five vector brushes (Fineliner, Pressure pen, Pencil, Ink brush, translucent Highlighter) with per-brush presets, coarse + fine width sliders with a curved squiggle preview, zoom-relative sizing, a 12-color Kaleido 3 palette, and 4 pinnable quick-color slots.
-- **Editing & power tools:** Whole-stroke and partial erasing, palm-safe finger tap-to-select, lasso selection with 4-corner vector resize, group/ungroup, flip H/V, copy/paste, straight Line tool with live angle & length readout, hold-to-shape recognition with 1-tap *Keep raw*, text labels, embedded images, and multi-layer stacks (opacity, visibility, lock, reorder).
-- **E Ink-native UI & gestures:** Zero-animation monochrome modals, dropdown menus, popovers, sliders, and inline notice pills; single 2-finger tap Undo / 3-finger tap Redo; Focus mode; inline tap-to-rename title; Wacom/EMR hover cursor; and opt-in BOOX direct-pen fast ink (`TouchHelper`).
-- **Local-first Sketchbook & exports:** Private per-sketch SQLite storage, folders, search from any folder, multi-column thumbnail gallery with relative timestamps and pin/grid badges, 5 paper templates (Blank, Dot, Square, Lined, Isometric), editable `.sf-backup` export/restore, and PNG, vector SVG, and PDF exports.
+- **Infinite vector canvas:** Smooth pan, pinch-zoom (0.125×–16×), two-finger rotation with optional lock and 15° angle snap, Overview fit-all, named saved views, an interactive **Canvas Minimap**, and an off-screen directional **"Back to drawing"** compass pill.
+- **5 brushes & Kaleido 3 palette:** Fineliner, Pressure pen, Pencil, Ink brush, and translucent Highlighter with per-brush remembered presets, coarse + fine width sliders with a framed curved squiggle preview, zoom-relative sizing, a 12-color Kaleido 3 palette, and 4 pinnable quick-color slots.
+- **Precision editing & power tools:** Whole-stroke and partial erasing, palm-safe finger tap-to-select, lasso selection with 4-corner vector resize, group/ungroup, flip H/V, copy/paste, straight Line tool with live angle & length readout, hold-to-shape recognition with 1-tap **Keep raw**, text labels, embedded images, and multi-layer stacks (opacity, visibility, lock, reorder).
+- **E Ink-native UI:** Zero-animation high-contrast monochrome modals, icon-anchored dropdown menus, popovers, ringed sliders, and inline notice pills; Focus mode; inline tap-to-rename title; Wacom/EMR hover cursor; and opt-in BOOX direct-pen fast ink (`TouchHelper`).
+- **Local-first Sketchbook & exports:** Private per-sketch SQLite storage, nested folders, search from any folder, multi-column thumbnail gallery with relative timestamps and pin/template badges, 5 paper templates (Blank, Dot, Square, Lined, Isometric), editable `.sf-backup` export/restore, and PNG, vector SVG, and PDF export.
+
+## Gestures & shortcuts
+
+| Interaction | Action |
+| --- | --- |
+| **Stylus** | Draw with the active brush (fingers never deposit ink) |
+| **Two-finger drag / pinch / twist** | Pan, zoom (0.125×–16×), and rotate canvas |
+| **Two-finger tap** | Undo *(palm-safe, works in Focus mode)* |
+| **Three-finger tap** | Redo *(palm-safe, works in Focus mode)* |
+| **Quick single-finger tap on ink / text / image** | Select object with 4-corner resize & floating action pill |
+| **Re-tap active brush** | Open Width, Fine size, and Color popover |
+| **Re-tap Eraser** | Toggle between Whole-stroke and Partial eraser |
+| **Long-press a quick-color slot** | Pin the currently selected color to that slot |
+| **Hold stylus still at end of stroke** *(when enabled)* | Snap to clean line, circle, ellipse, or rectangle (1-tap **Keep raw** to revert) |
+| **Tap `100%` zoom badge** | Open interactive Canvas Minimap, paper grid, rotation/snap, and saved views |
+| **Long-press `100%` zoom badge** | Fit all marks (**Overview**) |
+| **Tap sketch title in Editor** | Rename the open sketch in place |
+
+## Architecture
+
+One pure-Kotlin document core, zero vendor dependencies in generic builds, and pluggable input/display paths:
+
+```mermaid
+flowchart LR
+    Input["Stylus & Touch Input<br/>Android MotionEvent / Opt-in BOOX TouchHelper"] --> Sheet["EditorSheet & EditorPage<br/>Viewport, Gestures, Hover, Preview"]
+    UI["E Ink Chrome<br/>Toolbar, Rail, EInkMenu, Popovers, Layers"] --> Sheet
+    Sheet --> Core["Pure-Kotlin core/ (JVM)<br/>StrokeDocument, Spatial Index, Brushes, ShapeInk, SvgExport"]
+    Core --> Storage["Local Storage<br/>Per-Sketch SQLite + Atomic Metadata"]
+    Core --> Export["Portable Exports<br/>.sf-backup · PNG · SVG · PDF"]
+```
+
+See [docs/architecture.md](docs/architecture.md) for full ownership boundaries, live-to-final ink handoff, and double-precision coordinate rules.
 
 ## Build on Linux
 
 Prerequisites: x86-64 Linux, Bash, Git, and a working local Docker Engine. No Android Studio, account, signing secret, or vendor SDK is required for the portable build.
 
-### Build the generic Sketchbook & Editor APK
+### Build & install the generic Sketchbook & Editor APK
 
 ```sh
 ./scripts/lab-build :core:test :prototypes:editor:lintDebug :prototypes:editor:assembleDebug
@@ -30,7 +66,7 @@ Prerequisites: x86-64 Linux, Bash, Git, and a working local Docker Engine. No An
 
 Output APK: `prototypes/editor/build/outputs/apk/debug/editor-debug.apk`.
 
-Install onto a USB-connected Android tablet (never uninstall or clear app data when updating an existing installation):
+Install onto a USB-connected Android tablet *(always use `install -r` — never uninstall or clear app data when updating an existing installation)*:
 
 ```sh
 adb devices -l
@@ -39,7 +75,7 @@ adb -s "$SERIAL" install -r prototypes/editor/build/outputs/apk/debug/editor-deb
 adb -s "$SERIAL" shell am start -n org.sketchfield.prototype.editor/.SketchbookActivity
 ```
 
-For BOOX Note Air 3 C direct-pen builds (opt-in, requires locally cached BOOX SDK artifacts), see [direct-pen.md](prototypes/editor/direct-pen.md).
+For opt-in BOOX Note Air 3 C direct-pen builds (requires locally cached BOOX SDK artifacts), see [prototypes/editor/direct-pen.md](prototypes/editor/direct-pen.md).
 
 ### Run the full portable CI check
 
@@ -69,8 +105,8 @@ See the [latency guide](docs/latency.md) and [BOOX pen lab](docs/boox-pen-lab.md
 
 | Path | Responsibility |
 | --- | --- |
-| [`core/`](core/) | Pure-Kotlin document model, spatial index, brushes, geometry, paper grids, SVG export, and JVM unit tests |
-| [`prototypes/editor/`](prototypes/editor/) | Android Sketchbook library, infinite-canvas editor, SQLite storage, backups, and opt-in BOOX fast-ink adapter ([README](prototypes/editor/README.md)) |
+| [`core/`](core/) | Pure-Kotlin document model, spatial index, brushes, geometry, gestures, paper grids, SVG export, and JVM unit tests |
+| [`prototypes/editor/`](prototypes/editor/) | Android Sketchbook library, infinite-canvas editor, SQLite storage, backups, and opt-in BOOX fast-ink adapter ([guide](prototypes/editor/README.md)) |
 | [`probe/`](probe/) | Disposable Phase 0 Android control and BOOX lab A/B experiments |
 | [`scripts/`](scripts/) | Digest-pinned container build wrapper (`lab-build`) and latency capture/scoring tools |
 | [`docs/architecture.md`](docs/architecture.md) | Input ownership, live-to-final handoff, coordinates, editing, and storage design |
@@ -79,6 +115,7 @@ See the [latency guide](docs/latency.md) and [BOOX pen lab](docs/boox-pen-lab.md
 | [`docs/validation.md`](docs/validation.md) | Hardware A/B experiments, workloads, and acceptance criteria |
 | [`docs/run-record.md`](docs/run-record.md) | Sanitized experiment run record format (raw captures stay in ignored `captures/`) |
 | [`docs/design/README.md`](docs/design/README.md) | Offline UI/UX design board and visual explorations |
+| [`CHANGELOG.md`](CHANGELOG.md) | Notable unreleased changes and milestones |
 | [`CONTRIBUTING.md`](CONTRIBUTING.md) | Pinned toolchain, native Linux / Android Studio setup, device rules, and review checklist |
 
 ## Licensing

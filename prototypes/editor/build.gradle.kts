@@ -18,6 +18,15 @@ require(!inkTimings || fastInk) { "Ink timings require -PbooxFastInk=true" }
 val booxEditorLab = booxSdk && !fastInk
 val sketchbookCheck = providers.gradleProperty("sketchbookCheck").orNull == "true"
 
+val appVersionName = providers.gradleProperty("sketchfieldVersionName").orNull ?: "0.2.1-alpha"
+val appVersionCode = providers.gradleProperty("sketchfieldVersionCode").orNull?.toIntOrNull() ?: 3
+val releaseKeystorePath = System.getenv("SKETCHFIELD_KEYSTORE_PATH")?.takeIf { it.isNotBlank() }
+val releaseKeystorePassword = System.getenv("SKETCHFIELD_KEYSTORE_PASSWORD")?.takeIf { it.isNotBlank() }
+val releaseKeyAlias = System.getenv("SKETCHFIELD_KEY_ALIAS")?.takeIf { it.isNotBlank() }
+val releaseKeyPassword = System.getenv("SKETCHFIELD_KEY_PASSWORD")?.takeIf { it.isNotBlank() }
+val hasReleaseSigning = releaseKeystorePath != null && releaseKeystorePassword != null &&
+    releaseKeyAlias != null && releaseKeyPassword != null
+
 android {
     namespace = "org.sketchfield.prototype.editor"
     compileSdk = 35
@@ -27,14 +36,34 @@ android {
         applicationId = "org.sketchfield.prototype.editor"
         minSdk = 29
         targetSdk = 34
-        versionCode = 1
-        versionName = "0.0.1-prototype"
+        versionCode = appVersionCode
+        versionName = appVersionName
         val check = when {
             fastInk -> "FastInkCheck"
             sketchbookCheck -> "SketchbookCheck"
             else -> "RedrawCheck"
         }
         testInstrumentationRunner = "org.sketchfield.prototype.editor.$check"
+    }
+    if (hasReleaseSigning) {
+        signingConfigs {
+            create("release") {
+                storeFile = file(releaseKeystorePath!!)
+                storePassword = releaseKeystorePassword
+                keyAlias = releaseKeyAlias
+                keyPassword = releaseKeyPassword
+            }
+        }
+    }
+    buildTypes {
+        getByName("release") {
+            isMinifyEnabled = true
+            isShrinkResources = true
+            proguardFiles(getDefaultProguardFile("proguard-android-optimize.txt"), "proguard-rules.pro")
+            if (hasReleaseSigning) {
+                signingConfig = signingConfigs.getByName("release")
+            }
+        }
     }
     if (booxEditorLab) {
         buildTypes.create("booxEditor") {

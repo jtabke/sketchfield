@@ -187,6 +187,10 @@ internal class EditorSheet(context: Context, attrs: AttributeSet) : FrameLayout(
         if (changed) fastInk?.geometryChanged()
     }
 
+    internal fun recordCachedSceneDraw() {
+        sceneDraws++
+    }
+
     internal fun drawScene(canvas: Canvas) {
         sceneDraws++
         page.draw(canvas, showDraft = page.front?.active != true)

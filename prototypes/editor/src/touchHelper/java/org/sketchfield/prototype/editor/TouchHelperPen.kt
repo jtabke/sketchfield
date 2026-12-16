@@ -581,7 +581,9 @@ private class TouchHelperPen(private val sheet: EditorSheet) : EditorFastInk {
         " failure=${failed ?: "none"} fed=$fed handled=$handled sdkBegin=$sdkBegins sdkMove=$sdkMoves" +
         " sdkList=$sdkLists sdkEnd=$sdkEnds penUpRefresh=$penUpRefreshes rawCommits=$rawCommits" +
         " fallbackTips=$fallbackTips nativeBrush=$lastNativeBrush scenePosts=${scene?.posts ?: 0}" +
-        " partialPosts=${scene?.partialRequests ?: 0} finalOwner=android panel=unverified"
+        " partialPosts=${scene?.partialRequests ?: 0}" +
+        (scene?.backingCache?.let { " cacheStamps=${it.stamps} cacheRebuilds=${it.rebuilds}" } ?: "") +
+        " finalOwner=android panel=unverified"
 
     private companion object {
         const val TAG = "SketchfieldTouchHelper"

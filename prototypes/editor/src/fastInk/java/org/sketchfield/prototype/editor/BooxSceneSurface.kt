@@ -33,6 +33,7 @@ internal class BooxSceneSurface(
     private var disabled = false
     val timings = if (BuildConfig.BOOX_INK_TIMINGS) InkStageTimings() else null
     val retained = if (BuildConfig.BOOX_RETAINED_INK) RetainedInkPage(sheet.page, timings) else null
+    val backingCache = if (retained == null) SceneBackingCache(sheet) else null
     private var scheduledAt = 0L
     private var preparationQueued = false
     val retainedReady get() = retained?.ready(width, height) == true
@@ -87,6 +88,10 @@ internal class BooxSceneSurface(
             sheet.page.captureCachedScene = { target, bw, bh ->
                 matchesSheetSize && retained.copyPreview(target, bw, bh)
             }
+        } else if (backingCache != null) {
+            sheet.page.captureCachedScene = { target, bw, bh ->
+                matchesSheetSize && backingCache.copyPreview(target, bw, bh)
+            }
         }
     }
 
@@ -138,8 +143,11 @@ internal class BooxSceneSurface(
         if (retained != null) {
             sheet.page.retainTranslucentLift = null
             sheet.page.captureCachedScene = null
+        } else if (backingCache != null) {
+            sheet.page.captureCachedScene = null
         }
         retained?.clear()
+        backingCache?.clear()
         cancelFrame()
         holder.removeCallback(this)
         visibility = GONE
@@ -151,6 +159,7 @@ internal class BooxSceneSurface(
         cancelFrame()
         available = false
         retained?.clear()
+        backingCache?.clear()
         lost()
         available = width > 0 && height > 0
         change()
@@ -161,6 +170,7 @@ internal class BooxSceneSurface(
         cancelFrame()
         full = true
         retained?.clear()
+        backingCache?.clear()
         lost()
     }
 
@@ -181,7 +191,8 @@ internal class BooxSceneSurface(
             try {
                 timings.measure(FRAME_DRAW) {
                     if (!sheet.page.drawNavigationPreview(canvas, width, height) &&
-                        (!matchesSheetSize || retained?.draw(canvas, width, height) != true)) {
+                        (!matchesSheetSize || retained?.draw(canvas, width, height) != true) &&
+                        (!matchesSheetSize || backingCache?.draw(canvas, width, height, full) != true)) {
                         canvas.drawColor(Color.WHITE) // Applies only to the clip actually returned by the holder.
                         sheet.drawScene(canvas)
                     }

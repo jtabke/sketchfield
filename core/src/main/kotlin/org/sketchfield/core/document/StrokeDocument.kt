@@ -416,6 +416,65 @@ class StrokeDocument() {
         return clip(replacements)
     }
 
+    /** Translate active-layer strokes by per-stroke (dx, dy) deltas in one atomic Undo step. */
+    fun translateStrokesById(shifts: Map<Long, Pair<Double, Double>>): Boolean {
+        if (!canEditActive || shifts.isEmpty()) return false
+        val replacements = LinkedHashMap<Stroke, Stroke?>(shifts.size)
+        for (stroke in strokes) {
+            val delta = shifts[stroke.id] ?: continue
+            if (stroke.layerId != activeLayerId) continue
+            val (dx, dy) = delta
+            if (dx == 0.0 && dy == 0.0) continue
+            val moved = LassoSelection.transform(stroke, dx, dy) ?: return false
+            replacements[stroke] = moved
+        }
+        if (replacements.isEmpty()) return false
+        return clip(replacements)
+    }
+
+    /**
+     * Transform selected strokes and simultaneously re-stretch any attached smart connectors
+     * (e.g., lines/arrows anchored to moved diagram shapes) in one atomic Undo step.
+     */
+    fun transformStrokesWithUpdates(
+        ids: Set<Long>,
+        dx: Double,
+        dy: Double,
+        pivotX: Double = 0.0,
+        pivotY: Double = 0.0,
+        scale: Double = 1.0,
+        angleRad: Double = 0.0,
+        sampleUpdates: Map<Long, List<StrokeSample>> = emptyMap(),
+    ): Boolean {
+        if (!canEditActive || (ids.isEmpty() && sampleUpdates.isEmpty())) return false
+        if (dx == 0.0 && dy == 0.0 && scale == 1.0 && angleRad == 0.0 && sampleUpdates.isEmpty()) return false
+        val replacements = LinkedHashMap<Stroke, Stroke?>()
+        for (stroke in strokes) {
+            if (stroke.layerId != activeLayerId) continue
+            if (stroke.id in ids) {
+                val moved = LassoSelection.transform(stroke, dx, dy, pivotX, pivotY, scale, angleRad) ?: return false
+                replacements[stroke] = moved
+            } else {
+                val updated = sampleUpdates[stroke.id] ?: continue
+                if (updated.isNotEmpty()) {
+                    replacements[stroke] = Stroke(
+                        id = stroke.id,
+                        input = updated,
+                        size = stroke.size,
+                        contourBreaks = emptySet(),
+                        style = stroke.style,
+                        color = stroke.color,
+                        layerId = stroke.layerId,
+                        widthScale = stroke.widthScale,
+                        groupId = stroke.groupId,
+                    )
+                }
+            }
+        }
+        if (replacements.isEmpty()) return false
+        return clip(replacements)
+    }
+
     /** Mirror selected active-layer strokes horizontally or vertically about their combined bounding box center. */
     fun flipStrokes(ids: Set<Long>, horizontal: Boolean): Boolean {
         if (!canEditActive || ids.isEmpty()) return false

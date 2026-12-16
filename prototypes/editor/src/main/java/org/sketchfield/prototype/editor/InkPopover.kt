@@ -23,6 +23,7 @@ import org.sketchfield.core.ink.BasicPen
 import org.sketchfield.core.ink.InkColor
 import org.sketchfield.core.ink.InkStyle
 import org.sketchfield.core.ink.PenSize
+import org.sketchfield.core.ink.PressureCurve
 import kotlin.math.PI
 import kotlin.math.roundToInt
 import kotlin.math.sin
@@ -44,10 +45,14 @@ internal class InkPopover(private val content: FrameLayout, private val visible:
         selectedColor: InkColor,
         style: InkStyle,
         zoomRelativeSize: Boolean,
+        smoothing: Float = 0f,
+        pressureCurve: PressureCurve = PressureCurve.LINEAR,
         changeWidth: (PenSize) -> Unit,
         changeWidthMultiplier: (Float) -> Unit,
         changeColor: (InkColor) -> Unit,
         changeZoomRelative: (Boolean) -> Unit,
+        changeSmoothing: ((Float) -> Unit)? = null,
+        changePressureCurve: ((PressureCurve) -> Unit)? = null,
     ) {
         if (content.width == 0 || content.height == 0) return
         dismiss()
@@ -98,6 +103,82 @@ internal class InkPopover(private val content: FrameLayout, private val visible:
             minHeight = context.dp(44)
             setOnCheckedChangeListener { _, checked -> changeZoomRelative(checked) }
         }, LinearLayout.LayoutParams(-1, -2))
+
+        if (changeSmoothing != null) {
+            val smoothHeading = TextView(context).apply {
+                text = context.getString(R.string.editor_smoothing_value, (smoothing * 100f).roundToInt())
+                textSize = 12f
+                setTextColor(context.getColor(R.color.editor_disabled))
+                setPadding(0, context.dp(4), 0, context.dp(2))
+            }
+            widthControls.addView(smoothHeading, LinearLayout.LayoutParams(-1, -2))
+            val smoothSlider = SeekBar(context).apply {
+                max = 10
+                progress = (smoothing * 10f).roundToInt().coerceIn(0, 10)
+                setPadding(context.dp(12), context.dp(6), context.dp(12), context.dp(6))
+                setBackgroundResource(R.drawable.editor_action_background)
+                progressDrawable = context.getDrawable(R.drawable.eink_slider_track)
+                thumb = context.getDrawable(R.drawable.eink_slider_thumb)
+                splitTrack = false
+                setOnSeekBarChangeListener(object : SeekBar.OnSeekBarChangeListener {
+                    override fun onProgressChanged(bar: SeekBar, value: Int, fromUser: Boolean) {
+                        val next = (value / 10f).coerceIn(0f, 1f)
+                        smoothHeading.text = context.getString(R.string.editor_smoothing_value, value * 10)
+                        if (fromUser) changeSmoothing(next)
+                    }
+                    override fun onStartTrackingTouch(bar: SeekBar) = Unit
+                    override fun onStopTrackingTouch(bar: SeekBar) = Unit
+                })
+            }
+            widthControls.addView(smoothSlider, LinearLayout.LayoutParams(-1, context.dp(38)))
+        }
+
+        if (changePressureCurve != null) {
+            widthControls.addView(TextView(context).apply {
+                setText(R.string.editor_pressure_curve)
+                textSize = 12f
+                setTextColor(context.getColor(R.color.editor_disabled))
+                setPadding(0, context.dp(6), 0, context.dp(4))
+            }, LinearLayout.LayoutParams(-1, -2))
+            var chosenCurve = pressureCurve
+            val curveOptions = listOf(
+                PressureCurve.SOFT to R.string.pressure_soft,
+                PressureCurve.LINEAR to R.string.pressure_linear,
+                PressureCurve.FIRM to R.string.pressure_firm,
+            )
+            val curveButtons = ArrayList<TextView>(curveOptions.size)
+            fun refreshCurves() {
+                curveOptions.forEachIndexed { idx, (curve, _) ->
+                    val active = curve == chosenCurve
+                    curveButtons[idx].isSelected = active
+                    curveButtons[idx].isActivated = active
+                }
+            }
+            val curveRow = LinearLayout(context).apply { orientation = LinearLayout.HORIZONTAL }
+            curveOptions.forEachIndexed { idx, (curve, labelRes) ->
+                val pill = TextView(context).apply {
+                    setText(labelRes)
+                    setBackgroundResource(R.drawable.editor_pill_background)
+                    setTextColor(ink)
+                    textSize = 12f
+                    gravity = Gravity.CENTER
+                    setPadding(context.dp(8), context.dp(4), context.dp(8), context.dp(4))
+                    setOnClickListener {
+                        if (chosenCurve != curve) {
+                            chosenCurve = curve
+                            refreshCurves()
+                            changePressureCurve(curve)
+                        }
+                    }
+                }
+                curveButtons.add(pill)
+                curveRow.addView(pill, LinearLayout.LayoutParams(0, context.dp(34), 1f).apply {
+                    if (idx < curveOptions.lastIndex) marginEnd = context.dp(6)
+                })
+            }
+            refreshCurves()
+            widthControls.addView(curveRow, LinearLayout.LayoutParams(-1, -2).apply { bottomMargin = context.dp(4) })
+        }
 
         val palette = LinearLayout(context).apply {
             orientation = LinearLayout.VERTICAL

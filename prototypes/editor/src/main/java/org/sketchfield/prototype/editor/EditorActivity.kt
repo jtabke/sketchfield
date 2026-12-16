@@ -204,6 +204,7 @@ open class EditorActivity : Activity() {
             sheet.page.rotationLocked = prefs.rotationLocked
             sheet.page.angleSnap = prefs.angleSnap
             sheet.page.gridSnap = prefs.gridSnap
+            sheet.page.pressureCurve = prefs.pressureCurve
             sheet.page.stylusButtonAction = prefs.stylusButtonAction
             sheet.page.recognizeShapes = savedInstanceState?.getBoolean(SHAPE_HOLD) == true
             sheet.page.undoGesture = {
@@ -502,10 +503,17 @@ open class EditorActivity : Activity() {
         sheet.page.penSize = preset.size
         sheet.page.inkColor = preset.color
         sheet.page.customWidthMultiplier = preset.widthMultiplier
+        sheet.page.strokeSmoothing = preset.smoothing
     }
 
-    private fun saveBrushPreset(style: InkStyle, size: PenSize, color: InkColor, widthMult: Float = sheet.page.customWidthMultiplier) {
-        prefs.saveBrushPreset(style, size, color, widthMult)
+    private fun saveBrushPreset(
+        style: InkStyle,
+        size: PenSize,
+        color: InkColor,
+        widthMult: Float = sheet.page.customWidthMultiplier,
+        smoothing: Float = sheet.page.strokeSmoothing,
+    ) {
+        prefs.saveBrushPreset(style, size, color, widthMult, smoothing)
     }
 
     private fun promptRenameActive(sketch: Sketchbook.Entry) {
@@ -960,6 +968,8 @@ open class EditorActivity : Activity() {
         val page = sheet.page
         inkPopover.show(anchor, widths, page.penSize, page.customWidthMultiplier, colors, page.inkColor, page.penStyle,
             page.zoomRelativeSize,
+            smoothing = page.strokeSmoothing,
+            pressureCurve = page.pressureCurve,
             changeWidth = { size ->
                 if (page.penSize != size) {
                     page.penSize = size
@@ -988,6 +998,18 @@ open class EditorActivity : Activity() {
                     page.zoomRelativeSize = relative
                     prefs.zoomRelativeSize = relative
                     sheet.inkSettingsChanged()
+                }
+            },
+            changeSmoothing = { smooth ->
+                if (page.strokeSmoothing != smooth) {
+                    page.strokeSmoothing = smooth
+                    saveBrushPreset(page.penStyle, page.penSize, page.inkColor, page.customWidthMultiplier, smooth)
+                }
+            },
+            changePressureCurve = { curve ->
+                if (page.pressureCurve != curve) {
+                    page.pressureCurve = curve
+                    prefs.pressureCurve = curve
                 }
             })
     }

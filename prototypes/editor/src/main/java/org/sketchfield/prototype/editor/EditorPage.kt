@@ -35,6 +35,8 @@ import org.sketchfield.core.document.EraseGesture
 import org.sketchfield.core.ink.PenSize
 import org.sketchfield.core.ink.InkStyle
 import org.sketchfield.core.ink.InkColor
+import org.sketchfield.core.ink.PressureCurve
+import org.sketchfield.core.ink.StrokeStabilizer
 import org.sketchfield.core.ink.InkBounds
 import org.sketchfield.core.ink.StrokeSample
 
@@ -76,6 +78,8 @@ internal class EditorPage(private val view: View, val redraw: () -> Unit) {
     var inkColor = InkColor.BLACK
     var zoomRelativeSize = false
     var customWidthMultiplier = 1f
+    var strokeSmoothing = 0f
+    var pressureCurve = PressureCurve.LINEAR
     var angleSnap = true
     var gridSnap = false
     val ruler = RulerGuide()
@@ -574,7 +578,13 @@ internal class EditorPage(private val view: View, val redraw: () -> Unit) {
                     when {
                         sweep != null -> sweep.commit()
                         fitted != null -> document.addRecognizedStroke(live, fitted, draftSize, draftStyle, draftColor, draftWidthScale)
-                        else -> document.addStroke(draft(), draftSize, draftStyle, draftColor, widthScale = draftWidthScale)
+                        else -> {
+                            val rawDraft = draft()
+                            val committed = if (!drawingLine && rulerLockedEdge == 0 && strokeSmoothing > 0.01f && rawDraft.size >= 4) {
+                                StrokeStabilizer.smooth(rawDraft, strokeSmoothing)
+                            } else rawDraft
+                            document.addStroke(committed, draftSize, draftStyle, draftColor, widthScale = draftWidthScale)
+                        }
                     }
                 }
                 val retained = document === doc && doc.revision == before + 1 && doc.strokeCount == count + 1 &&
@@ -981,6 +991,9 @@ internal class EditorPage(private val view: View, val redraw: () -> Unit) {
     // Null discards a malformed contact; never commit a partial stroke or bridge an invalid sweep.
     private fun appendSamples(event: MotionEvent, i: Int, sweep: EraseGesture?, prepared: StylusSampleBatch?, ending: Boolean): Boolean? {
         var redraw = false
+        val tiltBoost = if (sweep == null && draftStyle == InkStyle.PENCIL) {
+            StrokeStabilizer.pencilTiltMultiplier(event.getAxisValue(MotionEvent.AXIS_TILT, i))
+        } else 1f
         fun append(x: Float, y: Float, time: Long, pressure: Float): Boolean {
             var vx = x.toDouble()
             var vy = y.toDouble()
@@ -1005,6 +1018,10 @@ internal class EditorPage(private val view: View, val redraw: () -> Unit) {
                     wy = snapped.y
                 }
             }
+            val effectivePressure = if (sweep == null) {
+                val shaped = pressureCurve.shape(pressure)
+                if (tiltBoost > 1f) (shaped * tiltBoost).coerceAtMost(1f) else shaped
+            } else pressure
             if (sweep == null) {
                 if (shape != null) {
                     // Once a shape has snapped on hold, never let lift flick or tiny tremor revert it.
@@ -1018,7 +1035,7 @@ internal class EditorPage(private val view: View, val redraw: () -> Unit) {
                         return true
                     }
                 }
-                val sample = StrokeSample(wx, wy, time, pressure)
+                val sample = StrokeSample(wx, wy, time, effectivePressure)
                 if (drawingLine && live.size == 2) live[1] = sample else live.add(sample)
                 if (drawingShape && live.size > 1) {
                     val anchor = holdPoint

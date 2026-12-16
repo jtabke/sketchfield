@@ -5,13 +5,14 @@ import android.content.SharedPreferences
 import org.sketchfield.core.ink.InkColor
 import org.sketchfield.core.ink.InkStyle
 import org.sketchfield.core.ink.PenSize
+import org.sketchfield.core.ink.PressureCurve
 
 /** Typed SharedPreferences wrapper for editor tool presets, quick colors, and canvas toggles. */
 internal class EditorPreferences(context: Context) {
     private val prefs: SharedPreferences =
         context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
 
-    data class BrushPreset(val size: PenSize, val color: InkColor, val widthMultiplier: Float)
+    data class BrushPreset(val size: PenSize, val color: InkColor, val widthMultiplier: Float, val smoothing: Float = 0f)
 
     var penStyle: InkStyle
         get() {
@@ -50,6 +51,10 @@ internal class EditorPreferences(context: Context) {
         get() = prefs.getFloat(TEXT_FONT_SIZE, 20f)
         set(value) { prefs.edit().putFloat(TEXT_FONT_SIZE, value).apply() }
 
+    var pressureCurve: PressureCurve
+        get() = PressureCurve.decode(prefs.getInt(PRESSURE_CURVE, PressureCurve.LINEAR.wire))
+        set(value) { prefs.edit().putInt(PRESSURE_CURVE, value.wire).apply() }
+
     fun defaultPreset(style: InkStyle): Pair<PenSize, InkColor> = when (style) {
         InkStyle.PEN -> PenSize.MEDIUM to InkColor.BLACK
         InkStyle.FINELINER -> PenSize.THIN to InkColor.BLACK
@@ -63,6 +68,7 @@ internal class EditorPreferences(context: Context) {
         val sizeKey = "${PEN_SIZE}_${style.wire}"
         val colorKey = "${INK_COLOR}_${style.wire}"
         val multKey = "${PEN_WIDTH_MULT}_${style.wire}"
+        val smoothKey = "${SMOOTHING}_${style.wire}"
         val sizeWire = if (prefs.contains(sizeKey)) prefs.getInt(sizeKey, defSize.wire)
         else if (style == InkStyle.PEN) prefs.getInt(PEN_SIZE, defSize.wire) else defSize.wire
         val colorWire = if (prefs.contains(colorKey)) prefs.getInt(colorKey, defColor.wire)
@@ -70,16 +76,18 @@ internal class EditorPreferences(context: Context) {
         val size = PenSize.entries.firstOrNull { it.wire == sizeWire } ?: defSize
         val color = InkColor.entries.firstOrNull { it.wire == colorWire } ?: defColor
         val mult = prefs.getFloat(multKey, 1f).coerceIn(0.4f, 3.0f)
-        return BrushPreset(size, color, mult)
+        val smoothing = prefs.getFloat(smoothKey, 0f).coerceIn(0f, 1f)
+        return BrushPreset(size, color, mult, smoothing)
     }
 
-    fun saveBrushPreset(style: InkStyle, size: PenSize, color: InkColor, widthMult: Float) {
+    fun saveBrushPreset(style: InkStyle, size: PenSize, color: InkColor, widthMult: Float, smoothing: Float = 0f) {
         prefs.edit()
             .putInt(PEN_SIZE, size.wire)
             .putInt(INK_COLOR, color.wire)
             .putInt("${PEN_SIZE}_${style.wire}", size.wire)
             .putInt("${INK_COLOR}_${style.wire}", color.wire)
             .putFloat("${PEN_WIDTH_MULT}_${style.wire}", widthMult)
+            .putFloat("${SMOOTHING}_${style.wire}", smoothing.coerceIn(0f, 1f))
             .apply()
     }
 
@@ -107,5 +115,7 @@ internal class EditorPreferences(context: Context) {
         private const val GRID_SNAP = "gridSnap"
         private const val STYLUS_BUTTON = "stylusButton"
         private const val TEXT_FONT_SIZE = "textFontSize"
+        private const val PRESSURE_CURVE = "pressureCurve"
+        private const val SMOOTHING = "smoothing"
     }
 }

@@ -143,6 +143,11 @@
     <string name="editor_fine_width_value">Fine size: %1$.1f px (%2$.1f×)</string>
     <string name="editor_quick_color_pinned">Pinned %1$s to quick slot</string>
     <string name="editor_zoom_relative">Relative to zoom</string>
+    <string name="editor_smoothing_value">Smoothing: %1$d%%</string>
+    <string name="editor_pressure_curve">Pressure feel</string>
+    <string name="pressure_soft">Soft</string>
+    <string name="pressure_linear">Linear</string>
+    <string name="pressure_firm">Firm</string>
     <string name="editor_color_value">Ink color: %1$s</string>
     <string name="editor_pick_color">Ink color</string>
     <string name="brush_pressure">Fountain pen</string>

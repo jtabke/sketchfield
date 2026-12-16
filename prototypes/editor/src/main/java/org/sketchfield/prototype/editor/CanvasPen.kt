@@ -22,7 +22,7 @@ import org.sketchfield.core.ink.InkStyle
 import org.sketchfield.core.ink.PenSize
 import org.sketchfield.core.ink.StrokeSample
 
-internal const val HIGHLIGHTER_ALPHA = 100
+internal const val HIGHLIGHTER_ALPHA = 120
 internal fun pencilAlpha(pressure: Float): Int {
     val p = pressure.coerceIn(0f, 1f).toDouble()
     return (36.0 + 219.0 * p.pow(0.75)).roundToInt().coerceIn(36, 255)
@@ -282,6 +282,25 @@ internal class CanvasPen(private val camera: Viewport) {
                     for (k in n - 1 downTo 0) path.lineTo(rx[k], ry[k])
                     path.close()
                     canvas.drawPath(path, fillPaint)
+                    // Round joins at sharp bends/hairpins so variable-width ribbons never pinch or bevel.
+                    var pNx = 0f; var pNy = 0f; var haveP = false
+                    for (k in 0 until n - 1) {
+                        val dx = xs[k + 1] - xs[k]; val dy = ys[k + 1] - ys[k]
+                        val len = kotlin.math.sqrt((dx * dx + dy * dy).toDouble()).toFloat()
+                        if (len <= 1e-4f) continue
+                        val snx = -dy / len; val sny = dx / len
+                        if (haveP) {
+                            val ax = pNx + snx; val ay = pNy + sny
+                            val r = rs[k]
+                            if (ax * ax + ay * ay < 2.40f && r >= 1.25f) {
+                                val jx = xs[k]; val jy = ys[k]
+                                if (!hasClip || (jx >= clipL && jx <= clipR && jy >= clipT && jy <= clipB)) {
+                                    canvas.drawCircle(jx, jy, r, fillPaint)
+                                }
+                            }
+                        }
+                        pNx = snx; pNy = sny; haveP = true
+                    }
                     // Round end cap (start cap already emitted by drawCircle above).
                     val lastX = xs[n - 1]; val lastY = ys[n - 1]; val lastR = rs[n - 1]
                     if (lastR >= 1.0f && (!hasClip || (lastX >= clipL && lastX <= clipR && lastY >= clipT && lastY <= clipB))) {

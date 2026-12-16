@@ -10,6 +10,7 @@ import org.sketchfield.core.canvas.Viewport
 import org.sketchfield.core.ink.InkColor
 import org.sketchfield.core.ink.InkStyle
 import org.sketchfield.core.ink.PenSize
+import org.sketchfield.core.ink.PressureCurve
 
 class RawStrokeCollectorTest {
     @Test fun freezesRotatedViewportAndBrushAcrossMidStrokeChanges() {
@@ -86,5 +87,40 @@ class RawStrokeCollectorTest {
         assertFalse(collector.down)
         collector.end(false, RawSample(15f, 15f, 1000f, 31L))
         assertEquals(2, completed.size)
+    }
+
+    @Test fun shapesPressureCurveAndFreezesSmoothingAtBegin() {
+        val camera = Viewport(0.0, 0.0, 1.0, 0.0)
+        var currentBrush = RawBrush(
+            size = PenSize.MEDIUM,
+            style = InkStyle.BRUSH,
+            color = InkColor.BLACK,
+            widthScale = 1f,
+            pressureCurve = PressureCurve.SOFT,
+            smoothing = 0.5f,
+        )
+        val completed = ArrayList<CompletedRawStroke>()
+        val collector = RawStrokeCollector(
+            camera = camera,
+            brushProvider = { currentBrush },
+            pressureMax = 4096f,
+            inside = { x, y -> x in 0f..500f && y in 0f..500f },
+            began = {},
+            lifted = { completed.add(it) },
+        )
+        collector.arm()
+        collector.begin(false, RawSample(10f, 10f, 1024f, 1L))
+        currentBrush = RawBrush(PenSize.THIN, InkStyle.PEN, InkColor.RED, 1f, PressureCurve.FIRM, 0f)
+        collector.list(false, listOf(
+            RawSample(10f, 10f, 1024f, 1L),
+            RawSample(30f, 10f, 2048f, 2L),
+        ))
+        collector.end(false, RawSample(30f, 10f, 2048f, 2L))
+
+        val stroke = completed.single()
+        assertEquals(PressureCurve.SOFT, stroke.brush.pressureCurve)
+        assertEquals(0.5f, stroke.brush.smoothing, 1e-6f)
+        assertEquals(PressureCurve.SOFT.shape(0.25f), stroke.samples[0].pressure, 1e-6f)
+        assertEquals(PressureCurve.SOFT.shape(0.5f), stroke.samples[1].pressure, 1e-6f)
     }
 }

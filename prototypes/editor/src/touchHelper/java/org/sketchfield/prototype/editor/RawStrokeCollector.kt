@@ -4,13 +4,21 @@ import org.sketchfield.core.canvas.Viewport
 import org.sketchfield.core.ink.InkColor
 import org.sketchfield.core.ink.InkStyle
 import org.sketchfield.core.ink.PenSize
+import org.sketchfield.core.ink.PressureCurve
 import org.sketchfield.core.ink.StrokeSample
 
 /** Immutable copy of an SDK TouchPoint in view-local pixels. Never retain the mutable vendor object. */
 internal data class RawSample(val x: Float, val y: Float, val force: Float, val timeMs: Long)
 
 /** Brush metadata frozen at raw contact BEGIN so a mid-stroke setting change cannot corrupt the stroke. */
-internal data class RawBrush(val size: PenSize, val style: InkStyle, val color: InkColor, val widthScale: Float = 1f)
+internal data class RawBrush(
+    val size: PenSize,
+    val style: InkStyle,
+    val color: InkColor,
+    val widthScale: Float = 1f,
+    val pressureCurve: PressureCurve = PressureCurve.LINEAR,
+    val smoothing: Float = 0f,
+)
 
 /** Completed raw contact ready to commit as one editable stroke or hardware-eraser sweep. */
 internal data class CompletedRawStroke(
@@ -117,8 +125,9 @@ internal class RawStrokeCollector(
             fun append(q: RawSample) {
                 val wx = d.pose.worldX(q.x.toDouble(), q.y.toDouble())
                 val wy = d.pose.worldY(q.y.toDouble(), q.x.toDouble())
-                val pressure = q.force / pressureMax
-                if (!wx.isFinite() || !wy.isFinite() || !pressure.isFinite()) return
+                val rawPressure = q.force / pressureMax
+                if (!wx.isFinite() || !wy.isFinite() || !rawPressure.isFinite()) return
+                val pressure = if (erase) rawPressure else d.brush.pressureCurve.shape(rawPressure)
                 val s = StrokeSample(wx, wy, q.timeMs, pressure)
                 if (s != samples.lastOrNull()) samples.add(s)
             }

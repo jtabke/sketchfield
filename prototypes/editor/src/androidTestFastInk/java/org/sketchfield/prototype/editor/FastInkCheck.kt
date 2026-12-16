@@ -268,7 +268,7 @@ class FastInkCheck : Instrumentation() {
                 tip(sheet, down, MotionEvent.ACTION_DOWN, 90f, 110f, pressure = 0.25f)
                 dispatch(sheet, down, MotionEvent.ACTION_MOVE, MotionEvent.TOOL_TYPE_STYLUS,
                     listOf(110f to 110f), batchX = 140f, pressure = 0.5f, batchPressure = 1.25f)
-                check(edge.styles.single() == BooxStrokeStyle.BRUSH && edge.colors.single() == Color.BLACK && edge.width == 4f)
+                check(edge.styles.single() == BooxStrokeStyle.BRUSH && edge.colors.single() == Color.BLACK && edge.width == 6f)
                 check(edge.calls == listOf("start", "first:90.0", "point:110.0", "point:140.0"))
                 check(sheet.page.document?.strokeCount == 0)
                 sheet.viewTreeObserver.addOnPreDrawListener(object : ViewTreeObserver.OnPreDrawListener {
@@ -355,8 +355,8 @@ class FastInkCheck : Instrumentation() {
             ready(sheet)
             for ((style, width, nativeBrush) in listOf(
                 Triple(InkStyle.HIGHLIGHTER, 14f, BooxStrokeStyle.MARKER),
-                Triple(InkStyle.PENCIL, 3.2f, BooxStrokeStyle.CHARCOAL),
-                Triple(InkStyle.BRUSH, 7.4f, BooxStrokeStyle.NEO_BRUSH),
+                Triple(InkStyle.PENCIL, 4.4f, BooxStrokeStyle.CHARCOAL),
+                Triple(InkStyle.BRUSH, 13f, BooxStrokeStyle.NEO_BRUSH),
             )) {
                 main {
                     edge.calls.clear()

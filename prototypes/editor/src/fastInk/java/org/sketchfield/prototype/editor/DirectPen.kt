@@ -7,6 +7,7 @@ import android.util.Log
 import android.view.MotionEvent
 import android.view.View
 import android.widget.FrameLayout
+import org.sketchfield.core.canvas.PaperGrid
 import org.sketchfield.core.ink.BasicPen
 import org.sketchfield.core.ink.InkBounds
 import org.sketchfield.prototype.editor.InkStageTimings.Stage.INPUT_CURRENT_AGE
@@ -228,6 +229,7 @@ private class DirectPen(private val sheet: EditorSheet, private val selection: D
         val page = sheet.page
         val toolOk = if (forLasso) page.strokeSelection.enabled && !page.imageSelection.enabled && page.document?.canEditActive == true
         else page.topDraft && !page.eraseWithNib && !page.partialErase && !page.lineTool && !page.textTool &&
+            !page.ruler.visible && !(page.gridSnap && page.paperGrid != PaperGrid.NONE) &&
             (!page.penStyle.isTranslucent || edge?.supportsDryMediaPreview == true)
         return resumed && !menu && host.isAttachedToWindow && host.isShown && host.hasWindowFocus() &&
             host.windowVisibility == View.VISIBLE && host.isLaidOut && !sheet.isLayoutRequested &&
@@ -314,7 +316,7 @@ private class DirectPen(private val sheet: EditorSheet, private val selection: D
                 val widthScale = page.currentWidthScale()
                 val size = page.penSize
                 val style = page.penStyle
-                val width = (BasicPen.width(0.5f, size, style, widthScale) * scale).toFloat()
+                val width = (BasicPen.width(1.0f, size, style, widthScale) * scale).toFloat()
                 val color = opaqueInkArgb(page.inkColor)
                 brush = Brush(width, color, BooxStrokeStyle.from(style))
                 capInset = (BasicPen.width(1f, size, style, widthScale) * scale / 2).toFloat()

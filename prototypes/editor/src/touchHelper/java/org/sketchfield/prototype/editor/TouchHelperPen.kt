@@ -15,10 +15,12 @@ import com.onyx.android.sdk.pen.TouchHelper
 import com.onyx.android.sdk.pen.data.TouchPointList
 import com.onyx.android.sdk.rx.RxManager
 import org.lsposed.hiddenapibypass.HiddenApiBypass
+import org.sketchfield.core.canvas.PaperGrid
 import org.sketchfield.core.document.StrokeEraser
 import org.sketchfield.core.ink.BasicPen
 import org.sketchfield.core.ink.InkBounds
 import org.sketchfield.core.ink.InkStyle
+import org.sketchfield.core.ink.StrokeStabilizer
 
 internal fun createTouchHelperFastInk(sheet: EditorSheet): EditorFastInk = TouchHelperPen(sheet)
 
@@ -282,7 +284,10 @@ private class TouchHelperPen(private val sheet: EditorSheet) : EditorFastInk {
 
     private fun desiredBrush(): HelperBrush {
         val page = sheet.page
-        val width = (BasicPen.width(0.5f, page.penSize, page.penStyle, page.currentWidthScale()) * page.camera.scale).toFloat()
+        // BOOX firmware pressure styles (FOUNTAIN, NEO_BRUSH, CHARCOAL) treat setStrokeWidth as
+        // full-pressure nominal max width, while fixed styles (PENCIL/FINELINER, MARKER) ignore pressure.
+        // BasicPen.width(1.0f, ...) matches both without post-lift width bloat.
+        val width = (BasicPen.width(1.0f, page.penSize, page.penStyle, page.currentWidthScale()) * page.camera.scale).toFloat()
         val argb = opaqueInkArgb(page.inkColor)
         val (sdkStyle, name) = when (page.penStyle) {
             InkStyle.PEN -> TouchHelper.STROKE_STYLE_FOUNTAIN to "FOUNTAIN"
@@ -301,7 +306,8 @@ private class TouchHelperPen(private val sheet: EditorSheet) : EditorFastInk {
             host.isAttachedToWindow && host.isShown && host.hasWindowFocus() &&
             host.windowVisibility == View.VISIBLE && host.isLaidOut && !sheet.isLayoutRequested &&
             host.width > 0 && host.height > 0 && host.width == sheet.width && host.height == sheet.height &&
-            page.topDraft && !page.eraseWithNib && !page.partialErase && !page.lineTool && !page.textTool && !page.recognizeShapes
+            page.topDraft && !page.eraseWithNib && !page.partialErase && !page.lineTool && !page.textTool &&
+            !page.recognizeShapes && !page.ruler.visible && !(page.gridSnap && page.paperGrid != PaperGrid.NONE)
     }
 
     private fun syncBrushOrRearm() {
@@ -333,7 +339,16 @@ private class TouchHelperPen(private val sheet: EditorSheet) : EditorFastInk {
         val page = sheet.page
         val receiver = RawStrokeCollector(
             camera = page.camera,
-            brushProvider = { RawBrush(page.penSize, page.penStyle, page.inkColor, page.currentWidthScale()) },
+            brushProvider = {
+                RawBrush(
+                    size = page.penSize,
+                    style = page.penStyle,
+                    color = page.inkColor,
+                    widthScale = page.currentWidthScale(),
+                    pressureCurve = page.pressureCurve,
+                    smoothing = page.strokeSmoothing,
+                )
+            },
             pressureMax = pressureMax,
             inside = { x, y -> x >= limit.left && x < limit.right && y >= limit.top && y < limit.bottom },
             began = { cancelIdleHandoff() },
@@ -423,7 +438,10 @@ private class TouchHelperPen(private val sheet: EditorSheet) : EditorFastInk {
             page.commitEdit { d ->
                 val radius = stroke.eraserRadius
                 if (radius == null) {
-                    d.addStroke(stroke.samples, stroke.brush.size, stroke.brush.style, stroke.brush.color,
+                    val samples = if (stroke.brush.smoothing > 0.01f && stroke.samples.size >= 4) {
+                        StrokeStabilizer.smooth(stroke.samples, stroke.brush.smoothing)
+                    } else stroke.samples
+                    d.addStroke(samples, stroke.brush.size, stroke.brush.style, stroke.brush.color,
                         widthScale = stroke.brush.widthScale)
                 } else {
                     val sweep = StrokeEraser(d, radius)

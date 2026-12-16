@@ -40,6 +40,18 @@ class RulerGuide(
         return abs(localX) <= halfLengthPx + marginPx && abs(localY) <= halfWidthPx + marginPx
     }
 
+    /** True if a touch/stylus tap lands on the on-ruler 1-tap `×` close pill next to the angle badge. */
+    fun hitTestClose(px: Double, py: Double, marginPx: Double = 14.0): Boolean {
+        if (!visible) return false
+        val c = cos(angleRad); val s = sin(angleRad)
+        val dx = px - cx; val dy = py - cy
+        val localX = c * dx + s * dy
+        val localY = -s * dx + c * dy
+        val ddx = localX - CLOSE_BTN_OFFSET_X
+        val r = CLOSE_BTN_RADIUS + marginPx
+        return ddx * ddx + localY * localY <= r * r
+    }
+
     /** Translate ruler by view-pixel delta. */
     fun translate(dx: Double, dy: Double) {
         if (!dx.isFinite() || !dy.isFinite()) return
@@ -110,6 +122,8 @@ class RulerGuide(
         const val DEFAULT_HALF_WIDTH_PX = 38.0
         const val DEFAULT_HALF_LENGTH_PX = 1400.0
         const val DEFAULT_SNAP_MARGIN_PX = 46.0
+        const val CLOSE_BTN_OFFSET_X = 76.0
+        const val CLOSE_BTN_RADIUS = 19.0
         private val SNAP_STEP_RAD = Math.toRadians(15.0)
         private val SNAP_THRESHOLD_RAD = Math.toRadians(2.8)
 

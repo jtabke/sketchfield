@@ -353,4 +353,28 @@ class PowerToolsTest {
         assertNull(doc.addText(0.0, 0.0, "Overflow"))
         assertEquals(DocumentText.MAX_TEXTS, doc.textCount)
     }
+
+    @Test fun templateSnapshotKeepsAllOrLockedLayersOnly() {
+        val doc = StrokeDocument()
+        val bgLayer = doc.activeLayerId
+        doc.addStroke(listOf(p(0.0, 0.0), p(50.0, 0.0)))
+        doc.addText(10.0, 10.0, "Title Block")
+        doc.setLayerLocked(bgLayer, true)
+
+        doc.addLayer("Notes")
+        doc.addStroke(listOf(p(0.0, 20.0), p(80.0, 20.0)))
+        doc.addText(10.0, 40.0, "Scratch Note")
+
+        val full = doc.templateSnapshot(keepOnlyLockedLayers = false)
+        assertEquals(2, full.layers.size)
+        assertEquals(2, full.strokes.size)
+        assertEquals(2, full.texts.size)
+
+        val lockedOnly = doc.templateSnapshot(keepOnlyLockedLayers = true)
+        assertEquals(2, lockedOnly.layers.size)
+        assertEquals(1, lockedOnly.strokes.size)
+        assertEquals(bgLayer, lockedOnly.strokes[0].layerId)
+        assertEquals(1, lockedOnly.texts.size)
+        assertEquals("Title Block", lockedOnly.texts[0].text)
+    }
 }

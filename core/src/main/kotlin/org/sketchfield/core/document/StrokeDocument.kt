@@ -77,17 +77,44 @@ class StrokeDocument() {
         private set
 
     /** Capture on the document's owning thread. Copy painter-order references, not sample lists. */
-    class Snapshot internal constructor(document: StrokeDocument) {
-        val revision = document.revision
-        val nextId = document.nextId
-        val strokes: List<Stroke> = Collections.unmodifiableList(ArrayList(document.strokes))
-        val layers = document.layers
-        val images: List<DocumentImage> = Collections.unmodifiableList(document.images)
-        val texts: List<DocumentText> = Collections.unmodifiableList(document.texts())
+    class Snapshot internal constructor(
+        val revision: Long,
+        val nextId: Long,
+        val strokes: List<Stroke>,
+        val layers: List<DocumentLayer>,
+        val images: List<DocumentImage>,
+        val texts: List<DocumentText>,
+    ) {
+        internal constructor(document: StrokeDocument) : this(
+            revision = document.revision,
+            nextId = document.nextId,
+            strokes = Collections.unmodifiableList(ArrayList(document.strokes)),
+            layers = document.layers,
+            images = Collections.unmodifiableList(document.images),
+            texts = Collections.unmodifiableList(document.texts()),
+        )
         fun visibleStrokes(): List<Stroke> = inLayerOrder(strokes, layers)
     }
 
     fun snapshot() = Snapshot(this)
+
+    /**
+     * Snapshot a sketch for "Use as template".
+     * When [keepOnlyLockedLayers] is true, every layer definition is preserved while only
+     * strokes, images, and text labels on locked layers are carried over so unlocked ink layers start fresh.
+     */
+    fun templateSnapshot(keepOnlyLockedLayers: Boolean = false): Snapshot {
+        if (!keepOnlyLockedLayers) return snapshot()
+        val lockedIds = layers.filter { it.locked }.mapTo(HashSet()) { it.id }
+        return Snapshot(
+            revision = 0L,
+            nextId = nextId,
+            strokes = Collections.unmodifiableList(ArrayList(strokes.filter { it.layerId in lockedIds })),
+            layers = layers,
+            images = Collections.unmodifiableList(ArrayList(images.filter { it.layerId in lockedIds })),
+            texts = Collections.unmodifiableList(ArrayList(texts().filter { it.layerId in lockedIds })),
+        )
+    }
 
     /** Rebuild committed ink, not session history. The allocator includes IDs no longer visible. */
     constructor(revision: Long, nextId: Long, restored: List<Stroke>,

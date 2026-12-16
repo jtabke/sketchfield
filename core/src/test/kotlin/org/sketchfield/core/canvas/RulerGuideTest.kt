@@ -57,4 +57,20 @@ class RulerGuideTest {
         )
         assertEquals(30.0, ruler.displayDegrees(), 1e-6)
     }
+
+    @Test
+    fun hitTestCloseRespectsPositionAndRotation() {
+        val ruler = RulerGuide(visible = true, cx = 300.0, cy = 400.0, angleRad = 0.0)
+        assertTrue(ruler.hitTestClose(300.0 + RulerGuide.CLOSE_BTN_OFFSET_X, 400.0))
+        assertFalse(ruler.hitTestClose(300.0, 400.0))
+        assertFalse(ruler.hitTestClose(300.0 - RulerGuide.CLOSE_BTN_OFFSET_X, 400.0))
+
+        // Rotate 90° clockwise: local +X maps to screen +Y.
+        ruler.angleRad = PI / 2.0
+        assertTrue(ruler.hitTestClose(300.0, 400.0 + RulerGuide.CLOSE_BTN_OFFSET_X))
+        assertFalse(ruler.hitTestClose(300.0 + RulerGuide.CLOSE_BTN_OFFSET_X, 400.0))
+
+        ruler.visible = false
+        assertFalse(ruler.hitTestClose(300.0, 400.0 + RulerGuide.CLOSE_BTN_OFFSET_X))
+    }
 }

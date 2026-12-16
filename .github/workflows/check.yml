@@ -15,6 +15,14 @@ jobs:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
         with:
           persist-credentials: false
+      - uses: actions/cache@5a3ec84eff668545956fd18022155c47e93e2684 # v4.2.3
+        with:
+          path: |
+            ~/.cache/sketchfield-lab/gradle/caches
+            ~/.cache/sketchfield-lab/gradle/wrapper
+          key: lab-gradle-${{ runner.os }}-${{ hashFiles('**/*.gradle*', '**/gradle-wrapper.properties') }}
+          restore-keys: |
+            lab-gradle-${{ runner.os }}-
       - name: Test latency reporting and optical scoring
         run: python3 -m unittest discover -s scripts -p 'test_*.py'
       - name: Test the core, lint and build the control and generic editor

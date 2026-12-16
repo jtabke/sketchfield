@@ -3,6 +3,7 @@
   <h1>Sketchfield</h1>
   <p><em>Space to think. Freedom to draw.</em></p>
   <p>
+    <a href="https://github.com/jtabke/sketchfield/actions/workflows/check.yml"><img src="https://github.com/jtabke/sketchfield/actions/workflows/check.yml/badge.svg" alt="Portable checks" /></a>
     <a href="LICENSE"><img src="https://img.shields.io/badge/License-Apache--2.0-171717?style=flat-square" alt="Apache-2.0 License" /></a>
     <img src="https://img.shields.io/badge/Kotlin-2.1-171717?style=flat-square" alt="Kotlin 2.1" />
     <img src="https://img.shields.io/badge/Platform-Android%2010%2B%20%C2%B7%20E%20Ink-171717?style=flat-square" alt="Android 10+ · E Ink" />
@@ -13,6 +14,23 @@
 Sketchfield is a local-first, two-dimensional infinite-canvas sketchbook engineered for E Ink tablets, starting with the **BOOX Note Air 3 C (Android 12)**. Its document model, spatial index, brushes, geometry, and SVG export live in a pure-Kotlin JVM module (`core/`) with zero Android or vendor SDK dependencies, paired with a high-contrast E Ink Android editor and an opt-in BOOX direct-pen backend.
 
 > **Status: Active prototype & Phase 0 hardware validation.** Physical pen-to-panel latency has not yet been formally measured; treat installed builds as prototype software and keep backups of important sketches.
+
+## Screenshots
+
+Captured directly on a **BOOX Note Air 3 C** (1860×2480 Kaleido 3 E Ink):
+
+| Infinite Vector Canvas | Canvas Map, Paper Grids & Saved Views |
+| :---: | :---: |
+| <img src="docs/screenshots/editor-canvas.png" alt="Sketchfield infinite vector canvas on Dot Grid" width="420" /> | <img src="docs/screenshots/view-minimap.png" alt="Canvas map minimap, paper grid selector, and saved views" width="420" /> |
+| **Brushes, Kaleido 3 Palette & Live Preview** | **Sketchbook Gallery & Folders** |
+| <img src="docs/screenshots/ink-popover.png" alt="Ink width slider, curved stroke preview, and 12-color Kaleido 3 palette" width="420" /> | <img src="docs/screenshots/sketchbook-library.png" alt="Sketchbook multi-column gallery with folders and paper template badges" width="420" /> |
+
+<details>
+<summary>More screenshots: Multi-layer stack & opacity panel</summary>
+<p align="center">
+  <img src="docs/screenshots/layers-panel.png" alt="Layers panel with visibility, lock, and monochrome opacity slider" width="420" />
+</p>
+</details>
 
 ## Highlights
 

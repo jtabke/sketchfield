@@ -6,6 +6,18 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
 
+## [0.2.1-alpha] - 2026-12-15
+
+### Added
+- **O(1) BOOX backing cache (`SceneBackingCache`):** Added an `ARGB_8888` viewport backing cache for `BooxSceneSurface` so append-only `TouchHelper` / `DirectPen` lift handoffs stamp only newly committed strokes instead of replaying every intersecting stroke, and serve instant pan/zoom preview snapshots.
+- **R8-minified signed release builds (`build.gradle.kts`, `proguard-rules.pro`, `.github/workflows/release.yml`):** Added R8 shrinking + optional keystore signing support (shrinking the zero-vendor generic release APK to **1.5 MiB**, down from 7.67 MiB debug) with automatic release-workflow signing when repository secrets are present.
+
+### Changed
+- **Ribbon-batched Pencil replay (`CanvasPen`):** Switched multi-sample Pencil strokes to contiguous filled-ribbon runs by quantized grain/alpha band, eliminating per-stroke `saveLayerAlpha` CPU bitmap allocations and cutting draw calls by >100× on Pencil-heavy notebooks.
+- **Tight translucent layer bounds (`EditorPage`, `Viewport.projectBounds`):** Scoped translucent-layer `saveLayerAlpha` strictly to visible intersecting items and skipped empty layers on regional repaints.
+- **544 Hz BOOX raw sample coalescing (`RawStrokeCollector`, `TouchHelperPen`):** Coalesced redundant `< 0.75 px` interior raw samples (~4–5× smaller BOOX strokes with exact endpoints and pressure ramps preserved) and extended `IDLE_HANDOFF_MS` to `1200 ms` for uninterrupted sketching.
+- **Single-pass ribbon hairpin joins:** Folded acute-reversal join capping into the existing ribbon normal pass, keeping Note Air 3 C W1/W2 replay at **7.95 / 7.99 ms p95** (`W2/W1 = 1.005×`) as recorded in ADR 0001.
+
 ## [0.2.0-alpha] - 2026-12-15
 
 ### Added

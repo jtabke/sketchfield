@@ -1,6 +1,7 @@
 package org.sketchfield.prototype.editor
 
 import android.graphics.Color
+import android.graphics.PixelFormat
 import android.graphics.Rect
 import android.view.SurfaceHolder
 import android.view.SurfaceView
@@ -78,6 +79,7 @@ internal class BooxSceneSurface(
 
     init {
         importantForAccessibility = IMPORTANT_FOR_ACCESSIBILITY_NO
+        holder.setFormat(PixelFormat.RGBA_8888)
         holder.addCallback(this)
         sheet.page.inkTimings = timings
         if (retained != null) {

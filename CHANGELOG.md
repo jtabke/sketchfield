@@ -6,6 +6,14 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
 
+### Added
+- **PDF page import (`PdfPageImport`, `PageLayout`):** Import single or multi-page PDFs onto the infinite canvas using Android's zero-dependency `PdfRenderer`, with horizontal/vertical spread layout and automatic dedicated `"PDF"` layer placement beneath active ink.
+- **Precision drafting (`GridSnap`, `RulerGuide`, `CanvasRuler`):** Snap-to-Grid support across Dot, Square, Lined, and exact staggered Isometric triangular lattices (with 30° isometric line-angle snapping), plus a draggable/two-finger-rotatable Straightedge Ruler with magnetic 15° angle snap and edge-locked stylus drawing.
+- **Full Sketchbook backup & sync (`SketchbookArchive`, `SketchbookArchiveManifest`):** One-tap full `.zip` sketchbook archive export/import preserving folders, pins, and paper grids, plus an incremental SAF sync-folder mirror (Syncthing-ready).
+
+### Changed
+- **5.2× faster software replay (`CanvasPen`):** Tessellated opaque variable-width strokes into zero-GC filled tapered-ribbon `Path`s, cutting W1/W2 replay on the BOOX Note Air 3 C from **38.4 ms → 7.4 ms p95** (under half the 16 ms P1 budget) and W1 Overview from **69.9 ms → 32.4 ms p95**.
+
 ## [0.1.0-alpha] - 2026-12-15
 
 ### Added

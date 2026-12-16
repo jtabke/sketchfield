@@ -585,6 +585,6 @@ private class TouchHelperPen(private val sheet: EditorSheet) : EditorFastInk {
 
     private companion object {
         const val TAG = "SketchfieldTouchHelper"
-        const val IDLE_HANDOFF_MS = 750L
+        const val IDLE_HANDOFF_MS = 1200L
     }
 }

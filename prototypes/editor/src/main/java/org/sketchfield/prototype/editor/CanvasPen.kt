@@ -62,7 +62,11 @@ internal class CanvasPen(private val camera: Viewport) {
 
     fun draw(canvas: Canvas, stroke: Stroke) {
         if (stroke.sampleCount == 0) return
-        val layer = if (stroke.style.isTranslucent) {
+        // Highlighter uses a single MULTIPLY layer so joins never double-darken.
+        // Multi-sample Pencil uses non-overlapping filled ribbon runs (no saveLayerAlpha overhead).
+        val needsLayer = stroke.style == InkStyle.HIGHLIGHTER ||
+            (stroke.style == InkStyle.PENCIL && stroke.sampleCount <= 4)
+        val layer = if (needsLayer) {
             beginTranslucentLayer(canvas, stroke.inkBounds, stroke.style) ?: return
         } else null
         try {
@@ -182,6 +186,7 @@ internal class CanvasPen(private val camera: Viewport) {
         }
 
         val pencil = style == InkStyle.PENCIL
+        val useLod = allowLod && start == 0 && end > 4
         var activeGrainBand = -1
         fun applyPencilStyle(pressure: Float, alpha: Int) {
             fillPaint.alpha = alpha
@@ -191,10 +196,10 @@ internal class CanvasPen(private val camera: Viewport) {
                 activeGrainBand = band
             }
         }
-        if (pencil) {
+        // Only the legacy per-segment drawLine fallback needs SRC replacement inside saveLayerAlpha.
+        if (pencil && !useLod) {
             fillPaint.xfermode = replace
         }
-        val useLod = allowLod && start == 0 && end > 4
         val camScale = camera.scale
         val camScaleF = camScale.toFloat()
         val camLeft = camera.left
@@ -210,14 +215,14 @@ internal class CanvasPen(private val camera: Viewport) {
             var lastWidth = camera.viewLength(BasicPen.width(f0p, size, style, widthScale).toDouble())
             if (start == 0) {
                 if (!hasClip || (fx >= clipL && fx <= clipR && fy >= clipT && fy <= clipB)) {
-                    if (pencil) applyPencilStyle(f0p, lastAlpha)
+                    if (pencil) applyPencilStyle(f0p, if (useLod) quantizePencilAlpha(lastAlpha) else lastAlpha)
                     canvas.drawCircle(fx, fy, lastWidth * 0.5f, fillPaint)
                 }
             }
             val hasBreaks = breaks.isNotEmpty()
-            // Fast path for opaque variable-width strokes (PEN / BRUSH): tessellate each contour into
-            // ONE closed filled ribbon Path (zero Skia SkStroke cap/join tessellation, smooth tapered widths).
-            if (useLod && !pencil) {
+            // Fast path for variable-width strokes (PEN / BRUSH / PENCIL): tessellate each contour
+            // (or contiguous pencil grain+alpha run) into closed filled ribbon Paths.
+            if (useLod) {
                 var ribN = 0
                 fun ensureRib(cap: Int) {
                     if (cap <= ribX.size) return
@@ -232,7 +237,7 @@ internal class CanvasPen(private val camera: Viewport) {
                     ribX[ribN] = x; ribY[ribN] = y; ribR[ribN] = r
                     ribN++
                 }
-                fun flushRibbon() {
+                fun flushRibbon(emitEndCap: Boolean = true) {
                     if (ribN < 2) { ribN = 0; return }
                     val n = ribN
                     val xs = ribX; val ys = ribY; val rs = ribR
@@ -282,32 +287,39 @@ internal class CanvasPen(private val camera: Viewport) {
                     for (k in n - 1 downTo 0) path.lineTo(rx[k], ry[k])
                     path.close()
                     canvas.drawPath(path, fillPaint)
-                    // Round joins at sharp bends/hairpins so variable-width ribbons never pinch or bevel.
-                    var pNx = 0f; var pNy = 0f; var haveP = false
-                    for (k in 0 until n - 1) {
-                        val dx = xs[k + 1] - xs[k]; val dy = ys[k + 1] - ys[k]
-                        val len = kotlin.math.sqrt((dx * dx + dy * dy).toDouble()).toFloat()
-                        if (len <= 1e-4f) continue
-                        val snx = -dy / len; val sny = dx / len
-                        if (haveP) {
-                            val ax = pNx + snx; val ay = pNy + sny
-                            val r = rs[k]
-                            if (ax * ax + ay * ay < 2.40f && r >= 1.25f) {
-                                val jx = xs[k]; val jy = ys[k]
-                                if (!hasClip || (jx >= clipL && jx <= clipR && jy >= clipT && jy <= clipB)) {
-                                    canvas.drawCircle(jx, jy, r, fillPaint)
+                    // Round joins at sharp bends/hairpins for opaque ribbons so they never pinch or bevel.
+                    if (!pencil) {
+                        var pNx = 0f; var pNy = 0f; var haveP = false
+                        for (k in 0 until n - 1) {
+                            val dx = xs[k + 1] - xs[k]; val dy = ys[k + 1] - ys[k]
+                            val len = kotlin.math.sqrt((dx * dx + dy * dy).toDouble()).toFloat()
+                            if (len <= 1e-4f) continue
+                            val snx = -dy / len; val sny = dx / len
+                            if (haveP) {
+                                val ax = pNx + snx; val ay = pNy + sny
+                                val r = rs[k]
+                                if (ax * ax + ay * ay < 2.40f && r >= 1.25f) {
+                                    val jx = xs[k]; val jy = ys[k]
+                                    if (!hasClip || (jx >= clipL && jx <= clipR && jy >= clipT && jy <= clipB)) {
+                                        canvas.drawCircle(jx, jy, r, fillPaint)
+                                    }
                                 }
                             }
+                            pNx = snx; pNy = sny; haveP = true
                         }
-                        pNx = snx; pNy = sny; haveP = true
                     }
                     // Round end cap (start cap already emitted by drawCircle above).
-                    val lastX = xs[n - 1]; val lastY = ys[n - 1]; val lastR = rs[n - 1]
-                    if (lastR >= 1.0f && (!hasClip || (lastX >= clipL && lastX <= clipR && lastY >= clipT && lastY <= clipB))) {
-                        canvas.drawCircle(lastX, lastY, lastR, fillPaint)
+                    if (emitEndCap && !pencil) {
+                        val lastX = xs[n - 1]; val lastY = ys[n - 1]; val lastR = rs[n - 1]
+                        if (lastR >= 1.0f && (!hasClip || (lastX >= clipL && lastX <= clipR && lastY >= clipT && lastY <= clipB))) {
+                            canvas.drawCircle(lastX, lastY, lastR, fillPaint)
+                        }
                     }
                     ribN = 0
                 }
+                var runBand = if (pencil) pencilGrainBand(f0p) else -1
+                var runAlpha = if (pencil) quantizePencilAlpha(lastAlpha) else 255
+                if (pencil) applyPencilStyle(f0p, runAlpha)
                 pushRib(fx, fy, lastWidth * 0.5f)
                 for (i in maxOf(1, start) until end) {
                     val sx = stroke.x(i); val sy = stroke.y(i); val sp = stroke.pressure(i)
@@ -316,11 +328,17 @@ internal class CanvasPen(private val camera: Viewport) {
                     val isBreak = hasBreaks && i in breaks
                     val w = when (style) {
                         InkStyle.PEN -> (2f + 4f * sp.coerceIn(0f, 1f)) * widthFactor
+                        InkStyle.PENCIL -> (2.0f + 2.4f * sp.coerceIn(0f, 1f)) * widthFactor
                         InkStyle.BRUSH -> (1.8f + 11.2f * sp.coerceIn(0f, 1f)) * widthFactor
                         else -> camera.viewLength(BasicPen.width(sp, size, style, widthScale).toDouble())
                     }
                     if (isBreak) {
-                        flushRibbon()
+                        flushRibbon(emitEndCap = true)
+                        if (pencil) {
+                            runBand = pencilGrainBand(sp)
+                            runAlpha = quantizePencilAlpha(pencilAlpha(sp))
+                            applyPencilStyle(sp, runAlpha)
+                        }
                         if (!hasClip || (tx >= clipL && tx <= clipR && ty >= clipT && ty <= clipB)) {
                             canvas.drawCircle(tx, ty, w * 0.5f, fillPaint)
                         }
@@ -328,22 +346,30 @@ internal class CanvasPen(private val camera: Viewport) {
                         pushRib(tx, ty, w * 0.5f)
                         continue
                     }
+                    val nextBand = if (pencil) pencilGrainBand(sp) else -1
+                    val nextAlpha = if (pencil) quantizePencilAlpha(pencilAlpha(sp)) else 255
                     if (i < end - 1 && !(hasBreaks && (i + 1) in breaks) &&
                         abs(tx - fx) < LOD_PX && abs(ty - fy) < LOD_PX &&
-                        abs(w - lastWidth) < 0.35f) continue
+                        abs(w - lastWidth) < 0.35f &&
+                        (!pencil || (nextBand == runBand && nextAlpha == runAlpha))) continue
                     if (tx == fx && ty == fy) continue
+                    if (pencil && (nextBand != runBand || nextAlpha != runAlpha)) {
+                        if (ribN >= 2) flushRibbon(emitEndCap = false) else ribN = 0
+                        runBand = nextBand; runAlpha = nextAlpha
+                        applyPencilStyle(sp, runAlpha)
+                    }
                     if (!hasClip || (maxOf(fx, tx) >= clipL && minOf(fx, tx) <= clipR &&
                             maxOf(fy, ty) >= clipT && minOf(fy, ty) <= clipB)) {
                         if (ribN == 0) pushRib(fx, fy, lastWidth * 0.5f)
                         pushRib(tx, ty, w * 0.5f)
                     } else if (ribN >= 2) {
-                        flushRibbon()
+                        flushRibbon(emitEndCap = false)
                     } else {
                         ribN = 0
                     }
                     fx = tx; fy = ty; lastWidth = w
                 }
-                flushRibbon()
+                flushRibbon(emitEndCap = true)
             } else {
                 for (i in maxOf(1, start) until end) {
                     val sx = stroke.x(i); val sy = stroke.y(i); val sp = stroke.pressure(i)
@@ -552,6 +578,9 @@ internal class CanvasPen(private val camera: Viewport) {
             pressure < 0.85f -> 2
             else -> 3
         }
+
+        // Quantize pencil alpha to 8 smooth levels so ribbon runs batch hundreds of samples cleanly.
+        private fun quantizePencilAlpha(alpha: Int): Int = ((alpha + 16) / 32 * 32).coerceIn(36, 255)
 
         /**
          * 4 deterministic 64x64 charcoal paper-tooth shaders (light airy stipple -> rich dark grain).

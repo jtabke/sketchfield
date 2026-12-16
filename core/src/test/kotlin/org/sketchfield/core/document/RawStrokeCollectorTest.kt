@@ -123,4 +123,37 @@ class RawStrokeCollectorTest {
         assertEquals(PressureCurve.SOFT.shape(0.25f), stroke.samples[0].pressure, 1e-6f)
         assertEquals(PressureCurve.SOFT.shape(0.5f), stroke.samples[1].pressure, 1e-6f)
     }
+
+    @Test fun coalescesHighRateSubPixelPointsWhileKeepingEndpointsAndPressureRamps() {
+        val camera = Viewport(0.0, 0.0, 1.0, 0.0)
+        val completed = ArrayList<CompletedRawStroke>()
+        val collector = RawStrokeCollector(
+            camera = camera,
+            brushProvider = { RawBrush(PenSize.MEDIUM, InkStyle.PENCIL, InkColor.BLACK) },
+            pressureMax = 4096f,
+            inside = { x, y -> x in 0f..500f && y in 0f..500f },
+            began = {},
+            lifted = { completed.add(it) },
+        )
+        collector.arm()
+        // Simulate 540 Hz sub-pixel jitter (0.15 px steps) plus a real pressure ramp and final endpoint.
+        val dense = listOf(
+            RawSample(10.00f, 10f, 2048f, 1L),
+            RawSample(10.15f, 10f, 2048f, 3L),
+            RawSample(10.30f, 10f, 2050f, 5L),
+            RawSample(10.45f, 10f, 2050f, 7L),
+            RawSample(10.60f, 10f, 2600f, 9L), // meaningful pressure jump -> kept
+            RawSample(10.75f, 10f, 2600f, 11L),
+            RawSample(12.00f, 10f, 2600f, 13L), // > 0.75 px move -> kept
+            RawSample(12.10f, 10f, 2600f, 15L), // final endpoint -> always kept
+        )
+        collector.begin(false, dense.first())
+        collector.list(false, dense)
+        collector.end(false, dense.last())
+
+        val pts = completed.single().samples
+        assertEquals(4, pts.size)
+        assertEquals(10.0, pts.first().x, 1e-6)
+        assertEquals(12.1, pts.last().x, 1e-5)
+    }
 }

@@ -48,8 +48,10 @@ class Viewport(left: Double = 0.0, top: Double = 0.0, initialScale: Double = 1.0
     }
 
     /** Project world bounds into view-pixel [left, top, right, bottom] without allocating arrays. */
-    fun projectBounds(bounds: InkBounds, out: FloatArray) {
-        val l = bounds.left; val t = bounds.top; val r = bounds.right; val b = bounds.bottom
+    fun projectBounds(bounds: InkBounds, out: FloatArray) =
+        projectBounds(bounds.left, bounds.top, bounds.right, bounds.bottom, out)
+
+    fun projectBounds(l: Double, t: Double, r: Double, b: Double, out: FloatArray) {
         if (angle == 0.0) {
             out[0] = ((l - left) * scale).toFloat()
             out[1] = ((t - top) * scale).toFloat()

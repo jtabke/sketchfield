@@ -1264,25 +1264,68 @@ internal class EditorPage(private val view: View, val redraw: () -> Unit) {
                 }
             } else {
                 var strokeIdx = 0
+                val layerProj = FloatArray(4)
                 for (layer in document.layers) {
-                    if (!layer.visible) continue
+                    if (!layer.visible) {
+                        while (strokeIdx < strokes.size && strokes[strokeIdx].layerId == layer.id) strokeIdx++
+                        continue
+                    }
+                    val layerStrokeStart = strokeIdx
+                    while (strokeIdx < strokes.size && strokes[strokeIdx].layerId == layer.id) strokeIdx++
+                    val layerHasDraft = insertDraftInStack && pendingDraft && layer.id == document.activeLayerId
                     val alpha = if (layer.opacity < 1f) (layer.opacity * 255f).roundToInt().coerceIn(0, 255) else 255
-                    val saved = if (alpha < 255) canvas.saveLayerAlpha(
-                        clip.left.toFloat(), clip.top.toFloat(), clip.right.toFloat(), clip.bottom.toFloat(), alpha
-                    ) else -1
+                    var saved = -1
+                    if (alpha < 255) {
+                        // Compute tight visible bounds for this translucent layer so empty regions skip
+                        // saveLayerAlpha completely and partial repaints allocate minimal CPU scratch.
+                        var minL = Float.POSITIVE_INFINITY; var minT = Float.POSITIVE_INFINITY
+                        var maxR = Float.NEGATIVE_INFINITY; var maxB = Float.NEGATIVE_INFINITY
+                        fun includeRect(left: Double, top: Double, right: Double, bottom: Double) {
+                            camera.projectBounds(left, top, right, bottom, layerProj)
+                            if (layerProj[0] < minL) minL = layerProj[0]
+                            if (layerProj[1] < minT) minT = layerProj[1]
+                            if (layerProj[2] > maxR) maxR = layerProj[2]
+                            if (layerProj[3] > maxB) maxB = layerProj[3]
+                        }
+                        for (image in imageRows) {
+                            if (image.layerId != layer.id) continue
+                            val area = imageSelection.bounds(image)
+                            if (area.intersects(bounds)) includeRect(area.left, area.top, area.right, area.bottom)
+                        }
+                        for (k in layerStrokeStart until strokeIdx) {
+                            val b = strokes[k].inkBounds
+                            includeRect(b.left, b.top, b.right, b.bottom)
+                        }
+                        for (t in textRows) {
+                            val b = t.inkBounds
+                            if (t.layerId == layer.id && b.intersects(bounds.left, bounds.top, bounds.right, bounds.bottom)) {
+                                includeRect(b.left, b.top, b.right, b.bottom)
+                            }
+                        }
+                        if (layerHasDraft) draftBounds()?.let { includeRect(it.left, it.top, it.right, it.bottom) }
+                        val l = maxOf(clip.left.toFloat(), minL - 4f)
+                        val t = maxOf(clip.top.toFloat(), minT - 4f)
+                        val r = minOf(clip.right.toFloat(), maxR + 4f)
+                        val b = minOf(clip.bottom.toFloat(), maxB + 4f)
+                        if (!(l < r && t < b)) {
+                            if (layerHasDraft) pendingDraft = false
+                            continue
+                        }
+                        saved = canvas.saveLayerAlpha(l, t, r, b, alpha)
+                    }
                     try {
                         for (image in imageRows) {
                             if (image.layerId != layer.id) continue
                             val area = imageSelection.bounds(image)
                             if (area.intersects(bounds)) images.draw(canvas, image, area)
                         }
-                        while (strokeIdx < strokes.size && strokes[strokeIdx].layerId == layer.id) {
-                            val stroke = strokes[strokeIdx++]
+                        for (k in layerStrokeStart until strokeIdx) {
+                            val stroke = strokes[k]
                             val visible = if (sweep == null) stroke else sweep.preview(stroke)
                             if (visible != null) pen.draw(canvas, if (strokeSelection.enabled) strokeSelection.preview(visible) else visible)
                         }
                         if (textRows.isNotEmpty()) texts.draw(canvas, textRows, layer.id)
-                        if (insertDraftInStack && pendingDraft && layer.id == document.activeLayerId) {
+                        if (layerHasDraft) {
                             pen.draw(canvas, draft(), draftSize, style = draftStyle, color = draftColor, widthScale = draftWidthScale)
                             pendingDraft = false
                         }

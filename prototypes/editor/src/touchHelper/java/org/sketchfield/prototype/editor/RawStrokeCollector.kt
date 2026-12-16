@@ -1,5 +1,6 @@
 package org.sketchfield.prototype.editor
 
+import kotlin.math.abs
 import org.sketchfield.core.canvas.Viewport
 import org.sketchfield.core.ink.InkColor
 import org.sketchfield.core.ink.InkStyle
@@ -101,7 +102,12 @@ internal class RawStrokeCollector(
         val malformed = p != null && !valid(p)
         includingPossibleNext { d ->
             if (erase != d.erase || malformed) d.invalid = true
-            if (!d.invalid && p != null && p != d.moves.lastOrNull()) d.moves.add(p)
+            if (!d.invalid && p != null) {
+                val last = d.moves.lastOrNull()
+                if (last == null || last.x != p.x || last.y != p.y || abs(last.force - p.force) > 16f) {
+                    d.moves.add(p)
+                }
+            }
         }
     }
 
@@ -122,22 +128,50 @@ internal class RawStrokeCollector(
         val list = d.list
         val samples = ArrayList<StrokeSample>()
         if (!d.invalid && !outside && erase == d.erase && (p == null || valid(p))) {
-            fun append(q: RawSample) {
+            val raw = ArrayList<RawSample>()
+            d.first?.let(raw::add)
+            (list ?: d.moves).forEach { q -> if (q != raw.lastOrNull()) raw.add(q) }
+            p?.let { q -> if (q != raw.lastOrNull()) raw.add(q) }
+            // BOOX RawInputReader samples at ~540 Hz (many sub-pixel duplicates < 0.5 px apart).
+            // Coalesce redundant interior points in view pixels while keeping exact endpoints and
+            // pressure ramps intact (4-5x smaller strokes, faster SQLite saves & replay).
+            val minDistSq = MIN_VIEW_STEP_PX * MIN_VIEW_STEP_PX
+            var lastX = Float.NaN
+            var lastY = Float.NaN
+            var lastRawP = Float.NaN
+            for (i in raw.indices) {
+                val q = raw[i]
+                val rawPressure = q.force / pressureMax
+                if (!rawPressure.isFinite()) continue
+                val isEndpoint = i == 0 || i == raw.lastIndex
+                if (!isEndpoint && lastX.isFinite()) {
+                    val dx = q.x - lastX
+                    val dy = q.y - lastY
+                    if (dx * dx + dy * dy < minDistSq && abs(rawPressure - lastRawP) < MIN_PRESSURE_STEP) {
+                        continue
+                    }
+                }
                 val wx = d.pose.worldX(q.x.toDouble(), q.y.toDouble())
                 val wy = d.pose.worldY(q.y.toDouble(), q.x.toDouble())
-                val rawPressure = q.force / pressureMax
-                if (!wx.isFinite() || !wy.isFinite() || !rawPressure.isFinite()) return
+                if (!wx.isFinite() || !wy.isFinite()) continue
                 val pressure = if (erase) rawPressure else d.brush.pressureCurve.shape(rawPressure)
                 val s = StrokeSample(wx, wy, q.timeMs, pressure)
-                if (s != samples.lastOrNull()) samples.add(s)
+                if (s != samples.lastOrNull()) {
+                    samples.add(s)
+                    lastX = q.x
+                    lastY = q.y
+                    lastRawP = rawPressure
+                }
             }
-            d.first?.let(::append)
-            (list ?: d.moves).forEach(::append)
-            p?.let(::append)
         }
         lifted(CompletedRawStroke(samples, d.brush, if (erase) 8.0 / d.pose.scale else null, list != null))
     }
 
     private fun valid(p: RawSample) =
         p.x.isFinite() && p.y.isFinite() && inside(p.x, p.y) && (p.force / pressureMax).isFinite()
+
+    private companion object {
+        const val MIN_VIEW_STEP_PX = 0.75f
+        const val MIN_PRESSURE_STEP = 0.025f
+    }
 }

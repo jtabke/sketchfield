@@ -21,6 +21,8 @@ import java.util.Locale
 import java.util.UUID
 import java.util.concurrent.Executor
 import java.util.concurrent.Executors
+import org.sketchfield.core.canvas.PageFrame
+import org.sketchfield.core.canvas.PageFrames
 import org.sketchfield.core.canvas.PaperGrid
 import org.sketchfield.core.canvas.ViewBookmark
 import org.sketchfield.core.canvas.ViewBookmarks
@@ -78,6 +80,8 @@ internal class Sketchbook(private val app: EditorApplication) {
             private set
         var bookmarks: List<ViewBookmark> = emptyList()
             private set
+        var pageFrames: List<PageFrame> = emptyList()
+            private set
 
         private var sqlite: SqliteStrokeStore? = null // Worker-owned, from recovery through release.
 
@@ -91,8 +95,9 @@ internal class Sketchbook(private val app: EditorApplication) {
                 val view = readLastView(directory)
                 val grid = readPaperGrid(directory)
                 val savedViews = readBookmarks(directory)
+                val savedFrames = readPageFrames(directory)
                 // Publish UI metadata to main before the session publishes the editable document.
-                main.post { lastView = view; paperGrid = grid; bookmarks = savedViews }
+                main.post { lastView = view; paperGrid = grid; bookmarks = savedViews; pageFrames = savedFrames }
                 document
             },
             trial = if (entry.storage == Storage.SQLITE) {
@@ -132,6 +137,14 @@ internal class Sketchbook(private val app: EditorApplication) {
             val copy = next.toList()
             worker.execute {
                 try { writeBookmarks(directory, copy) } catch (_: Exception) { }
+            }
+        }
+
+        fun rememberPageFrames(next: List<PageFrame>) {
+            pageFrames = next
+            val copy = next.toList()
+            worker.execute {
+                try { writePageFrames(directory, copy) } catch (_: Exception) { }
             }
         }
 
@@ -601,6 +614,12 @@ internal class Sketchbook(private val app: EditorApplication) {
         active?.takeIf { it.entry == entry }?.rememberBookmarks(next)
     }
 
+    fun pageFrames(entry: Entry): List<PageFrame> = active?.takeIf { it.entry == entry }?.pageFrames ?: emptyList()
+
+    fun setPageFrames(entry: Entry, next: List<PageFrame>) {
+        active?.takeIf { it.entry == entry }?.rememberPageFrames(next)
+    }
+
     fun release(entry: Entry, lastView: Viewport.Center?) {
         val current = active ?: return
         if (current.entry == entry && current.session.canRelease) {
@@ -620,6 +639,18 @@ internal class Sketchbook(private val app: EditorApplication) {
 
     private fun readBookmarks(directory: Path): List<ViewBookmark> = try {
         DataInputStream(Files.newInputStream(directory.resolve(BOOKMARKS))).use { ViewBookmarks.decode(it) }
+    } catch (_: Exception) { emptyList() }
+
+    private fun writePageFrames(directory: Path, frames: List<PageFrame>) {
+        val stage = directory.resolve("$PAGE_FRAMES.pending")
+        val bytes = ByteArrayOutputStream()
+        DataOutputStream(bytes).use { PageFrames.encode(frames, it) }
+        Files.write(stage, bytes.toByteArray())
+        Files.move(stage, directory.resolve(PAGE_FRAMES), ATOMIC_MOVE, REPLACE_EXISTING)
+    }
+
+    private fun readPageFrames(directory: Path): List<PageFrame> = try {
+        DataInputStream(Files.newInputStream(directory.resolve(PAGE_FRAMES))).use { PageFrames.decode(it) }
     } catch (_: Exception) { emptyList() }
 
     private fun writePaperGrid(directory: Path, grid: PaperGrid) {
@@ -674,6 +705,7 @@ internal class Sketchbook(private val app: EditorApplication) {
         private const val LAST_VIEW = "last-view"
         private const val PAPER_GRID = "paper-grid"
         private const val BOOKMARKS = "view-bookmarks"
+        private const val PAGE_FRAMES = "page-frames"
         private const val PREVIEW_PNG = "preview-cache.png"
         private const val PREVIEW_META = "preview-cache.meta"
         private const val PINNED = "pinned"

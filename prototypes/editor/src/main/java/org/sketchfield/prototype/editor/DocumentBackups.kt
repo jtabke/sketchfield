@@ -67,6 +67,13 @@ internal class DocumentBackups(private val app: EditorApplication) {
         }
     }
 
+    fun exportFramesPdf(entry: Sketchbook.Entry, revision: Long, frames: List<org.sketchfield.core.canvas.PageFrame>, uri: Uri) {
+        captureAndTransfer(entry, revision, uri, R.string.pdf_export_failed) { snapshot ->
+            ViewPdf.writeFrames(frames, snapshot, { read(uri) }, { write(uri) })
+            app.getString(R.string.pdf_frames_export_ok, frames.size)
+        }
+    }
+
     private fun captureAndTransfer(
         entry: Sketchbook.Entry, revision: Long, uri: Uri, failure: Int,
         encode: (StrokeDocument.Snapshot) -> String,

@@ -60,6 +60,14 @@ internal class EditorPreferences(context: Context) {
         get() = ShapeKind.decode(prefs.getInt(SHAPE_KIND, ShapeKind.LINE.wire))
         set(value) { prefs.edit().putInt(SHAPE_KIND, value.wire).apply() }
 
+    var shapeFilled: Boolean
+        get() = prefs.getBoolean(SHAPE_FILLED, false)
+        set(value) { prefs.edit().putBoolean(SHAPE_FILLED, value).apply() }
+
+    var eraserRadiusDp: Float
+        get() = prefs.getFloat(ERASER_RADIUS_DP, 10f).coerceIn(6f, 40f)
+        set(value) { prefs.edit().putFloat(ERASER_RADIUS_DP, value.coerceIn(6f, 40f)).apply() }
+
     fun defaultPreset(style: InkStyle): Pair<PenSize, InkColor> = when (style) {
         InkStyle.PEN -> PenSize.MEDIUM to InkColor.BLACK
         InkStyle.FINELINER -> PenSize.THIN to InkColor.BLACK
@@ -123,5 +131,7 @@ internal class EditorPreferences(context: Context) {
         private const val PRESSURE_CURVE = "pressureCurve"
         private const val SMOOTHING = "smoothing"
         private const val SHAPE_KIND = "shapeKind"
+        private const val SHAPE_FILLED = "shapeFilled"
+        private const val ERASER_RADIUS_DP = "eraserRadiusDp"
     }
 }

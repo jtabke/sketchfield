@@ -1,10 +1,12 @@
 package org.sketchfield.prototype.editor
 
 import android.content.Context
+import org.sketchfield.core.canvas.PageFrame
 import org.sketchfield.core.canvas.PaperGrid
 import org.sketchfield.core.canvas.ViewBookmark
 import org.sketchfield.core.document.DocumentLayer
 import org.sketchfield.core.document.StrokeDocument
+import org.sketchfield.core.geometry.AlignDistribute
 
 /** Builds the editor overflow (⋮) and drawing-tool E Ink dropdown menus. */
 internal object EditorMenus {
@@ -21,6 +23,7 @@ internal object EditorMenus {
         val transfersReady: Boolean,
         val transferNotice: String?,
         val bookmarks: List<ViewBookmark>,
+        val pageFrames: List<PageFrame>,
         val page: EditorPage,
     )
 
@@ -35,10 +38,12 @@ internal object EditorMenus {
         fun onPasteImage()
         fun onInsertImage()
         fun onInsertPdf()
+        fun onManagePageFrames()
         fun onToggleImageEdit(enable: Boolean)
         fun onDeleteSelectedImage(id: Long)
         fun onPasteClipboardStrokes()
         fun onDuplicateSelectedStrokes(ids: Set<Long>)
+        fun onAlignSelectedStrokes(ids: Set<Long>)
         fun onRestyleSelectedStrokes(ids: Set<Long>)
         fun onMoveSelectionToLayer(ids: Set<Long>, targets: List<DocumentLayer>)
         fun onDeleteSelectedStrokes(ids: Set<Long>)
@@ -47,6 +52,7 @@ internal object EditorMenus {
         fun onExportPng(revision: Long?)
         fun onExportSvg(revision: Long?)
         fun onExportPdf(revision: Long?)
+        fun onExportFramesPdf(revision: Long?)
         fun onRestoreCopy()
         fun onOpenRecoveredCopy()
         fun onBackToOriginal()
@@ -118,6 +124,13 @@ internal object EditorMenus {
                 item(R.string.pdf_insert, iconRes = R.drawable.ic_template_lined, enabled = params.imagePickerReady) {
                     cb.onInsertPdf()
                 }
+                if (sketch != null) {
+                    item(
+                        labelRes = R.string.page_frames_menu,
+                        iconRes = R.drawable.ic_template_square,
+                        detail = if (params.pageFrames.isNotEmpty()) params.pageFrames.size.toString() else null,
+                    ) { cb.onManagePageFrames() }
+                }
                 val editing = page.imageSelection.enabled
                 if (doc.hasImages || editing) {
                     item(if (editing) R.string.image_done else R.string.image_edit, iconRes = R.drawable.ic_image) {
@@ -139,6 +152,11 @@ internal object EditorMenus {
                     section(R.string.menu_section_selection)
                     val ids = page.strokeSelection.selected.toSet()
                     item(R.string.selection_duplicate, iconRes = R.drawable.ic_add) { cb.onDuplicateSelectedStrokes(ids) }
+                    if (AlignDistribute.unitCount(doc, ids) >= 2) {
+                        item(R.string.selection_align, iconRes = R.drawable.ic_template_square) {
+                            cb.onAlignSelectedStrokes(ids)
+                        }
+                    }
                     item(R.string.selection_restyle, iconRes = R.drawable.ic_edit) { cb.onRestyleSelectedStrokes(ids) }
                     val layerTargets = doc.layers.filter { it.id != doc.activeLayerId && it.visible && !it.locked }
                     if (layerTargets.isNotEmpty()) {
@@ -178,6 +196,13 @@ internal object EditorMenus {
                         enabled = canExport,
                         contentDescriptionRes = R.string.export_view_pdf,
                     ) { cb.onExportPdf(revision) }
+                }
+                if (params.pageFrames.isNotEmpty()) {
+                    item(
+                        label = context.getString(R.string.export_frames_pdf, params.pageFrames.size),
+                        iconRes = R.drawable.ic_export,
+                        enabled = canExport,
+                    ) { cb.onExportFramesPdf(revision) }
                 }
             } else {
                 if (params.isOriginalSlot) {

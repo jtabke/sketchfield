@@ -27,6 +27,8 @@ import kotlin.math.roundToInt
 import java.io.FileDescriptor
 import java.io.PrintWriter
 import java.lang.ref.WeakReference
+import org.sketchfield.core.canvas.PageFrame
+import org.sketchfield.core.canvas.PageFrames
 import org.sketchfield.core.canvas.PaperGrid
 import org.sketchfield.core.canvas.ViewBookmark
 import org.sketchfield.core.canvas.ViewBookmarks
@@ -35,6 +37,7 @@ import org.sketchfield.core.document.DocumentText
 import org.sketchfield.core.document.ImageAsset
 import org.sketchfield.core.document.PageLayout
 import org.sketchfield.core.document.StrokeDocument
+import org.sketchfield.core.geometry.AlignDistribute
 import org.sketchfield.core.ink.PenSize
 import org.sketchfield.core.ink.InkStyle
 import org.sketchfield.core.ink.InkColor
@@ -234,6 +237,19 @@ open class EditorActivity : Activity() {
             }
             sheet.page.onToolModeChanged = ::updateInkStrip
             sheet.page.onTextTapped = ::showTextLabelDialog
+            sheet.page.shapeFilled = prefs.shapeFilled
+            sheet.page.eraserRadiusDp = prefs.eraserRadiusDp
+            sheet.page.onEyedropperColor = { picked ->
+                if (picked != null) {
+                    sheet.page.inkColor = picked
+                    saveBrushPreset(sheet.page.penStyle, sheet.page.penSize, picked)
+                    showNotice(getString(R.string.eyedropper_picked, getString(colors.getValue(picked))))
+                } else {
+                    showNotice(R.string.eyedropper_miss)
+                }
+                updateInkStrip()
+                sheet.inkSettingsChanged()
+            }
             currentTitle = savedInstanceState?.getString(CURRENT_TITLE) ?: it.title
             toolbar.showNamedTitle(currentTitle ?: it.title, sheet.page.eraseWithNib)
             val activeEntry = it
@@ -260,7 +276,7 @@ open class EditorActivity : Activity() {
                             else -> HoverCursorView.Style.PRECISION
                         }
                         val radiusPx = when (style) {
-                            HoverCursorView.Style.ERASER, HoverCursorView.Style.PARTIAL_ERASER -> 11f * resources.displayMetrics.density
+                            HoverCursorView.Style.ERASER, HoverCursorView.Style.PARTIAL_ERASER -> p.eraserRadiusDp * resources.displayMetrics.density
                             else -> 6f * resources.displayMetrics.density
                         }
                         hoverCursor.update(event, style, radiusPx)
@@ -346,6 +362,7 @@ open class EditorActivity : Activity() {
             transfersReady = !transfers.busy && picker == 0,
             transferNotice = transfers.notice,
             bookmarks = sketch?.let(app.sketchbook::bookmarks) ?: emptyList(),
+            pageFrames = sketch?.let(app.sketchbook::pageFrames) ?: emptyList(),
             page = sheet.page,
         )
         showSheetMenu(anchor) {
@@ -370,6 +387,7 @@ open class EditorActivity : Activity() {
                 override fun onPasteImage() = pasteImage()
                 override fun onInsertImage() = pick(INSERT_IMAGE)
                 override fun onInsertPdf() = pick(INSERT_PDF)
+                override fun onManagePageFrames() { sketch?.let(::openPageFramesDialog) }
                 override fun onToggleImageEdit(enable: Boolean) {
                     setImageMode(enable)
                     if (enable) message(R.string.image_edit_help)
@@ -381,6 +399,7 @@ open class EditorActivity : Activity() {
                     history { copied = it.duplicateStrokes(ids, 24.0, 24.0).map { s -> s.id } }
                     if (copied.isNotEmpty()) sheet.page.strokeSelection.setSelection(copied)
                 }
+                override fun onAlignSelectedStrokes(ids: Set<Long>) = openAlignDistributeDialog(ids)
                 override fun onRestyleSelectedStrokes(ids: Set<Long>) =
                     history { it.restyleStrokes(ids, color = sheet.page.inkColor, size = sheet.page.penSize) }
                 override fun onMoveSelectionToLayer(ids: Set<Long>, targets: List<org.sketchfield.core.document.DocumentLayer>) =
@@ -394,6 +413,7 @@ open class EditorActivity : Activity() {
                 override fun onExportPng(revision: Long?) = pick(EXPORT_PNG, revision)
                 override fun onExportSvg(revision: Long?) = pick(EXPORT_SVG, revision)
                 override fun onExportPdf(revision: Long?) = pick(EXPORT_PDF, revision)
+                override fun onExportFramesPdf(revision: Long?) = pick(EXPORT_FRAMES_PDF, revision)
                 override fun onRestoreCopy() = pick(RESTORE)
                 override fun onOpenRecoveredCopy() =
                     startActivity(Intent(this@EditorActivity, RecoveredActivity::class.java))
@@ -401,6 +421,60 @@ open class EditorActivity : Activity() {
                 override fun onReturnToSketchbook() = returnToSketchbook()
             })
         }
+    }
+
+    private fun openPageFramesDialog(sketch: Sketchbook.Entry) {
+        val frames = app.sketchbook.pageFrames(sketch)
+        val editor = attachment
+        val savedRev = editor?.document?.revision?.takeIf { editor.status == Status.SAVED }
+        val canExport = !app.backups.busy && picker == 0 && savedRev != null
+        EditorDialogs.showPageFramesDialog(
+            context = this,
+            frames = frames,
+            canAdd = frames.size < PageFrames.MAX_COUNT,
+            canExportPdf = canExport,
+            onMenuVisibility = sheet::menuVisible,
+            onAddPreset = { preset ->
+                val center = sheet.page.captureCenter()
+                val cx = center?.x ?: 0.0
+                val cy = center?.y ?: 0.0
+                val frame = PageFrames.createNext(frames, preset, cx, cy)
+                val updated = frames + frame
+                app.sketchbook.setPageFrames(sketch, updated)
+                sheet.page.pageFrames = updated
+                sheet.page.fitPageFrame(frame)
+                showNotice(getString(R.string.page_frames_added, frame.title))
+            },
+            onJumpTo = { frame -> sheet.page.fitPageFrame(frame) },
+            onMove = { idx, delta ->
+                val updated = PageFrames.move(frames, idx, delta)
+                app.sketchbook.setPageFrames(sketch, updated)
+                sheet.page.pageFrames = updated
+                openPageFramesDialog(sketch)
+            },
+            onDelete = { idx ->
+                val updated = frames.filterIndexed { i, _ -> i != idx }
+                app.sketchbook.setPageFrames(sketch, updated)
+                sheet.page.pageFrames = updated
+                if (updated.isNotEmpty()) openPageFramesDialog(sketch)
+            },
+            onExportFramesPdf = { pick(EXPORT_FRAMES_PDF, savedRev) },
+        )
+    }
+
+    private fun openAlignDistributeDialog(ids: Set<Long>) {
+        val doc = sheet.page.document ?: return
+        val unitCount = AlignDistribute.unitCount(doc, ids)
+        if (unitCount < 2) return
+        EditorDialogs.showAlignDistributeDialog(
+            context = this,
+            unitCount = unitCount,
+            onMenuVisibility = sheet::menuVisible,
+            onPick = { op ->
+                history { AlignDistribute.apply(it, ids, op) }
+                updateSelectionBar()
+            },
+        )
     }
 
     private fun promptSaveBookmark(sketch: Sketchbook.Entry) {
@@ -970,6 +1044,11 @@ open class EditorActivity : Activity() {
                     sheet.inkSettingsChanged()
                 }
             }
+            divider()
+            item(R.string.shape_fill_toggle, checked = page.shapeFilled) {
+                page.shapeFilled = !page.shapeFilled
+                prefs.shapeFilled = page.shapeFilled
+            }
             if (page.lineTool) {
                 divider()
                 item(R.string.shape_exit, iconRes = R.drawable.ic_pen) {
@@ -1053,6 +1132,12 @@ open class EditorActivity : Activity() {
                     page.pressureCurve = curve
                     prefs.pressureCurve = curve
                 }
+            },
+            onPickEyedropper = {
+                sheet.cancelGesture()
+                page.eyedropperMode = true
+                showNotice(R.string.eyedropper_active, 3200L)
+                sheet.inkSettingsChanged()
             })
     }
 
@@ -1190,12 +1275,22 @@ open class EditorActivity : Activity() {
             if (page.imageSelection.enabled) setImageMode(false)
             if (page.strokeSelection.enabled) page.strokeSelection.setEnabled(false)
             sheet.cancelGesture()
-            page.eraseWithNib = false
-            page.partialErase = !page.partialErase
-            page.lineTool = false
-            page.textTool = false
-            updateInkStrip()
-            sheet.inkSettingsChanged()
+            EditorDialogs.showEraserDialog(
+                context = this,
+                isPartial = page.partialErase,
+                radiusDp = page.eraserRadiusDp,
+                onMenuVisibility = sheet::menuVisible,
+                onApply = { partial, radiusDp ->
+                    page.eraserRadiusDp = radiusDp
+                    prefs.eraserRadiusDp = radiusDp
+                    page.eraseWithNib = !partial
+                    page.partialErase = partial
+                    page.lineTool = false
+                    page.textTool = false
+                    updateInkStrip()
+                    sheet.inkSettingsChanged()
+                },
+            )
             true
         }
         toolLasso.setOnClickListener {
@@ -1547,7 +1642,7 @@ open class EditorActivity : Activity() {
         if (picker != 0 || app.backups.busy) return
         val sketch = namedSketch
         val intent = when (request) {
-            EXPORT, EXPORT_PNG, EXPORT_SVG, EXPORT_PDF -> {
+            EXPORT, EXPORT_PNG, EXPORT_SVG, EXPORT_PDF, EXPORT_FRAMES_PDF -> {
                 if (revision == null || editor.status != Status.SAVED || editor.document?.revision != revision) {
                     app.backups.report(getString(R.string.export_changed)); return
                 }
@@ -1561,7 +1656,7 @@ open class EditorActivity : Activity() {
                 when (request) {
                     EXPORT_PNG -> DocumentBackups.createPngPicker(revision)
                     EXPORT_SVG -> DocumentBackups.createSvgPicker(revision)
-                    EXPORT_PDF -> DocumentBackups.createPdfPicker(revision)
+                    EXPORT_PDF, EXPORT_FRAMES_PDF -> DocumentBackups.createPdfPicker(revision)
                     else -> DocumentBackups.createPicker(revision)
                 }
             }
@@ -1658,6 +1753,9 @@ open class EditorActivity : Activity() {
             requestCode == EXPORT_PDF && selection?.region != null && sketch != null &&
                 selection.sketchId == sketch.id.toString() ->
                 app.backups.exportViewPdf(sketch, selection.revision, selection.region, uri)
+            requestCode == EXPORT_FRAMES_PDF && selection != null && sketch != null &&
+                selection.sketchId == sketch.id.toString() ->
+                app.backups.exportFramesPdf(sketch, selection.revision, app.sketchbook.pageFrames(sketch), uri)
             requestCode == EXPORT && selection != null && selection.sketchId == sketch?.id?.toString() -> {
                 // A named export must still belong to this Activity's immutable entry after recreation.
                 if (sketch == null) app.backups.export(slot, selection.revision, uri)
@@ -1688,6 +1786,7 @@ open class EditorActivity : Activity() {
         val view = app.sketchbook.lastView(sketch)
         if (view != null && !sheet.page.restoreCenter(view)) return false
         sheet.page.paperGrid = app.sketchbook.paperGrid(sketch)
+        sheet.page.pageFrames = app.sketchbook.pageFrames(sketch)
         namedViewPending = false
         return true
     }
@@ -1841,6 +1940,7 @@ open class EditorActivity : Activity() {
         const val EXPORT_SVG = 15
         const val EXPORT_PDF = 16
         const val INSERT_PDF = 17
+        const val EXPORT_FRAMES_PDF = 18
     }
 }
 

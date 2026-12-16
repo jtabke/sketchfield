@@ -21,6 +21,7 @@ import android.widget.SeekBar
 import android.widget.TextView
 import org.sketchfield.core.ink.BasicPen
 import org.sketchfield.core.ink.InkColor
+import org.sketchfield.core.ink.InkColorMapper
 import org.sketchfield.core.ink.InkStyle
 import org.sketchfield.core.ink.PenSize
 import org.sketchfield.core.ink.PressureCurve
@@ -53,6 +54,7 @@ internal class InkPopover(private val content: FrameLayout, private val visible:
         changeZoomRelative: (Boolean) -> Unit,
         changeSmoothing: ((Float) -> Unit)? = null,
         changePressureCurve: ((PressureCurve) -> Unit)? = null,
+        onPickEyedropper: (() -> Unit)? = null,
     ) {
         if (content.width == 0 || content.height == 0) return
         dismiss()
@@ -80,7 +82,7 @@ internal class InkPopover(private val content: FrameLayout, private val visible:
         val target = context.dp(48)
         val innerWidth = width - 2 * edge
         val gap = context.dp(12)
-        val paletteCols = minOf(6, colors.size)
+        val paletteCols = 4
         val paletteWidth = target * paletteCols
         val inline = innerWidth >= paletteWidth + gap + context.dp(172)
         val body = LinearLayout(context).apply {
@@ -190,10 +192,15 @@ internal class InkPopover(private val content: FrameLayout, private val visible:
             if (inline) marginStart = gap
         })
         var selected: ImageButton? = null
-        val columns = minOf(paletteCols, (innerWidth / target).coerceAtLeast(1))
-        for (swatches in colors.entries.chunked(columns)) {
+        val orderedRows = listOf(InkColorMapper.neutrals, InkColorMapper.cool, InkColorMapper.warm)
+            .map { group -> group.filter { it in colors } }
+            .filter { it.isNotEmpty() }
+        val swatchRows = if (orderedRows.sumOf { it.size } == colors.size) orderedRows
+        else colors.keys.chunked(minOf(paletteCols, (innerWidth / target).coerceAtLeast(1)))
+        for (swatches in swatchRows) {
             val row = LinearLayout(context)
-            for ((color, label) in swatches) {
+            for (color in swatches) {
+                val label = colors.getValue(color)
                 row.addView(ImageButton(context).apply {
                     contentDescription = context.getText(label)
                     tooltipText = contentDescription
@@ -209,6 +216,24 @@ internal class InkPopover(private val content: FrameLayout, private val visible:
                 }, LinearLayout.LayoutParams(target, target))
             }
             palette.addView(row, LinearLayout.LayoutParams(-1, -2))
+        }
+        if (onPickEyedropper != null) {
+            val eyedropperBtn = TextView(context).apply {
+                setText(R.string.eyedropper_button)
+                setBackgroundResource(R.drawable.editor_pill_background)
+                setTextColor(ink)
+                textSize = 13f
+                gravity = Gravity.CENTER
+                setPadding(context.dp(10), context.dp(6), context.dp(10), context.dp(6))
+                setOnClickListener {
+                    dismiss()
+                    onPickEyedropper()
+                }
+            }
+            palette.addView(eyedropperBtn, LinearLayout.LayoutParams(-1, context.dp(36)).apply {
+                topMargin = context.dp(8)
+                bottomMargin = context.dp(4)
+            })
         }
         val panel = ScrollView(context).apply {
             isClickable = true // Space inside the panel is not an outside tap.

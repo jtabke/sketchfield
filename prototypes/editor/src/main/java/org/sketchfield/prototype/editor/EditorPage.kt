@@ -19,12 +19,16 @@ import kotlin.math.roundToInt
 import org.sketchfield.core.canvas.GridSnap
 import org.sketchfield.core.canvas.MultiFingerTap
 import org.sketchfield.core.canvas.OffscreenCompass
+import org.sketchfield.core.canvas.PageFrame
 import org.sketchfield.core.canvas.PaperGrid
 import org.sketchfield.core.canvas.RulerGuide
 import org.sketchfield.core.geometry.LassoSelection
+import org.sketchfield.core.ink.AnchorPoint
 import org.sketchfield.core.ink.DiagramShapes
+import org.sketchfield.core.ink.InkColorMapper
 import org.sketchfield.core.ink.ShapeInk
 import org.sketchfield.core.ink.ShapeKind
+import org.sketchfield.core.ink.SmartConnectors
 import org.sketchfield.core.ink.BasicPen
 import org.sketchfield.core.canvas.TwoFingerNavigation
 import org.sketchfield.core.canvas.Viewport
@@ -49,7 +53,15 @@ internal class EditorPage(private val view: View, val redraw: () -> Unit) {
     val strokeSelection = StrokeSelection(view, camera, redraw)
     private val images = CanvasImages(camera)
     private val grid = CanvasGrid(camera)
+    private val canvasFrames = CanvasFrames(camera)
     private val navigation = TwoFingerNavigation(camera)
+    var pageFrames: List<PageFrame> = emptyList()
+        set(value) {
+            if (field != value) {
+                field = value
+                redraw()
+            }
+        }
     var paperGrid = PaperGrid.NONE
         set(value) {
             if (field != value) {
@@ -110,6 +122,17 @@ internal class EditorPage(private val view: View, val redraw: () -> Unit) {
     private var draftWidthScale = 1f
     var lineTool = false
     var shapeKind = ShapeKind.LINE
+    var shapeFilled = false
+    var eraserRadiusDp = 10f
+    var eyedropperMode = false
+    var onEyedropperColor: ((InkColor?) -> Unit)? = null
+    private var connectorAnchors: List<AnchorPoint> = emptyList()
+    private var snappedAnchor: AnchorPoint? = null
+    private val anchorRingPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        style = Paint.Style.STROKE
+        color = Color.BLACK
+        strokeWidth = 3f
+    }
     var textTool = false
     var recognizeShapes = false
     val needsShapePreview get() = lineTool || recognizeShapes || ruler.visible
@@ -350,6 +373,24 @@ internal class EditorPage(private val view: View, val redraw: () -> Unit) {
         return false
     }
 
+    fun fitPageFrame(frame: PageFrame) {
+        if (penId != MotionEvent.INVALID_POINTER_ID || !hasSheetArea) return
+        val bounds = org.sketchfield.core.ink.BasicPen.bounds(
+            listOf(
+                StrokeSample(frame.left, frame.top, 0L, 0.5f),
+                StrokeSample(frame.right, frame.bottom, 0L, 0.5f),
+            ),
+            style = InkStyle.FINELINER,
+        )
+        if (camera.fitInk(bounds, view.paddingLeft, view.paddingTop, view.width - view.paddingRight, view.height - view.paddingBottom)) {
+            endNavigation(redrawNow = true)
+            cancelMultiTap()
+            navigation.cancel()
+            onViewportChanged?.invoke()
+            redraw()
+        }
+    }
+
     fun overview() {
         // A toolbar accessibility action can arrive even while the sheet owns the pointer stream.
         if (penId != MotionEvent.INVALID_POINTER_ID) return
@@ -382,6 +423,8 @@ internal class EditorPage(private val view: View, val redraw: () -> Unit) {
         holdPoint = null
         drawingLine = false
         drawingShape = false
+        connectorAnchors = emptyList()
+        snappedAnchor = null
         rulerLockedEdge = 0
         rulerDragMode = 0
         rulerP0Id = MotionEvent.INVALID_POINTER_ID
@@ -403,6 +446,17 @@ internal class EditorPage(private val view: View, val redraw: () -> Unit) {
 
     fun touch(event: MotionEvent, prepared: StylusSampleBatch? = null): Boolean {
         val doc = document ?: return true // No editable page during (or after failed) recovery.
+        if (eyedropperMode) {
+            if (event.actionMasked == MotionEvent.ACTION_UP) {
+                val idx = event.actionIndex
+                val wx = camera.worldX(event.getX(idx).toDouble(), event.getY(idx).toDouble())
+                val wy = camera.worldY(event.getY(idx).toDouble(), event.getX(idx).toDouble())
+                eyedropperMode = false
+                val picked = if (wx.isFinite() && wy.isFinite()) sampleColorAt(doc, wx, wy) else null
+                onEyedropperColor?.invoke(picked)
+            }
+            return true
+        }
         if (imageSelection.enabled) {
             imageSelection.touch(event, doc) { id, bounds -> commitEdit { it.moveImage(id, bounds) } }
             return true
@@ -430,7 +484,7 @@ internal class EditorPage(private val view: View, val redraw: () -> Unit) {
                         navigation.cancel()
                     }
                     strokeSelection.touch(event, doc) { ids, dx, dy, px, py, scale, angleRad ->
-                        commitEdit { it.transformStrokes(ids, dx, dy, px, py, scale, angleRad) }
+                        commitStrokeTransform(doc, ids, dx, dy, px, py, scale, angleRad)
                     }
                     if (!strokeSelection.enabled) onToolModeChanged?.invoke()
                 }
@@ -519,7 +573,7 @@ internal class EditorPage(private val view: View, val redraw: () -> Unit) {
                     strokeSelection.setEnabled(true)
                     onToolModeChanged?.invoke()
                     strokeSelection.touch(event, doc) { ids, dx, dy, px, py, scale, angleRad ->
-                        commitEdit { it.transformStrokes(ids, dx, dy, px, py, scale, angleRad) }
+                        commitStrokeTransform(doc, ids, dx, dy, px, py, scale, angleRad)
                     }
                     return true
                 }
@@ -533,7 +587,7 @@ internal class EditorPage(private val view: View, val redraw: () -> Unit) {
                     val buttonErase = primaryButton && stylusButtonAction == StylusButtonAction.ERASER
                     if (eraseWithNib || partialErase || tool == MotionEvent.TOOL_TYPE_ERASER ||
                         buttonErase || buttonPartial) {
-                        val radius = camera.worldLength(8.0)
+                        val radius = camera.worldLength(eraserRadiusDp.toDouble() * view.resources.displayMetrics.density)
                         eraser = if (partialErase || buttonPartial) PartialEraser(doc, radius) else StrokeEraser(doc, radius)
                     } else {
                         draftSize = penSize
@@ -542,6 +596,8 @@ internal class EditorPage(private val view: View, val redraw: () -> Unit) {
                         draftWidthScale = currentWidthScale()
                         drawingLine = lineTool
                         drawingShape = recognizeShapes && !drawingLine
+                        connectorAnchors = if (drawingLine && shapeKind.isDirectional) SmartConnectors.anchorsFor(doc) else emptyList()
+                        snappedAnchor = null
                         if (topDraft && !drawingLine && front != null) {
                             front?.begin()
                         }
@@ -586,7 +642,18 @@ internal class EditorPage(private val view: View, val redraw: () -> Unit) {
                             val committed = if (!drawingLine && rulerLockedEdge == 0 && strokeSmoothing > 0.01f && rawDraft.size >= 4) {
                                 StrokeStabilizer.smooth(rawDraft, strokeSmoothing)
                             } else rawDraft
-                            document.addStroke(committed, draftSize, draftStyle, draftColor, widthScale = draftWidthScale)
+                            if (drawingLine && shapeFilled && !shapeKind.isDirectional && live.size >= 2) {
+                                val fillPts = SmartConnectors.generateShapeFill(shapeKind, live.first(), live.last())
+                                if (fillPts.size >= 2) {
+                                    val fillStroke = document.addStroke(fillPts, PenSize.MEDIUM, InkStyle.HIGHLIGHTER, draftColor)
+                                    val outlineStroke = document.addStroke(committed, draftSize, draftStyle, draftColor, widthScale = draftWidthScale)
+                                    document.groupStrokes(setOf(fillStroke.id, outlineStroke.id))
+                                } else {
+                                    document.addStroke(committed, draftSize, draftStyle, draftColor, widthScale = draftWidthScale)
+                                }
+                            } else {
+                                document.addStroke(committed, draftSize, draftStyle, draftColor, widthScale = draftWidthScale)
+                            }
                         }
                     }
                 }
@@ -600,6 +667,8 @@ internal class EditorPage(private val view: View, val redraw: () -> Unit) {
                 holdPoint = null
                 drawingLine = false
                 drawingShape = false
+                connectorAnchors = emptyList()
+                snappedAnchor = null
                 penId = MotionEvent.INVALID_POINTER_ID
                 lastStylusUpTime = event.eventTime
                 eraser = null
@@ -1014,7 +1083,15 @@ internal class EditorPage(private val view: View, val redraw: () -> Unit) {
             var wx = camera.worldX(vx, vy)
             var wy = camera.worldY(vy, vx)
             if (!wx.isFinite() || !wy.isFinite() || !pressure.isFinite()) return false
-            if (sweep == null && rulerLockedEdge == 0 && gridSnap && paperGrid != PaperGrid.NONE) {
+            if (sweep == null && drawingLine && shapeKind.isDirectional && connectorAnchors.isNotEmpty()) {
+                val snapRadius = camera.worldLength(18.0 * view.resources.displayMetrics.density)
+                val magnet = SmartConnectors.snapEndpoint(wx, wy, connectorAnchors, snapRadius)
+                if (magnet != null) {
+                    wx = magnet.x
+                    wy = magnet.y
+                }
+                snappedAnchor = magnet
+            } else if (sweep == null && rulerLockedEdge == 0 && gridSnap && paperGrid != PaperGrid.NONE) {
                 if (drawingLine || live.isEmpty() || ending) {
                     val snapped = GridSnap.snap(wx, wy, paperGrid, camera.scale)
                     wx = snapped.x
@@ -1218,9 +1295,59 @@ internal class EditorPage(private val view: View, val redraw: () -> Unit) {
         }
     }
 
+    private fun commitStrokeTransform(
+        doc: StrokeDocument,
+        ids: Set<Long>,
+        dx: Double,
+        dy: Double,
+        px: Double,
+        py: Double,
+        scale: Double,
+        angleRad: Double,
+    ) {
+        val tol = camera.worldLength(18.0 * view.resources.displayMetrics.density)
+        val attached = if (scale == 1.0 && angleRad == 0.0) SmartConnectors.findAttached(doc, ids, tol) else emptyList()
+        val updates = if (attached.isNotEmpty()) SmartConnectors.computeUpdatedSamples(attached, dx, dy) else emptyMap()
+        commitEdit {
+            if (updates.isNotEmpty()) {
+                it.transformStrokesWithUpdates(ids, dx, dy, px, py, scale, angleRad, updates)
+            } else {
+                it.transformStrokes(ids, dx, dy, px, py, scale, angleRad)
+            }
+        }
+    }
+
+    private fun sampleColorAt(doc: StrokeDocument, wx: Double, wy: Double): InkColor? {
+        val density = view.resources.displayMetrics.density
+        val hitRadius = camera.worldLength(20.0 * density)
+        val hits = LassoSelection.select(doc, listOf(StrokeSample(wx, wy, 0L, 0.5f)), hitRadius)
+        if (hits.isNotEmpty()) {
+            for (i in doc.strokeCount - 1 downTo 0) {
+                val s = doc[i]
+                if (s.id in hits) return s.color
+            }
+        }
+        doc.textAt(wx, wy, hitRadius)?.let { return it.color }
+        // Fall back to sampling the topmost visible imported image / PDF page pixel under the tap.
+        for (i in doc.images.lastIndex downTo 0) {
+            val img = doc.images[i]
+            val b = img.bounds
+            if (wx in b.left..b.right && wy in b.top..b.bottom) {
+                val bmp = ImageRaster.cached(img.asset) ?: continue
+                val u = ((wx - b.left) / (b.right - b.left)).coerceIn(0.0, 0.9999)
+                val v = ((wy - b.top) / (b.bottom - b.top)).coerceIn(0.0, 0.9999)
+                val px = (u * bmp.width).toInt().coerceIn(0, bmp.width - 1)
+                val py = (v * bmp.height).toInt().coerceIn(0, bmp.height - 1)
+                return InkColorMapper.nearest(bmp.getPixel(px, py))
+            }
+        }
+        return null
+    }
+
     private fun drawCommitted(canvas: Canvas, document: StrokeDocument, sweep: EraseGesture?, insertDraftInStack: Boolean): Boolean {
         // SurfaceHolder may expand the requested damage; redraw its actual clip in painter order.
         grid.draw(canvas, paperGrid)
+        if (pageFrames.isNotEmpty()) canvasFrames.draw(canvas, pageFrames, view.resources.displayMetrics.density)
         val clip = canvas.clipBounds
         val bounds = camera.worldBounds(clip.left - 1.0, clip.top - 1.0, clip.right + 1.0, clip.bottom + 1.0)
         var pendingDraft = insertDraftInStack
@@ -1354,7 +1481,14 @@ internal class EditorPage(private val view: View, val redraw: () -> Unit) {
         if (stillPending) {
             val cached = hasTranslucentDraft && drawTranslucentDraft(canvas)
             if (!cached) pen.draw(canvas, draft(), draftSize, style = draftStyle, color = draftColor, widthScale = draftWidthScale)
-            if (drawingLine && live.size >= 2) drawLineReadoutBadge(canvas)
+            if (drawingLine && live.size >= 2) {
+                drawLineReadoutBadge(canvas)
+                snappedAnchor?.let { a ->
+                    val d = view.resources.displayMetrics.density
+                    anchorRingPaint.strokeWidth = 2f * d
+                    canvas.drawCircle(camera.viewX(a.x, a.y), camera.viewY(a.y, a.x), 8f * d, anchorRingPaint)
+                }
+            }
         }
         if (imageSelection.enabled) imageSelection.draw(canvas, document)
         if (strokeSelection.enabled) strokeSelection.draw(canvas, document)

@@ -29,6 +29,7 @@ internal class SceneBackingCache(private val sheet: EditorSheet) {
     private var cachedLayers: List<DocumentLayer>? = null
     private var cachedCenter: Viewport.Center? = null
     private var cachedGrid = PaperGrid.NONE
+    private var cachedFrames: List<org.sketchfield.core.canvas.PageFrame> = emptyList()
     private var cachedW = 0
     private var cachedH = 0
     private val pen = CanvasPen(sheet.page.camera)
@@ -92,6 +93,7 @@ internal class SceneBackingCache(private val sheet: EditorSheet) {
         cachedLayers = doc.layers
         cachedCenter = sheet.page.camera.center(width, height)
         cachedGrid = sheet.page.paperGrid
+        cachedFrames = sheet.page.pageFrames
         cachedW = width
         cachedH = height
         valid = true
@@ -111,6 +113,7 @@ internal class SceneBackingCache(private val sheet: EditorSheet) {
         val sameBase = valid && bitmap != null && cachedW == width && cachedH == height &&
             cachedDoc === doc && cachedLayers === doc.layers &&
             cachedCenter == center && cachedGrid == page.paperGrid &&
+            cachedFrames == page.pageFrames &&
             cachedImageCount == doc.images.size && cachedTextCount == doc.textCount
 
         if (sameBase && doc.revision == cachedRevision && doc.strokeCount == cachedStrokeCount) {

@@ -100,6 +100,7 @@ internal class EditorPage(private val view: View, val redraw: () -> Unit) {
     private val canvasRuler = CanvasRuler(camera)
     private var rulerLockedEdge = 0
     private var rulerDragMode = 0 // 0=none, 1=single-finger drag, 2=two-finger rotate+drag
+    private var rulerClosingPointerId = MotionEvent.INVALID_POINTER_ID
     private var rulerP0Id = MotionEvent.INVALID_POINTER_ID
     private var rulerP1Id = MotionEvent.INVALID_POINTER_ID
     private var rulerP0X = 0.0
@@ -373,12 +374,14 @@ internal class EditorPage(private val view: View, val redraw: () -> Unit) {
         return false
     }
 
-    fun fitPageFrame(frame: PageFrame) {
+    fun fitPageFrame(frame: PageFrame) = fitWorldRect(frame.left, frame.top, frame.right, frame.bottom)
+
+    fun fitWorldRect(left: Double, top: Double, right: Double, bottom: Double) {
         if (penId != MotionEvent.INVALID_POINTER_ID || !hasSheetArea) return
         val bounds = org.sketchfield.core.ink.BasicPen.bounds(
             listOf(
-                StrokeSample(frame.left, frame.top, 0L, 0.5f),
-                StrokeSample(frame.right, frame.bottom, 0L, 0.5f),
+                StrokeSample(left, top, 0L, 0.5f),
+                StrokeSample(right, bottom, 0L, 0.5f),
             ),
             style = InkStyle.FINELINER,
         )
@@ -427,6 +430,7 @@ internal class EditorPage(private val view: View, val redraw: () -> Unit) {
         snappedAnchor = null
         rulerLockedEdge = 0
         rulerDragMode = 0
+        rulerClosingPointerId = MotionEvent.INVALID_POINTER_ID
         rulerP0Id = MotionEvent.INVALID_POINTER_ID
         rulerP1Id = MotionEvent.INVALID_POINTER_ID
         if (!keepTap) {
@@ -965,10 +969,35 @@ internal class EditorPage(private val view: View, val redraw: () -> Unit) {
         return true
     }
 
-    /** Handle 1-finger drag and 2-finger rotate+translate when fingers touch the Straightedge Ruler. */
+    /** Handle 1-tap `×` close (finger or stylus) plus 1-finger drag and 2-finger rotate+translate on the Straightedge Ruler. */
     private fun handleRulerFingerTouch(event: MotionEvent): Boolean {
         if (hasPenContact) return false
         val action = event.actionMasked
+        // 1-tap `×` close works with either finger or stylus without leaving a stray ink dot.
+        if (rulerClosingPointerId != MotionEvent.INVALID_POINTER_ID) {
+            when (action) {
+                MotionEvent.ACTION_UP, MotionEvent.ACTION_POINTER_UP -> {
+                    val idx = event.actionIndex
+                    if (event.getPointerId(idx) == rulerClosingPointerId) {
+                        val hit = ruler.hitTestClose(event.getX(idx).toDouble(), event.getY(idx).toDouble(), marginPx = 28.0)
+                        rulerClosingPointerId = MotionEvent.INVALID_POINTER_ID
+                        if (hit) {
+                            ruler.visible = false
+                            rulerLockedEdge = 0
+                            rulerDragMode = 0
+                            onToolModeChanged?.invoke()
+                            redraw()
+                        }
+                    }
+                }
+                MotionEvent.ACTION_CANCEL -> rulerClosingPointerId = MotionEvent.INVALID_POINTER_ID
+            }
+            return true
+        }
+        if (action == MotionEvent.ACTION_DOWN && ruler.hitTestClose(event.getX(0).toDouble(), event.getY(0).toDouble())) {
+            rulerClosingPointerId = event.getPointerId(0)
+            return true
+        }
         // Never steal stylus touches — stylus draws along the ruler edge.
         for (i in 0 until event.pointerCount) {
             if (event.getToolType(i) != MotionEvent.TOOL_TYPE_FINGER) {

@@ -647,6 +647,20 @@
                         android:textSize="12sp" />
 
                     <TextView
+                        android:id="@+id/floating_align"
+                        android:layout_width="wrap_content"
+                        android:layout_height="30dp"
+                        android:background="@drawable/editor_action_background"
+                        android:fontFamily="@font/geist"
+                        android:gravity="center"
+                        android:paddingHorizontal="9dp"
+                        android:text="@string/floating_align"
+                        android:textColor="@color/editor_ink"
+                        android:textFontWeight="500"
+                        android:textSize="12sp"
+                        android:visibility="gone" />
+
+                    <TextView
                         android:id="@+id/floating_delete"
                         android:layout_width="wrap_content"
                         android:layout_height="30dp"
@@ -658,6 +672,58 @@
                         android:textColor="@color/editor_ink"
                         android:textFontWeight="600"
                         android:textSize="12sp" />
+                </LinearLayout>
+
+                <LinearLayout
+                    android:id="@+id/page_jump_bar"
+                    android:layout_width="wrap_content"
+                    android:layout_height="38dp"
+                    android:layout_gravity="bottom|center_horizontal"
+                    android:layout_marginBottom="18dp"
+                    android:background="@drawable/eink_dialog_background"
+                    android:gravity="center_vertical"
+                    android:orientation="horizontal"
+                    android:paddingHorizontal="4dp"
+                    android:visibility="gone">
+
+                    <TextView
+                        android:id="@+id/page_jump_prev"
+                        android:layout_width="36dp"
+                        android:layout_height="32dp"
+                        android:background="@drawable/editor_action_background"
+                        android:contentDescription="@string/page_jump_prev"
+                        android:fontFamily="@font/geist"
+                        android:gravity="center"
+                        android:text="‹"
+                        android:textColor="@color/editor_ink"
+                        android:textFontWeight="700"
+                        android:textSize="18sp" />
+
+                    <TextView
+                        android:id="@+id/page_jump_label"
+                        android:layout_width="wrap_content"
+                        android:layout_height="32dp"
+                        android:background="@drawable/editor_action_background"
+                        android:fontFamily="@font/geist"
+                        android:gravity="center"
+                        android:minWidth="68dp"
+                        android:paddingHorizontal="10dp"
+                        android:textColor="@color/editor_ink"
+                        android:textFontWeight="600"
+                        android:textSize="12.5sp" />
+
+                    <TextView
+                        android:id="@+id/page_jump_next"
+                        android:layout_width="36dp"
+                        android:layout_height="32dp"
+                        android:background="@drawable/editor_action_background"
+                        android:contentDescription="@string/page_jump_next"
+                        android:fontFamily="@font/geist"
+                        android:gravity="center"
+                        android:text="›"
+                        android:textColor="@color/editor_ink"
+                        android:textFontWeight="700"
+                        android:textSize="18sp" />
                 </LinearLayout>
 
                 <TextView

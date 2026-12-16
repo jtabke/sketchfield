@@ -117,10 +117,10 @@ internal class InkPopover(private val content: FrameLayout, private val visible:
             val smoothSlider = SeekBar(context).apply {
                 max = 10
                 progress = (smoothing * 10f).roundToInt().coerceIn(0, 10)
-                setPadding(context.dp(12), context.dp(6), context.dp(12), context.dp(6))
-                setBackgroundResource(R.drawable.editor_action_background)
+                setPadding(context.dp(14), context.dp(4), context.dp(14), context.dp(4))
                 progressDrawable = context.getDrawable(R.drawable.eink_slider_track)
                 thumb = context.getDrawable(R.drawable.eink_slider_thumb)
+                thumbOffset = context.dp(10)
                 splitTrack = false
                 setOnSeekBarChangeListener(object : SeekBar.OnSeekBarChangeListener {
                     override fun onProgressChanged(bar: SeekBar, value: Int, fromUser: Boolean) {

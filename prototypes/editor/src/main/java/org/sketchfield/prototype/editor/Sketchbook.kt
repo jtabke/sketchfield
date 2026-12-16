@@ -326,6 +326,29 @@ internal class Sketchbook(private val app: EditorApplication) {
             folder,
             readPaperGrid(directory),
             readBookmarks(directory),
+            readPageFrames(directory),
+        )
+    }
+
+    fun createFromTemplate(
+        entry: Entry,
+        title: String,
+        destinationFolder: UUID?,
+        keepOnlyLockedLayers: Boolean,
+        done: (Result<Entry>) -> Unit,
+    ): Boolean = changeEntry(done) {
+        require(validTitle(title) == title)
+        val directory = publishedDirectory(entry)
+        val folder = destinationFolder?.takeIf { it in folders().all() }
+            ?: folders().let { index -> index.membership(directory)?.takeIf { it in index.all() } }
+        publish(
+            title,
+            readCommitted(directory, entry).templateSnapshot(keepOnlyLockedLayers),
+            readLastView(directory),
+            folder,
+            readPaperGrid(directory),
+            readBookmarks(directory),
+            readPageFrames(directory),
         )
     }
 
@@ -541,6 +564,7 @@ internal class Sketchbook(private val app: EditorApplication) {
         folder: UUID? = null,
         grid: PaperGrid = PaperGrid.NONE,
         bookmarks: List<ViewBookmark> = emptyList(),
+        pageFrames: List<PageFrame> = emptyList(),
     ): Entry {
         require(validTitle(title) == title)
         val entry = Entry(UUID.randomUUID(), title, Storage.SQLITE)
@@ -550,6 +574,7 @@ internal class Sketchbook(private val app: EditorApplication) {
             if (view != null) writeLastView(directory, view)
             if (grid != PaperGrid.NONE) writePaperGrid(directory, grid)
             if (bookmarks.isNotEmpty()) writeBookmarks(directory, bookmarks)
+            if (pageFrames.isNotEmpty()) writePageFrames(directory, pageFrames)
             if (folder != null) folders().assign(directory, folder)
             // Publish only after the new DB and its metadata are complete.
             val name = entry.storage.titleFile

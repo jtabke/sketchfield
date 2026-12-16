@@ -24,6 +24,7 @@ internal object EditorMenus {
         val transferNotice: String?,
         val bookmarks: List<ViewBookmark>,
         val pageFrames: List<PageFrame>,
+        val referencePinVisible: Boolean,
         val page: EditorPage,
     )
 
@@ -38,6 +39,7 @@ internal object EditorMenus {
         fun onPasteImage()
         fun onInsertImage()
         fun onInsertPdf()
+        fun onToggleReferencePin()
         fun onManagePageFrames()
         fun onToggleImageEdit(enable: Boolean)
         fun onDeleteSelectedImage(id: Long)
@@ -125,6 +127,11 @@ internal object EditorMenus {
                     cb.onInsertPdf()
                 }
                 if (sketch != null) {
+                    item(
+                        labelRes = if (params.referencePinVisible) R.string.reference_pin_close_menu else R.string.reference_pin_menu,
+                        iconRes = R.drawable.ic_image,
+                        enabled = params.referencePinVisible || params.imagePickerReady,
+                    ) { cb.onToggleReferencePin() }
                     item(
                         labelRes = R.string.page_frames_menu,
                         iconRes = R.drawable.ic_template_square,

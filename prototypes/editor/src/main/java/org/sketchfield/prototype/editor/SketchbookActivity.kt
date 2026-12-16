@@ -21,6 +21,7 @@ import android.view.inputmethod.InputMethodManager
 import android.widget.AbsListView
 import android.widget.ArrayAdapter
 import android.widget.Button
+import android.widget.CheckBox
 import android.widget.EditText
 import android.widget.GridView
 import android.widget.ImageView
@@ -889,6 +890,36 @@ class SketchbookActivity : Activity() {
                 nameSketch(R.string.sketchbook_duplicate_title, R.string.sketchbook_make_copy, title) { name ->
                     changeRow(R.string.sketchbook_duplicating, R.string.sketchbook_duplicate_failed,
                         start = { book.duplicate(item.entry, name, it) }, complete = ::open)
+                }
+            }
+            item(R.string.sketchbook_use_as_template, iconRes = R.drawable.ic_template_square) {
+                val stamp = SimpleDateFormat("MMM d", Locale.getDefault()).format(Date())
+                val suffix = " · $stamp"
+                val maxBase = (Sketchbook.TITLE_LIMIT - suffix.length).coerceAtLeast(1)
+                val base = item.entry.title.take(maxBase).trimEnd { it.isHighSurrogate() || it.isWhitespace() }
+                val suggested = "$base$suffix".take(Sketchbook.TITLE_LIMIT).trimEnd { it.isHighSurrogate() || it.isWhitespace() }
+                var lockedOnly = false
+                val toggle = CheckBox(this@SketchbookActivity).apply {
+                    setText(R.string.sketchbook_template_locked_only)
+                    textSize = 13.5f
+                    setTextColor(getColor(R.color.editor_ink))
+                    buttonTintList = android.content.res.ColorStateList.valueOf(getColor(R.color.editor_ink))
+                    isChecked = false
+                    setOnCheckedChangeListener { _, checked -> lockedOnly = checked }
+                }
+                nameSketch(
+                    heading = R.string.sketchbook_template_title,
+                    action = R.string.sketchbook_create,
+                    initial = suggested,
+                    explanation = getString(R.string.sketchbook_template_note, item.entry.title),
+                    extraContent = toggle,
+                ) { name ->
+                    changeRow(
+                        R.string.sketchbook_creating_template,
+                        R.string.sketchbook_duplicate_failed,
+                        start = { book.createFromTemplate(item.entry, name, folder ?: item.folder, lockedOnly, it) },
+                        complete = ::open,
+                    )
                 }
             }
             item(R.string.sketchbook_move, iconRes = R.drawable.ic_folder, enabled = listing?.folders?.isNotEmpty() == true || item.folder != null) {

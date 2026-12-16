@@ -29,6 +29,7 @@ import java.io.PrintWriter
 import java.lang.ref.WeakReference
 import org.sketchfield.core.canvas.PageFrame
 import org.sketchfield.core.canvas.PageFrames
+import org.sketchfield.core.canvas.PageNavigator
 import org.sketchfield.core.canvas.PaperGrid
 import org.sketchfield.core.canvas.ViewBookmark
 import org.sketchfield.core.canvas.ViewBookmarks
@@ -91,6 +92,11 @@ open class EditorActivity : Activity() {
     private lateinit var sheetHost: FrameLayout
     private lateinit var hoverCursor: HoverCursorView
     private lateinit var modeHintChip: TextView
+    private lateinit var pageJumpBar: LinearLayout
+    private lateinit var pageJumpPrev: TextView
+    private lateinit var pageJumpLabel: TextView
+    private lateinit var pageJumpNext: TextView
+    private var referencePin: ReferenceImagePin? = null
     private lateinit var offscreenReturnPill: TextView
     private lateinit var toastPill: LinearLayout
     private lateinit var toastText: TextView
@@ -111,6 +117,7 @@ open class EditorActivity : Activity() {
     private lateinit var floatingDup: TextView
     private lateinit var floatingGroup: TextView
     private lateinit var floatingFlip: TextView
+    private lateinit var floatingAlign: TextView
     private lateinit var floatingDelete: TextView
     private lateinit var overview: View
     private lateinit var undo: View
@@ -172,6 +179,13 @@ open class EditorActivity : Activity() {
         sheetHost = findViewById(R.id.sheet_host)
         hoverCursor = findViewById(R.id.hover_cursor)
         modeHintChip = findViewById(R.id.mode_hint_chip)
+        pageJumpBar = findViewById(R.id.page_jump_bar)
+        pageJumpPrev = findViewById(R.id.page_jump_prev)
+        pageJumpLabel = findViewById(R.id.page_jump_label)
+        pageJumpNext = findViewById(R.id.page_jump_next)
+        pageJumpPrev.setOnClickListener { stepPageJump(-1) }
+        pageJumpNext.setOnClickListener { stepPageJump(+1) }
+        pageJumpLabel.setOnClickListener { stepPageJump(0) }
         offscreenReturnPill = findViewById(R.id.offscreen_return_pill)
         offscreenReturnPill.setOnClickListener { sheet.overview() }
         toastPill = findViewById(R.id.editor_toast_pill)
@@ -183,6 +197,7 @@ open class EditorActivity : Activity() {
         floatingDup = findViewById(R.id.floating_dup)
         floatingGroup = findViewById(R.id.floating_group)
         floatingFlip = findViewById(R.id.floating_flip)
+        floatingAlign = findViewById(R.id.floating_align)
         floatingDelete = findViewById(R.id.floating_delete)
         overview = findViewById(R.id.overview)
         overview.setOnClickListener { sheet.overview() }
@@ -235,7 +250,11 @@ open class EditorActivity : Activity() {
                     }
                 }
             }
-            sheet.page.onToolModeChanged = ::updateInkStrip
+            sheet.page.onToolModeChanged = {
+                updateInkStrip()
+                sheet.inkSettingsChanged()
+                updatePageJumpBar()
+            }
             sheet.page.onTextTapped = ::showTextLabelDialog
             sheet.page.shapeFilled = prefs.shapeFilled
             sheet.page.eraserRadiusDp = prefs.eraserRadiusDp
@@ -307,10 +326,12 @@ open class EditorActivity : Activity() {
                 updateZoomBadge()
                 updateFloatingSelectionPill()
                 updateOffscreenReturnPill()
+                updatePageJumpBar()
             }
             sheet.page.strokeSelection.onSelectionChanged = ::updateSelectionBar
             updateZoomBadge()
             updateOffscreenReturnPill()
+            updatePageJumpBar()
             if (savedInstanceState?.getBoolean(FOCUS_MODE) == true) setFocusMode(true)
             // Recovery can finish before the first layout. If so, finish opening at the
             // first usable sheet size, before its drawing or input is enabled.
@@ -363,6 +384,7 @@ open class EditorActivity : Activity() {
             transferNotice = transfers.notice,
             bookmarks = sketch?.let(app.sketchbook::bookmarks) ?: emptyList(),
             pageFrames = sketch?.let(app.sketchbook::pageFrames) ?: emptyList(),
+            referencePinVisible = referencePin?.isVisible == true,
             page = sheet.page,
         )
         showSheetMenu(anchor) {
@@ -387,6 +409,15 @@ open class EditorActivity : Activity() {
                 override fun onPasteImage() = pasteImage()
                 override fun onInsertImage() = pick(INSERT_IMAGE)
                 override fun onInsertPdf() = pick(INSERT_PDF)
+                override fun onToggleReferencePin() {
+                    val existing = referencePin
+                    if (existing != null && existing.isVisible) {
+                        existing.dismiss()
+                        referencePin = null
+                    } else {
+                        pick(INSERT_REFERENCE_IMAGE)
+                    }
+                }
                 override fun onManagePageFrames() { sketch?.let(::openPageFramesDialog) }
                 override fun onToggleImageEdit(enable: Boolean) {
                     setImageMode(enable)
@@ -443,6 +474,7 @@ open class EditorActivity : Activity() {
                 app.sketchbook.setPageFrames(sketch, updated)
                 sheet.page.pageFrames = updated
                 sheet.page.fitPageFrame(frame)
+                updatePageJumpBar()
                 showNotice(getString(R.string.page_frames_added, frame.title))
             },
             onJumpTo = { frame -> sheet.page.fitPageFrame(frame) },
@@ -450,12 +482,14 @@ open class EditorActivity : Activity() {
                 val updated = PageFrames.move(frames, idx, delta)
                 app.sketchbook.setPageFrames(sketch, updated)
                 sheet.page.pageFrames = updated
+                updatePageJumpBar()
                 openPageFramesDialog(sketch)
             },
             onDelete = { idx ->
                 val updated = frames.filterIndexed { i, _ -> i != idx }
                 app.sketchbook.setPageFrames(sketch, updated)
                 sheet.page.pageFrames = updated
+                updatePageJumpBar()
                 if (updated.isNotEmpty()) openPageFramesDialog(sketch)
             },
             onExportFramesPdf = { pick(EXPORT_FRAMES_PDF, savedRev) },
@@ -661,6 +695,8 @@ open class EditorActivity : Activity() {
                     page.ruler.visible = show
                 }
                 page.redraw()
+                sheet.inkSettingsChanged()
+                updatePageJumpBar()
             },
             onSelectGrid = { grid ->
                 page.paperGrid = grid
@@ -717,6 +753,7 @@ open class EditorActivity : Activity() {
         if (namedSketch != null) toolRail.visibility = chromeVisibility
         focusRestore.visibility = if (enabled) View.VISIBLE else View.GONE
         updateSelectionBar()
+        updatePageJumpBar()
     }
 
     private fun updateZoomBadge() {
@@ -740,6 +777,47 @@ open class EditorActivity : Activity() {
             offscreenReturnPill.text = getString(R.string.offscreen_back_to_drawing, arrow)
             offscreenReturnPill.visibility = View.VISIBLE
         }
+        updatePageJumpBar()
+    }
+
+    private fun pageJumpTargets(): List<PageNavigator.Target> {
+        val page = sheet.page
+        return PageNavigator.targets(page.pageFrames, page.document)
+    }
+
+    private fun updatePageJumpBar() {
+        if (!::pageJumpBar.isInitialized || namedSketch == null) return
+        val page = sheet.page
+        val targets = pageJumpTargets()
+        val show = targets.size >= 2 &&
+            !focusMode &&
+            !page.ruler.visible &&
+            !page.strokeSelection.hasSelection &&
+            (!::offscreenReturnPill.isInitialized || offscreenReturnPill.visibility != View.VISIBLE)
+        if (!show) {
+            if (pageJumpBar.visibility != View.GONE) pageJumpBar.visibility = View.GONE
+            return
+        }
+        val center = page.captureCenter()
+        val idx = if (center != null) PageNavigator.currentIndex(targets, center.x, center.y) else 0
+        pageJumpLabel.text = getString(R.string.page_jump_status, idx + 1, targets.size)
+        pageJumpPrev.isEnabled = idx > 0
+        pageJumpPrev.alpha = if (idx > 0) 1f else 0.35f
+        pageJumpNext.isEnabled = idx < targets.lastIndex
+        pageJumpNext.alpha = if (idx < targets.lastIndex) 1f else 0.35f
+        if (pageJumpBar.visibility != View.VISIBLE) pageJumpBar.visibility = View.VISIBLE
+    }
+
+    private fun stepPageJump(delta: Int) {
+        val targets = pageJumpTargets()
+        if (targets.size < 2) return
+        val center = sheet.page.captureCenter()
+        val cur = if (center != null) PageNavigator.currentIndex(targets, center.x, center.y) else 0
+        val next = PageNavigator.stepIndex(cur, delta, targets.size)
+        val target = targets[next]
+        sheet.cancelGesture()
+        sheet.page.fitWorldRect(target.left, target.top, target.right, target.bottom)
+        updatePageJumpBar()
     }
 
     private fun pasteFromClipboard() {
@@ -867,6 +945,10 @@ open class EditorActivity : Activity() {
         floatingDup.setOnClickListener { selectionDuplicate.performClick() }
         floatingGroup.setOnClickListener { selectionGroup.performClick() }
         floatingFlip.setOnClickListener { selectionFlipH.performClick() }
+        floatingAlign.setOnClickListener {
+            val ids = sheet.page.strokeSelection.selected.toSet()
+            if (ids.isNotEmpty()) openAlignDistributeDialog(ids)
+        }
         floatingDelete.setOnClickListener {
             val textId = sheet.page.selectedTextId
             if (textId != null) {
@@ -924,6 +1006,7 @@ open class EditorActivity : Activity() {
         }
         updateFloatingSelectionPill()
         updateModeHintChip()
+        updatePageJumpBar()
     }
 
     private fun updateFloatingSelectionPill() {
@@ -945,6 +1028,7 @@ open class EditorActivity : Activity() {
             floatingEdit.visibility = View.GONE
             floatingDup.visibility = View.VISIBLE
             floatingFlip.visibility = View.VISIBLE
+            floatingAlign.visibility = if (AlignDistribute.unitCount(doc, sheet.page.strokeSelection.selected) >= 2) View.VISIBLE else View.GONE
             floatingDelete.visibility = View.VISIBLE
             val active = sheet.page.strokeSelection.activeStrokes(doc)
             val allSameGroup = active.isNotEmpty() && active.first().groupId != 0L &&
@@ -963,6 +1047,7 @@ open class EditorActivity : Activity() {
             floatingDup.visibility = View.GONE
             floatingGroup.visibility = View.GONE
             floatingFlip.visibility = View.GONE
+            floatingAlign.visibility = View.GONE
             floatingDelete.visibility = View.VISIBLE
         }
         floatingSelectionPill.measure(
@@ -1672,6 +1757,9 @@ open class EditorActivity : Activity() {
                 imageLayer = doc.activeLayerId
                 Intent(Intent.ACTION_OPEN_DOCUMENT).setType("application/pdf").addCategory(Intent.CATEGORY_OPENABLE)
             }
+            INSERT_REFERENCE_IMAGE -> {
+                Intent(Intent.ACTION_OPEN_DOCUMENT).setType("image/*").addCategory(Intent.CATEGORY_OPENABLE)
+            }
             RESTORE -> {
                 if (slot != Sheet.ORIGINAL || sketch != null) return
                 DocumentBackups.openPicker()
@@ -1728,6 +1816,15 @@ open class EditorActivity : Activity() {
         if (requestCode == INSERT_IMAGE) {
             if (resultCode == RESULT_OK && uri != null) loadImage(uri, imageLayer, R.string.image_load_failed)
             else if (resultCode != RESULT_CANCELED) message(R.string.picker_failed)
+            return
+        }
+        if (requestCode == INSERT_REFERENCE_IMAGE) {
+            if (resultCode == RESULT_OK && uri != null) {
+                val pin = referencePin ?: ReferenceImagePin(sheetHost) { referencePin = null }.also { referencePin = it }
+                pin.loadFromUri(contentResolver, uri) { showNotice(R.string.reference_pin_failed) }
+            } else if (resultCode != RESULT_CANCELED) {
+                message(R.string.picker_failed)
+            }
             return
         }
         if (requestCode == INSERT_PDF) {
@@ -1825,6 +1922,7 @@ open class EditorActivity : Activity() {
         updateSelectionBar()
         updateZoomBadge()
         updateOffscreenReturnPill()
+        updatePageJumpBar()
         toolbar.display(if (document != null && doc == null) Status.OPENING else editor.status)
         if (pendingImage != null && (doc != null || editor.status == Status.OPEN_FAILED)) {
             // Session refresh can run inside attach or edit. Finish on the next owner turn.
@@ -1900,6 +1998,12 @@ open class EditorActivity : Activity() {
         super.onPause()
     }
 
+    override fun onDestroy() {
+        referencePin?.dismiss()
+        referencePin = null
+        super.onDestroy()
+    }
+
     override fun dump(prefix: String, fd: FileDescriptor?, writer: PrintWriter, args: Array<out String>?) {
         if (args?.firstOrNull() == "sf-ink-timing" && ::sheet.isInitialized) {
             sheet.inkTimingDiagnostics()?.let { writer.print(it); return }
@@ -1941,6 +2045,7 @@ open class EditorActivity : Activity() {
         const val EXPORT_PDF = 16
         const val INSERT_PDF = 17
         const val EXPORT_FRAMES_PDF = 18
+        const val INSERT_REFERENCE_IMAGE = 19
     }
 }
 

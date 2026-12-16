@@ -79,7 +79,7 @@ internal class CanvasRuler(private val camera: Viewport) {
                 canvas.drawLine(tx, hw, tx, hw - tickLen, tickPaint)
             }
 
-            // Center angle readout badge (counter-rotated upright if upside down)
+            // Center angle readout badge
             val label = String.format(Locale.ROOT, "%.1f°", ruler.displayDegrees())
             val badgeW = 92f
             val badgeH = 38f
@@ -88,6 +88,15 @@ internal class CanvasRuler(private val camera: Viewport) {
             canvas.drawRoundRect(pillRect, 19f, 19f, pillStrokePaint)
             val textY = -(textPaint.descent() + textPaint.ascent()) * 0.5f
             canvas.drawText(label, 0f, textY, textPaint)
+
+            // 1-tap `×` close button right beside the angle badge
+            val closeX = RulerGuide.CLOSE_BTN_OFFSET_X.toFloat()
+            val closeR = RulerGuide.CLOSE_BTN_RADIUS.toFloat()
+            canvas.drawCircle(closeX, 0f, closeR, pillFillPaint)
+            canvas.drawCircle(closeX, 0f, closeR, pillStrokePaint)
+            val arm = closeR * 0.38f
+            canvas.drawLine(closeX - arm, -arm, closeX + arm, arm, edgePaint)
+            canvas.drawLine(closeX + arm, -arm, closeX - arm, arm, edgePaint)
         } finally {
             canvas.restoreToCount(save)
         }

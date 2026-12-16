@@ -25,6 +25,11 @@
     <string name="sketchbook_copy_name">Copy of %1$s</string>
     <string name="sketchbook_duplicating">Duplicating sketch…</string>
     <string name="sketchbook_duplicate_failed">Could not make a copy. The original sketch was not changed.</string>
+    <string name="sketchbook_use_as_template">Use as template…</string>
+    <string name="sketchbook_template_title">New from template</string>
+    <string name="sketchbook_template_note">Creates a fresh sketch from “%1$s” without modifying the original.</string>
+    <string name="sketchbook_template_locked_only">Keep only locked layers &amp; page frames (clear unlocked ink)</string>
+    <string name="sketchbook_creating_template">Creating from template…</string>
     <string name="sketchbook_pin">Pin to top</string>
     <string name="sketchbook_unpin">Unpin</string>
     <string name="sketchbook_open_pinned_action">Open pinned sketch %1$s</string>
@@ -214,6 +219,7 @@
     <string name="eraser_dialog_title">Eraser</string>
     <string name="eraser_size_label">Eraser size · %1$d pt</string>
     <string name="selection_align">Align &amp; distribute…</string>
+    <string name="floating_align">Align</string>
     <string name="align_dialog_title">Align &amp; distribute</string>
     <string name="align_left">Align left</string>
     <string name="align_center_h">Center horizontally</string>
@@ -223,4 +229,13 @@
     <string name="align_bottom">Align bottom</string>
     <string name="distribute_h">Distribute horizontally</string>
     <string name="distribute_v">Distribute vertically</string>
+    <string name="page_jump_prev">Previous page</string>
+    <string name="page_jump_next">Next page</string>
+    <string name="page_jump_status">%1$d / %2$d</string>
+    <string name="reference_pin_menu">Pin reference image…</string>
+    <string name="reference_pin_close_menu">Close reference image</string>
+    <string name="reference_pin_title">Reference</string>
+    <string name="reference_pin_resize">Resize reference image</string>
+    <string name="reference_pin_close">Close reference image</string>
+    <string name="reference_pin_failed">Could not load that reference image.</string>
 </resources>

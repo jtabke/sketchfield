@@ -30,8 +30,10 @@ import java.lang.ref.WeakReference
 import org.sketchfield.core.canvas.PaperGrid
 import org.sketchfield.core.canvas.ViewBookmark
 import org.sketchfield.core.canvas.ViewBookmarks
+import org.sketchfield.core.document.DocumentLayer
 import org.sketchfield.core.document.DocumentText
 import org.sketchfield.core.document.ImageAsset
+import org.sketchfield.core.document.PageLayout
 import org.sketchfield.core.document.StrokeDocument
 import org.sketchfield.core.ink.PenSize
 import org.sketchfield.core.ink.InkStyle
@@ -53,6 +55,12 @@ open class EditorActivity : Activity() {
     private var imageLayer = 0L // Retain the requested destination across the picker, never pick another layer.
     private var loadingImage = false
     private var pendingImage: ImageAsset? = null
+    private data class PendingPdfImport(
+        val assets: List<ImageAsset>,
+        val horizontal: Boolean,
+        val createPdfLayer: Boolean,
+    )
+    private var pendingPdf: PendingPdfImport? = null
     private lateinit var sheet: EditorPane
     private lateinit var toolbar: EditorToolbar
     private lateinit var toolbarBottomDivider: View
@@ -179,7 +187,7 @@ open class EditorActivity : Activity() {
         redo.setOnClickListener { history(StrokeDocument::redo) }
         drawingTool = findViewById(R.id.drawing_tool)
         drawingTool.setOnClickListener { if (sheet.page.imageSelection.enabled) setImageMode(false) else showToolMenu(it) }
-        sheetView.addOnLayoutChangeListener { _, _, _, _, _, _, _, _, _ -> finishImageImport() }
+        sheetView.addOnLayoutChangeListener { _, _, _, _, _, _, _, _, _ -> finishImageImport(); finishPdfImport() }
         layers = findViewById(R.id.layers)
         layersBadge = findViewById(R.id.layers_badge)
         if (trial != null) layers.visibility = View.GONE
@@ -357,6 +365,7 @@ open class EditorActivity : Activity() {
                 }
                 override fun onPasteImage() = pasteImage()
                 override fun onInsertImage() = pick(INSERT_IMAGE)
+                override fun onInsertPdf() = pick(INSERT_PDF)
                 override fun onToggleImageEdit(enable: Boolean) {
                     setImageMode(enable)
                     if (enable) message(R.string.image_edit_help)
@@ -1297,11 +1306,131 @@ open class EditorActivity : Activity() {
         }
     }
 
+    private fun receivePdfCount(uri: Uri, result: Result<Int>) {
+        if (isDestroyed || isFinishing) return
+        val totalPages = result.getOrNull()
+        if (totalPages == null || totalPages <= 0) {
+            loadingImage = false
+            message(R.string.pdf_load_failed)
+            return
+        }
+        val doc = sheet.page.document
+        if (doc == null || !checkImageDestination(doc, imageLayer)) {
+            loadingImage = false
+            return
+        }
+        val remaining = (ImageAsset.MAX_IMAGES - doc.images.size).coerceAtLeast(1)
+        val canCreateLayer = doc.layers.size < DocumentLayer.LIMIT
+        if (totalPages == 1) {
+            renderPdfPages(uri, startPageZeroBased = 0, count = 1, horizontal = false, createPdfLayer = canCreateLayer)
+            return
+        }
+        loadingImage = false
+        EditorDialogs.showPdfImportDialog(
+            context = this,
+            pageCount = totalPages,
+            maxPages = minOf(totalPages, remaining),
+            canCreateLayer = canCreateLayer,
+            onMenuVisibility = sheet::menuVisible,
+        ) { startZero, count, horizontal, createLayer ->
+            renderPdfPages(uri, startZero, count, horizontal, createLayer)
+        }
+    }
+
+    private fun renderPdfPages(
+        uri: Uri,
+        startPageZeroBased: Int,
+        count: Int,
+        horizontal: Boolean,
+        createPdfLayer: Boolean,
+    ) {
+        loadingImage = true
+        val activity = WeakReference(this)
+        PdfPageImport.renderPages(contentResolver, uri, startPageZeroBased, count) { result ->
+            val act = activity.get() ?: return@renderPages
+            if (act.isDestroyed || act.isFinishing) return@renderPages
+            val assets = result.getOrNull()
+            if (assets.isNullOrEmpty()) {
+                act.loadingImage = false
+                act.message(R.string.pdf_load_failed)
+            } else {
+                act.pendingPdf = PendingPdfImport(assets, horizontal, createPdfLayer)
+                act.finishPdfImport()
+            }
+        }
+    }
+
+    private fun finishPdfImport() {
+        if (isFinishing || isDestroyed) return
+        val request = pendingPdf ?: return
+        val editor = attachment ?: return
+        val doc = sheet.page.document
+        if (doc == null && editor.status != Status.OPEN_FAILED) return
+        if (sheet.page.hasPenContact) return
+        pendingPdf = null
+        loadingImage = false
+        if (doc == null || !checkImageDestination(doc, imageLayer)) return
+        val firstBounds = sheet.page.imageSelection.placement(request.assets.first()) ?: run {
+            message(R.string.image_view_unavailable)
+            return
+        }
+        val arranged = PageLayout.arrange(
+            firstBounds = firstBounds,
+            pageSizes = request.assets.map { it.width to it.height },
+            horizontal = request.horizontal,
+        )
+        sheet.cancelGesture()
+        val beforeRev = doc.revision
+        val priorActive = doc.activeLayerId
+        var firstId: Long? = null
+        var addedCount = 0
+        val baseName = getString(R.string.pdf_layer_name)
+        edit { d ->
+            var targetLayer = imageLayer
+            if (request.createPdfLayer && d.layers.size < DocumentLayer.LIMIT) {
+                val existingNames = d.layers.map { it.name }.toSet()
+                var candidate = baseName
+                var suffix = 2
+                while (candidate in existingNames) candidate = "$baseName ${suffix++}"
+                d.addLayer(candidate)
+                val pdfLayerId = d.activeLayerId
+                // Place PDF layer directly underneath the prior active drawing layer so ink lands on top.
+                val priorIdx = d.layers.indexOfFirst { it.id == priorActive }
+                if (priorIdx >= 0) {
+                    while (d.layers.indexOfFirst { it.id == pdfLayerId } > priorIdx) {
+                        d.moveLayer(pdfLayerId, -1)
+                    }
+                }
+                targetLayer = pdfLayerId
+            }
+            for (i in arranged.indices) {
+                if (!d.canAddImage) break
+                val placed = d.addImage(targetLayer, request.assets[i], arranged[i])
+                if (firstId == null) firstId = placed.id
+                addedCount++
+            }
+            if (request.createPdfLayer && d.layers.any { it.id == priorActive && it.visible && !it.locked }) {
+                d.selectLayer(priorActive)
+            }
+        }
+        if (addedCount > 0) {
+            sheet.page.redrawEdit(beforeRev)
+            layerPanel?.refresh()
+            if (addedCount == 1 && firstId != null && !request.createPdfLayer) {
+                setImageMode(true, firstId)
+                message(R.string.pdf_imported_single)
+            } else {
+                showNotice(getString(R.string.pdf_imported_multi, addedCount))
+            }
+        }
+    }
+
     override fun dispatchTouchEvent(event: MotionEvent): Boolean {
         val handled = super.dispatchTouchEvent(event)
-        if (pendingImage != null && (event.actionMasked == MotionEvent.ACTION_UP ||
+        if ((pendingImage != null || pendingPdf != null) && (event.actionMasked == MotionEvent.ACTION_UP ||
                 event.actionMasked == MotionEvent.ACTION_POINTER_UP || event.actionMasked == MotionEvent.ACTION_CANCEL)) {
             finishImageImport()
+            finishPdfImport()
         }
         return handled
     }
@@ -1352,6 +1481,12 @@ open class EditorActivity : Activity() {
                 if (loadingImage || !checkImageDestination(doc, doc.activeLayerId)) return
                 imageLayer = doc.activeLayerId
                 Intent(Intent.ACTION_OPEN_DOCUMENT).setType("image/*").addCategory(Intent.CATEGORY_OPENABLE)
+            }
+            INSERT_PDF -> {
+                val doc = sheet.page.document ?: return
+                if (loadingImage || !checkImageDestination(doc, doc.activeLayerId)) return
+                imageLayer = doc.activeLayerId
+                Intent(Intent.ACTION_OPEN_DOCUMENT).setType("application/pdf").addCategory(Intent.CATEGORY_OPENABLE)
             }
             RESTORE -> {
                 if (slot != Sheet.ORIGINAL || sketch != null) return
@@ -1409,6 +1544,16 @@ open class EditorActivity : Activity() {
         if (requestCode == INSERT_IMAGE) {
             if (resultCode == RESULT_OK && uri != null) loadImage(uri, imageLayer, R.string.image_load_failed)
             else if (resultCode != RESULT_CANCELED) message(R.string.picker_failed)
+            return
+        }
+        if (requestCode == INSERT_PDF) {
+            if (resultCode == RESULT_OK && uri != null) {
+                loadingImage = true
+                val activity = WeakReference(this)
+                PdfPageImport.inspectPageCount(contentResolver, uri) { result ->
+                    activity.get()?.receivePdfCount(uri, result)
+                }
+            } else if (resultCode != RESULT_CANCELED) message(R.string.picker_failed)
             return
         }
         val sketch = namedSketch
@@ -1495,7 +1640,7 @@ open class EditorActivity : Activity() {
         toolbar.display(if (document != null && doc == null) Status.OPENING else editor.status)
         if (pendingImage != null && (doc != null || editor.status == Status.OPEN_FAILED)) {
             // Session refresh can run inside attach or edit. Finish on the next owner turn.
-            findViewById<View>(R.id.sheet).post { finishImageImport() }
+            findViewById<View>(R.id.sheet).post { finishImageImport(); finishPdfImport() }
         }
     }
 
@@ -1606,6 +1751,7 @@ open class EditorActivity : Activity() {
         const val INSERT_IMAGE = 14
         const val EXPORT_SVG = 15
         const val EXPORT_PDF = 16
+        const val INSERT_PDF = 17
     }
 }
 

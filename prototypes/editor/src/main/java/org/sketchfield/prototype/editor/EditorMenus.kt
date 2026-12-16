@@ -34,6 +34,7 @@ internal object EditorMenus {
         fun onToggleRailSide()
         fun onPasteImage()
         fun onInsertImage()
+        fun onInsertPdf()
         fun onToggleImageEdit(enable: Boolean)
         fun onDeleteSelectedImage(id: Long)
         fun onPasteClipboardStrokes()
@@ -113,6 +114,9 @@ internal object EditorMenus {
                     tile(R.string.image_insert, iconRes = R.drawable.ic_image, enabled = params.imagePickerReady) {
                         cb.onInsertImage()
                     }
+                }
+                item(R.string.pdf_insert, iconRes = R.drawable.ic_template_lined, enabled = params.imagePickerReady) {
+                    cb.onInsertPdf()
                 }
                 val editing = page.imageSelection.enabled
                 if (doc.hasImages || editing) {

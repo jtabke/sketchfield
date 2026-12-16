@@ -2,6 +2,19 @@
 <resources>
     <string name="image_paste">Paste image</string>
     <string name="image_insert">Insert image…</string>
+    <string name="pdf_insert">Import PDF pages…</string>
+    <string name="pdf_dialog_title">Import PDF (%1$d pages)</string>
+    <string name="pdf_start_page">Start page</string>
+    <string name="pdf_page_count">Pages to import</string>
+    <string name="pdf_layout_label">Layout on canvas</string>
+    <string name="pdf_layout_vertical">Vertical stack</string>
+    <string name="pdf_layout_horizontal">Side by side</string>
+    <string name="pdf_new_layer">Place on new “PDF” layer</string>
+    <string name="pdf_import_action">Import</string>
+    <string name="pdf_layer_name">PDF</string>
+    <string name="pdf_load_failed">Could not read this PDF. Check that it is not password-protected or corrupted.</string>
+    <string name="pdf_imported_single">Imported 1 PDF page. Drag or resize, or tap a brush to annotate.</string>
+    <string name="pdf_imported_multi">Imported %1$d PDF pages onto the canvas.</string>
     <string name="image_edit">Edit images</string>
     <string name="image_done">Done editing images</string>
     <string name="image_delete">Delete selected image</string>

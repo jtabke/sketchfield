@@ -195,4 +195,133 @@ internal object EditorDialogs {
         dialog.setOnDismissListener { onMenuVisibility(false) }
         input.requestFocus()
     }
+
+    fun showPdfImportDialog(
+        context: Context,
+        pageCount: Int,
+        maxPages: Int,
+        canCreateLayer: Boolean,
+        onMenuVisibility: (Boolean) -> Unit,
+        onConfirm: (startPageZeroBased: Int, count: Int, horizontal: Boolean, createPdfLayer: Boolean) -> Unit,
+    ) {
+        var startPage = 1
+        var count = minOf(1, maxPages, pageCount).coerceAtLeast(1)
+        var horizontal = false
+        var createLayer = canCreateLayer
+
+        val container = LinearLayout(context).apply {
+            orientation = LinearLayout.VERTICAL
+        }
+
+        fun stepperRow(labelRes: Int, initial: String, onDelta: (Int) -> String): TextView {
+            val row = LinearLayout(context).apply {
+                orientation = LinearLayout.HORIZONTAL
+                gravity = Gravity.CENTER_VERTICAL
+                setPadding(0, context.dp(6), 0, context.dp(6))
+            }
+            val label = TextView(context).apply {
+                setText(labelRes)
+                setTextColor(context.getColor(R.color.editor_ink))
+                textSize = 14f
+            }
+            val valueView = TextView(context).apply {
+                text = initial
+                setTextColor(context.getColor(R.color.editor_ink))
+                textSize = 15f
+                gravity = Gravity.CENTER
+                minWidth = context.dp(48)
+            }
+            fun stepBtn(symbol: String, delta: Int) = TextView(context).apply {
+                text = symbol
+                setBackgroundResource(R.drawable.editor_pill_background)
+                setTextColor(context.getColor(R.color.editor_ink))
+                textSize = 16f
+                gravity = Gravity.CENTER
+                setOnClickListener { valueView.text = onDelta(delta) }
+            }
+            row.addView(label, LinearLayout.LayoutParams(0, -2, 1f))
+            row.addView(stepBtn("−", -1), LinearLayout.LayoutParams(context.dp(40), context.dp(36)))
+            row.addView(valueView, LinearLayout.LayoutParams(context.dp(54), -2))
+            row.addView(stepBtn("+", 1), LinearLayout.LayoutParams(context.dp(40), context.dp(36)))
+            container.addView(row, LinearLayout.LayoutParams(-1, -2))
+            return valueView
+        }
+
+        lateinit var countView: TextView
+        stepperRow(R.string.pdf_start_page, startPage.toString()) { delta ->
+            startPage = (startPage + delta).coerceIn(1, pageCount)
+            val maxFromStart = minOf(maxPages, pageCount - startPage + 1).coerceAtLeast(1)
+            if (count > maxFromStart) {
+                count = maxFromStart
+                countView.text = count.toString()
+            }
+            startPage.toString()
+        }
+        countView = stepperRow(R.string.pdf_page_count, count.toString()) { delta ->
+            val maxFromStart = minOf(maxPages, pageCount - startPage + 1).coerceAtLeast(1)
+            count = (count + delta).coerceIn(1, maxFromStart)
+            count.toString()
+        }
+
+        val layoutLabel = TextView(context).apply {
+            setText(R.string.pdf_layout_label)
+            setTextColor(context.getColor(R.color.editor_disabled))
+            textSize = 12f
+            setPadding(0, context.dp(10), 0, context.dp(6))
+        }
+        container.addView(layoutLabel, LinearLayout.LayoutParams(-1, -2))
+
+        val verticalBtn = TextView(context)
+        val horizontalBtn = TextView(context)
+        fun refreshLayoutPills() {
+            verticalBtn.isSelected = !horizontal
+            verticalBtn.isActivated = !horizontal
+            horizontalBtn.isSelected = horizontal
+            horizontalBtn.isActivated = horizontal
+        }
+        fun styleLayoutBtn(btn: TextView, labelRes: Int, isHoriz: Boolean) = btn.apply {
+            setText(labelRes)
+            setBackgroundResource(R.drawable.editor_pill_background)
+            setTextColor(context.getColor(R.color.editor_ink))
+            textSize = 13f
+            gravity = Gravity.CENTER
+            setPadding(context.dp(10), context.dp(6), context.dp(10), context.dp(6))
+            setOnClickListener {
+                horizontal = isHoriz
+                refreshLayoutPills()
+            }
+        }
+        styleLayoutBtn(verticalBtn, R.string.pdf_layout_vertical, false)
+        styleLayoutBtn(horizontalBtn, R.string.pdf_layout_horizontal, true)
+        refreshLayoutPills()
+        val layoutRow = LinearLayout(context).apply {
+            orientation = LinearLayout.HORIZONTAL
+            addView(verticalBtn, LinearLayout.LayoutParams(0, context.dp(38), 1f).apply { marginEnd = context.dp(8) })
+            addView(horizontalBtn, LinearLayout.LayoutParams(0, context.dp(38), 1f))
+        }
+        container.addView(layoutRow, LinearLayout.LayoutParams(-1, -2))
+
+        if (canCreateLayer) {
+            val layerBox = android.widget.CheckBox(context).apply {
+                setText(R.string.pdf_new_layer)
+                setTextColor(context.getColor(R.color.editor_ink))
+                textSize = 14f
+                isChecked = createLayer
+                setPadding(context.dp(4), context.dp(12), 0, 0)
+                setOnCheckedChangeListener { _, checked -> createLayer = checked }
+            }
+            container.addView(layerBox, LinearLayout.LayoutParams(-1, -2))
+        }
+
+        onMenuVisibility(true)
+        val dialog = EInkDialogs.show(
+            context = context,
+            title = context.getString(R.string.pdf_dialog_title, pageCount),
+            contentView = container,
+            positiveText = context.getString(R.string.pdf_import_action),
+            onPositive = { onConfirm(startPage - 1, count, horizontal, createLayer) },
+            negativeText = context.getString(android.R.string.cancel),
+        )
+        dialog.setOnDismissListener { onMenuVisibility(false) }
+    }
 }

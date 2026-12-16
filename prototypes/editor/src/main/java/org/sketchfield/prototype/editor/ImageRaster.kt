@@ -54,6 +54,8 @@ internal object ImageRaster {
 
     fun cached(asset: ImageAsset): Bitmap? = synchronized(bitmaps) { bitmaps[asset] }
 
+    internal fun rememberExternal(asset: ImageAsset, bitmap: Bitmap) = remember(asset, bitmap)
+
     private fun remember(asset: ImageAsset, bitmap: Bitmap) = synchronized(bitmaps) { bitmaps[asset] = bitmap }
 
     fun import(resolver: ContentResolver, uri: Uri): ImageAsset = allocate {

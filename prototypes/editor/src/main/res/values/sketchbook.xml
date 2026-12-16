@@ -148,6 +148,15 @@
     <string name="pressure_soft">Soft</string>
     <string name="pressure_linear">Linear</string>
     <string name="pressure_firm">Firm</string>
+    <string name="shape_menu_title">Shape tool</string>
+    <string name="shape_line">Straight line</string>
+    <string name="shape_arrow">Arrow</string>
+    <string name="shape_rectangle">Rectangle</string>
+    <string name="shape_rounded_rect">Rounded box</string>
+    <string name="shape_ellipse">Circle / Ellipse</string>
+    <string name="shape_diamond">Diamond</string>
+    <string name="shape_exit">Switch to freehand</string>
+    <string name="mode_hint_shape">Shape: %1$s · tap tool to switch</string>
     <string name="editor_color_value">Ink color: %1$s</string>
     <string name="editor_pick_color">Ink color</string>
     <string name="brush_pressure">Fountain pen</string>

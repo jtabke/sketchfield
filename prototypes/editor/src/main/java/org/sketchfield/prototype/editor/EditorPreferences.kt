@@ -6,6 +6,7 @@ import org.sketchfield.core.ink.InkColor
 import org.sketchfield.core.ink.InkStyle
 import org.sketchfield.core.ink.PenSize
 import org.sketchfield.core.ink.PressureCurve
+import org.sketchfield.core.ink.ShapeKind
 
 /** Typed SharedPreferences wrapper for editor tool presets, quick colors, and canvas toggles. */
 internal class EditorPreferences(context: Context) {
@@ -54,6 +55,10 @@ internal class EditorPreferences(context: Context) {
     var pressureCurve: PressureCurve
         get() = PressureCurve.decode(prefs.getInt(PRESSURE_CURVE, PressureCurve.LINEAR.wire))
         set(value) { prefs.edit().putInt(PRESSURE_CURVE, value.wire).apply() }
+
+    var shapeKind: ShapeKind
+        get() = ShapeKind.decode(prefs.getInt(SHAPE_KIND, ShapeKind.LINE.wire))
+        set(value) { prefs.edit().putInt(SHAPE_KIND, value.wire).apply() }
 
     fun defaultPreset(style: InkStyle): Pair<PenSize, InkColor> = when (style) {
         InkStyle.PEN -> PenSize.MEDIUM to InkColor.BLACK
@@ -117,5 +122,6 @@ internal class EditorPreferences(context: Context) {
         private const val TEXT_FONT_SIZE = "textFontSize"
         private const val PRESSURE_CURVE = "pressureCurve"
         private const val SMOOTHING = "smoothing"
+        private const val SHAPE_KIND = "shapeKind"
     }
 }

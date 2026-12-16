@@ -38,6 +38,7 @@ import org.sketchfield.core.document.StrokeDocument
 import org.sketchfield.core.ink.PenSize
 import org.sketchfield.core.ink.InkStyle
 import org.sketchfield.core.ink.InkColor
+import org.sketchfield.core.ink.ShapeKind
 import org.sketchfield.prototype.checkpoint.EditorSession.Attachment
 import org.sketchfield.prototype.checkpoint.EditorSession.EditResult
 import org.sketchfield.prototype.checkpoint.EditorSession.Status
@@ -205,6 +206,7 @@ open class EditorActivity : Activity() {
             sheet.page.angleSnap = prefs.angleSnap
             sheet.page.gridSnap = prefs.gridSnap
             sheet.page.pressureCurve = prefs.pressureCurve
+            sheet.page.shapeKind = prefs.shapeKind
             sheet.page.stylusButtonAction = prefs.stylusButtonAction
             sheet.page.recognizeShapes = savedInstanceState?.getBoolean(SHAPE_HOLD) == true
             sheet.page.undoGesture = {
@@ -923,20 +925,60 @@ open class EditorActivity : Activity() {
             return
         }
         val page = sheet.page
-        val hintRes = when {
-            page.imageSelection.enabled -> R.string.hint_image_edit
-            page.partialErase -> R.string.hint_partial_eraser
-            page.lineTool -> R.string.hint_line_tool
-            page.textTool -> R.string.hint_text_tool
+        val hintText: CharSequence? = when {
+            page.imageSelection.enabled -> getText(R.string.hint_image_edit)
+            page.partialErase -> getText(R.string.hint_partial_eraser)
+            page.lineTool -> getString(R.string.mode_hint_shape, getString(shapeLabel(page.shapeKind)))
+            page.textTool -> getText(R.string.hint_text_tool)
             page.strokeSelection.enabled && !page.strokeSelection.quickSelect && !page.strokeSelection.hasSelection ->
-                R.string.hint_lasso_tool
-            else -> 0
+                getText(R.string.hint_lasso_tool)
+            else -> null
         }
-        if (hintRes == 0) {
+        if (hintText == null) {
             modeHintChip.visibility = View.GONE
         } else {
-            modeHintChip.setText(hintRes)
+            modeHintChip.text = hintText
             modeHintChip.visibility = View.VISIBLE
+        }
+    }
+
+    private fun shapeLabel(kind: ShapeKind): Int = when (kind) {
+        ShapeKind.LINE -> R.string.shape_line
+        ShapeKind.ARROW -> R.string.shape_arrow
+        ShapeKind.RECTANGLE -> R.string.shape_rectangle
+        ShapeKind.ROUNDED_RECT -> R.string.shape_rounded_rect
+        ShapeKind.ELLIPSE -> R.string.shape_ellipse
+        ShapeKind.DIAMOND -> R.string.shape_diamond
+    }
+
+    private fun showShapeMenu(anchor: View) {
+        val page = sheet.page
+        showSheetMenu(anchor) {
+            section(R.string.shape_menu_title)
+            for (kind in ShapeKind.entries) {
+                item(labelRes = shapeLabel(kind), checked = page.lineTool && page.shapeKind == kind) {
+                    if (page.imageSelection.enabled) setImageMode(false)
+                    if (page.strokeSelection.enabled) page.strokeSelection.setEnabled(false)
+                    sheet.cancelGesture()
+                    page.shapeKind = kind
+                    prefs.shapeKind = kind
+                    page.lineTool = true
+                    page.eraseWithNib = false
+                    page.partialErase = false
+                    page.textTool = false
+                    updateInkStrip()
+                    sheet.inkSettingsChanged()
+                }
+            }
+            if (page.lineTool) {
+                divider()
+                item(R.string.shape_exit, iconRes = R.drawable.ic_pen) {
+                    sheet.cancelGesture()
+                    page.lineTool = false
+                    updateInkStrip()
+                    sheet.inkSettingsChanged()
+                }
+            }
         }
     }
 
@@ -1173,12 +1215,20 @@ open class EditorActivity : Activity() {
             if (page.imageSelection.enabled) setImageMode(false)
             if (page.strokeSelection.enabled) page.strokeSelection.setEnabled(false)
             sheet.cancelGesture()
-            page.lineTool = !page.lineTool
+            if (page.lineTool) {
+                showShapeMenu(it)
+                return@setOnClickListener
+            }
+            page.lineTool = true
             page.eraseWithNib = false
             page.partialErase = false
             page.textTool = false
             updateInkStrip()
             sheet.inkSettingsChanged()
+        }
+        toolLine.setOnLongClickListener {
+            showShapeMenu(it)
+            true
         }
         toolText.setOnClickListener {
             if (page.imageSelection.enabled) setImageMode(false)

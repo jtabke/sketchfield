@@ -22,7 +22,9 @@ import org.sketchfield.core.canvas.OffscreenCompass
 import org.sketchfield.core.canvas.PaperGrid
 import org.sketchfield.core.canvas.RulerGuide
 import org.sketchfield.core.geometry.LassoSelection
+import org.sketchfield.core.ink.DiagramShapes
 import org.sketchfield.core.ink.ShapeInk
+import org.sketchfield.core.ink.ShapeKind
 import org.sketchfield.core.ink.BasicPen
 import org.sketchfield.core.canvas.TwoFingerNavigation
 import org.sketchfield.core.canvas.Viewport
@@ -107,6 +109,7 @@ internal class EditorPage(private val view: View, val redraw: () -> Unit) {
     private var draftColor = InkColor.BLACK
     private var draftWidthScale = 1f
     var lineTool = false
+    var shapeKind = ShapeKind.LINE
     var textTool = false
     var recognizeShapes = false
     val needsShapePreview get() = lineTool || recognizeShapes || ruler.visible
@@ -1065,18 +1068,22 @@ internal class EditorPage(private val view: View, val redraw: () -> Unit) {
     private fun draft(): List<StrokeSample> = when {
         shape != null -> checkNotNull(shape)
         drawingLine && live.size > 1 -> {
-            if (angleSnap && paperGrid == PaperGrid.ISOMETRIC) {
-                val a = live.first()
-                val b = live.last()
-                val snapped = GridSnap.snapLineEndpoint(a.x, a.y, b.x, b.y, paperGrid)
-                ShapeInk.line(a, b.copy(x = snapped.x, y = snapped.y))
-            } else if (angleSnap) {
-                val a = live.first()
-                val b = live.last()
-                val va = a.copy(x = camera.viewX(a.x, a.y).toDouble(), y = camera.viewY(a.y, a.x).toDouble())
-                val vb = b.copy(x = camera.viewX(b.x, b.y).toDouble(), y = camera.viewY(b.y, b.x).toDouble())
-                ShapeInk.snapLine(va, vb).map { it.copy(x = camera.worldX(it.x, it.y), y = camera.worldY(it.y, it.x)) }
-            } else ShapeInk.line(live.first(), live.last())
+            val a = live.first()
+            val b = live.last()
+            if (shapeKind.isDirectional) {
+                val endPt = if (angleSnap && paperGrid == PaperGrid.ISOMETRIC) {
+                    val snapped = GridSnap.snapLineEndpoint(a.x, a.y, b.x, b.y, paperGrid)
+                    b.copy(x = snapped.x, y = snapped.y)
+                } else if (angleSnap) {
+                    val va = a.copy(x = camera.viewX(a.x, a.y).toDouble(), y = camera.viewY(a.y, a.x).toDouble())
+                    val vb = b.copy(x = camera.viewX(b.x, b.y).toDouble(), y = camera.viewY(b.y, b.x).toDouble())
+                    val snappedEnd = ShapeInk.snapLine(va, vb).last()
+                    b.copy(x = camera.worldX(snappedEnd.x, snappedEnd.y), y = camera.worldY(snappedEnd.y, snappedEnd.x))
+                } else b
+                DiagramShapes.generate(shapeKind, a, endPt)
+            } else {
+                DiagramShapes.generate(shapeKind, a, b)
+            }
         }
         else -> live
     }

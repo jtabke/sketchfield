@@ -13,8 +13,10 @@ class Viewport(left: Double = 0.0, top: Double = 0.0, initialScale: Double = 1.0
         private set
     private var cosine = cos(angle)
     private var sine = sin(angle)
-    private var left = left
-    private var top = top
+    var left = left
+        private set
+    var top = top
+        private set
     var scale = initialScale
         private set
 

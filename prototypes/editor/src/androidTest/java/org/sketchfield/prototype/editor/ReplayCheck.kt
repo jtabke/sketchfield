@@ -78,25 +78,28 @@ private class Scene(context: Context, val size: Int) {
         val submitted = ArrayList<Long>()
         val visible = ArrayList<Long>()
         var segments = 0
+        var paths = 0
         try {
             sheet.draw(object : Canvas(bitmap) {
                 override fun drawCircle(cx: Float, cy: Float, radius: Float, paint: Paint) {
-                    val id = starts.getValue(cx + left to cy)
+                    val id = starts[cx + left to cy] ?: return // Ignore trailing end-cap circles.
                     submitted.add(id)
                     // Fixture strokes are wholly inside or wholly outside; no edge cases in this count.
                     if (cx >= 0f && cx < SIDE && cy >= 0f && cy < SIDE) visible.add(id)
                 }
                 override fun drawLine(x0: Float, y0: Float, x1: Float, y1: Float, paint: Paint) { segments++ }
+                override fun drawLines(pts: FloatArray, offset: Int, count: Int, paint: Paint) { segments += count / 4; paths++ }
+                override fun drawPath(path: android.graphics.Path, paint: Paint) { paths++ }
             })
         } finally { bitmap.recycle() }
         val expected = if (left == 0) replayHomeIds else emptyList()
         check(visible == expected) { "size=$size left=$left visible IDs/order: $visible" }
         check(submitted == expected) { "size=$size left=$left unexpected submissions: ${submitted.size}" }
-        // Sub-pixel LOD may coalesce consecutive micro-segments (< CanvasPen.LOD_PX), while always emitting >=1 segment/stroke.
-        check(segments in submitted.size..(submitted.size * 63)) {
-            "size=$size left=$left segments=$segments outside [${submitted.size}, ${submitted.size * 63}]"
+        val calls = if (segments > 0) segments else paths
+        check(calls in submitted.size..(submitted.size * 63)) {
+            "size=$size left=$left segments=$segments batches=$paths outside [${submitted.size}, ${submitted.size * 63}]"
         }
-        report("size=$size left=$left dots=${submitted.size} segments=$segments " +
+        report("size=$size left=$left dots=${submitted.size} segments=$segments batches=$paths " +
             "visibleIDs=${if (visible.isEmpty()) "none" else "1..991 step 10 (100)"}")
     }
 

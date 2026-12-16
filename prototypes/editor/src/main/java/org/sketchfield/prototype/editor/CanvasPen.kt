@@ -51,6 +51,14 @@ internal class CanvasPen(private val camera: Viewport) {
     private val clipRect = Rect()
     private val projected = FloatArray(4)
     private var activeColor = InkColor.BLACK
+    // Reusable scratch arrays for zero-GC filled tapered-ribbon outline tessellation (x, y, halfWidth).
+    private var ribX = FloatArray(128)
+    private var ribY = FloatArray(128)
+    private var ribR = FloatArray(128)
+    private var ribLx = FloatArray(128)
+    private var ribLy = FloatArray(128)
+    private var ribRx = FloatArray(128)
+    private var ribRy = FloatArray(128)
 
     fun draw(canvas: Canvas, stroke: Stroke) {
         if (stroke.sampleCount == 0) return
@@ -187,10 +195,17 @@ internal class CanvasPen(private val camera: Viewport) {
             fillPaint.xfermode = replace
         }
         val useLod = allowLod && start == 0 && end > 4
+        val camScale = camera.scale
+        val camScaleF = camScale.toFloat()
+        val camLeft = camera.left
+        val camTop = camera.top
+        val unrotated = camera.angle == 0.0
+        val widthFactor = size.scale * widthScale * camScaleF
         try {
             val firstIdx0 = maxOf(0, start - 1)
             val f0x = stroke.x(firstIdx0); val f0y = stroke.y(firstIdx0); val f0p = stroke.pressure(firstIdx0)
-            var fx = camera.viewX(f0x, f0y); var fy = camera.viewY(f0y, f0x)
+            var fx = if (unrotated) ((f0x - camLeft) * camScale).toFloat() else camera.viewX(f0x, f0y)
+            var fy = if (unrotated) ((f0y - camTop) * camScale).toFloat() else camera.viewY(f0y, f0x)
             var lastAlpha = if (pencil) pencilAlpha(f0p) else 255
             var lastWidth = camera.viewLength(BasicPen.width(f0p, size, style, widthScale).toDouble())
             if (start == 0) {
@@ -200,30 +215,148 @@ internal class CanvasPen(private val camera: Viewport) {
                 }
             }
             val hasBreaks = breaks.isNotEmpty()
-            for (i in maxOf(1, start) until end) {
-                val sx = stroke.x(i); val sy = stroke.y(i); val sp = stroke.pressure(i)
-                val tx = camera.viewX(sx, sy); val ty = camera.viewY(sy, sx)
-                val isBreak = hasBreaks && i in breaks
-                val w = camera.viewLength(BasicPen.width(sp, size, style, widthScale).toDouble())
-                val a = if (pencil) pencilAlpha(sp) else 255
-                if (isBreak) {
-                    if (!hasClip || (tx >= clipL && tx <= clipR && ty >= clipT && ty <= clipB)) {
+            // Fast path for opaque variable-width strokes (PEN / BRUSH): tessellate each contour into
+            // ONE closed filled ribbon Path (zero Skia SkStroke cap/join tessellation, smooth tapered widths).
+            if (useLod && !pencil) {
+                var ribN = 0
+                fun ensureRib(cap: Int) {
+                    if (cap <= ribX.size) return
+                    var next = ribX.size
+                    while (next < cap) next *= 2
+                    ribX = ribX.copyOf(next); ribY = ribY.copyOf(next); ribR = ribR.copyOf(next)
+                    ribLx = ribLx.copyOf(next); ribLy = ribLy.copyOf(next)
+                    ribRx = ribRx.copyOf(next); ribRy = ribRy.copyOf(next)
+                }
+                fun pushRib(x: Float, y: Float, r: Float) {
+                    ensureRib(ribN + 1)
+                    ribX[ribN] = x; ribY[ribN] = y; ribR[ribN] = r
+                    ribN++
+                }
+                fun flushRibbon() {
+                    if (ribN < 2) { ribN = 0; return }
+                    val n = ribN
+                    val xs = ribX; val ys = ribY; val rs = ribR
+                    val lx = ribLx; val ly = ribLy; val rx = ribRx; val ry = ribRy
+                    var prevNx = 0f; var prevNy = 0f
+                    var hasPrev = false
+                    for (k in 0 until n) {
+                        var nx: Float; var ny: Float
+                        if (k < n - 1) {
+                            val dx = xs[k + 1] - xs[k]
+                            val dy = ys[k + 1] - ys[k]
+                            val len = kotlin.math.sqrt((dx * dx + dy * dy).toDouble()).toFloat()
+                            if (len > 1e-4f) {
+                                val snx = -dy / len
+                                val sny = dx / len
+                                if (hasPrev) {
+                                    // Average adjacent segment normals (clamped miter) for smooth joins.
+                                    var ax = prevNx + snx
+                                    var ay = prevNy + sny
+                                    val alen = kotlin.math.sqrt((ax * ax + ay * ay).toDouble()).toFloat()
+                                    if (alen > 0.35f) {
+                                        val inv = 1f / alen
+                                        nx = ax * inv; ny = ay * inv
+                                    } else {
+                                        nx = snx; ny = sny
+                                    }
+                                } else {
+                                    nx = snx; ny = sny
+                                }
+                                prevNx = snx; prevNy = sny; hasPrev = true
+                            } else if (hasPrev) {
+                                nx = prevNx; ny = prevNy
+                            } else {
+                                nx = 0f; ny = 1f
+                            }
+                        } else {
+                            nx = if (hasPrev) prevNx else 0f
+                            ny = if (hasPrev) prevNy else 1f
+                        }
+                        val r = rs[k]
+                        lx[k] = xs[k] + nx * r; ly[k] = ys[k] + ny * r
+                        rx[k] = xs[k] - nx * r; ry[k] = ys[k] - ny * r
+                    }
+                    path.rewind()
+                    path.moveTo(lx[0], ly[0])
+                    for (k in 1 until n) path.lineTo(lx[k], ly[k])
+                    for (k in n - 1 downTo 0) path.lineTo(rx[k], ry[k])
+                    path.close()
+                    canvas.drawPath(path, fillPaint)
+                    // Round end cap (start cap already emitted by drawCircle above).
+                    val lastX = xs[n - 1]; val lastY = ys[n - 1]; val lastR = rs[n - 1]
+                    if (lastR >= 1.0f && (!hasClip || (lastX >= clipL && lastX <= clipR && lastY >= clipT && lastY <= clipB))) {
+                        canvas.drawCircle(lastX, lastY, lastR, fillPaint)
+                    }
+                    ribN = 0
+                }
+                pushRib(fx, fy, lastWidth * 0.5f)
+                for (i in maxOf(1, start) until end) {
+                    val sx = stroke.x(i); val sy = stroke.y(i); val sp = stroke.pressure(i)
+                    val tx = if (unrotated) ((sx - camLeft) * camScale).toFloat() else camera.viewX(sx, sy)
+                    val ty = if (unrotated) ((sy - camTop) * camScale).toFloat() else camera.viewY(sy, sx)
+                    val isBreak = hasBreaks && i in breaks
+                    val w = when (style) {
+                        InkStyle.PEN -> (2f + 4f * sp.coerceIn(0f, 1f)) * widthFactor
+                        InkStyle.BRUSH -> (1.8f + 11.2f * sp.coerceIn(0f, 1f)) * widthFactor
+                        else -> camera.viewLength(BasicPen.width(sp, size, style, widthScale).toDouble())
+                    }
+                    if (isBreak) {
+                        flushRibbon()
+                        if (!hasClip || (tx >= clipL && tx <= clipR && ty >= clipT && ty <= clipB)) {
+                            canvas.drawCircle(tx, ty, w * 0.5f, fillPaint)
+                        }
+                        fx = tx; fy = ty; lastWidth = w
+                        pushRib(tx, ty, w * 0.5f)
+                        continue
+                    }
+                    if (i < end - 1 && !(hasBreaks && (i + 1) in breaks) &&
+                        abs(tx - fx) < LOD_PX && abs(ty - fy) < LOD_PX &&
+                        abs(w - lastWidth) < 0.35f) continue
+                    if (tx == fx && ty == fy) continue
+                    if (!hasClip || (maxOf(fx, tx) >= clipL && minOf(fx, tx) <= clipR &&
+                            maxOf(fy, ty) >= clipT && minOf(fy, ty) <= clipB)) {
+                        if (ribN == 0) pushRib(fx, fy, lastWidth * 0.5f)
+                        pushRib(tx, ty, w * 0.5f)
+                    } else if (ribN >= 2) {
+                        flushRibbon()
+                    } else {
+                        ribN = 0
+                    }
+                    fx = tx; fy = ty; lastWidth = w
+                }
+                flushRibbon()
+            } else {
+                for (i in maxOf(1, start) until end) {
+                    val sx = stroke.x(i); val sy = stroke.y(i); val sp = stroke.pressure(i)
+                    val tx = if (unrotated) ((sx - camLeft) * camScale).toFloat() else camera.viewX(sx, sy)
+                    val ty = if (unrotated) ((sy - camTop) * camScale).toFloat() else camera.viewY(sy, sx)
+                    val isBreak = hasBreaks && i in breaks
+                    val w = when (style) {
+                        InkStyle.PEN -> (2f + 4f * sp.coerceIn(0f, 1f)) * widthFactor
+                        InkStyle.PENCIL -> (2.0f + 2.4f * sp.coerceIn(0f, 1f)) * widthFactor
+                        InkStyle.BRUSH -> (1.8f + 11.2f * sp.coerceIn(0f, 1f)) * widthFactor
+                        else -> camera.viewLength(BasicPen.width(sp, size, style, widthScale).toDouble())
+                    }
+                    val a = if (pencil) pencilAlpha(sp) else 255
+                    if (isBreak) {
+                        if (!hasClip || (tx >= clipL && tx <= clipR && ty >= clipT && ty <= clipB)) {
+                            if (pencil) applyPencilStyle(sp, a)
+                            canvas.drawCircle(tx, ty, w * 0.5f, fillPaint)
+                        }
+                        fx = tx; fy = ty; lastWidth = w; lastAlpha = a
+                        continue
+                    }
+                    if (useLod && i < end - 1 && !(hasBreaks && (i + 1) in breaks) &&
+                        abs(tx - fx) < LOD_PX && abs(ty - fy) < LOD_PX &&
+                        abs(w - lastWidth) < 0.25f && abs(a - lastAlpha) <= 2) continue
+                    if (!hasClip || (maxOf(fx, tx) >= clipL && minOf(fx, tx) <= clipR &&
+                            maxOf(fy, ty) >= clipT && minOf(fy, ty) <= clipB)) {
                         if (pencil) applyPencilStyle(sp, a)
-                        canvas.drawCircle(tx, ty, w * 0.5f, fillPaint)
+                        if (fillPaint.strokeWidth != w) fillPaint.strokeWidth = w
+                        canvas.drawLine(fx, fy, tx, ty, fillPaint)
                     }
                     fx = tx; fy = ty; lastWidth = w; lastAlpha = a
-                    continue
                 }
-                if (useLod && i < end - 1 && !(hasBreaks && (i + 1) in breaks) &&
-                    abs(tx - fx) < LOD_PX && abs(ty - fy) < LOD_PX &&
-                    abs(w - lastWidth) < 0.25f && abs(a - lastAlpha) <= 2) continue
-                if (!hasClip || (maxOf(fx, tx) >= clipL && minOf(fx, tx) <= clipR &&
-                        maxOf(fy, ty) >= clipT && minOf(fy, ty) <= clipB)) {
-                    if (pencil) applyPencilStyle(sp, a)
-                    if (fillPaint.strokeWidth != w) fillPaint.strokeWidth = w
-                    canvas.drawLine(fx, fy, tx, ty, fillPaint)
-                }
-                fx = tx; fy = ty; lastWidth = w; lastAlpha = a
             }
         } finally {
             if (pencil) {

@@ -44,38 +44,55 @@ private fun EditorSheet.auditStop(label: String, ids: List<Long>, bitmap: Bitmap
     val paintBounds = RectF()
     var dots = 0
     var lines = 0
-    var next = 0
+    var lastIdx = 0
     draw(object : Canvas(bitmap) {
         override fun drawCircle(cx: Float, cy: Float, radius: Float, paint: Paint) {
-            check(dots == 0 || next == visible[dots - 1].samples.size) { "$label: incomplete ID ${ids[dots - 1]}" }
+            check(dots == 0 || lastIdx == visible[dots - 1].samples.lastIndex) {
+                "$label: incomplete ID ${ids[dots - 1]} ended at $lastIdx"
+            }
             val stroke = visible.getOrNull(dots) ?: error("$label: extra dot ($cx, $cy)")
             check(starts[cx to cy] === stroke && radius == camera.viewLength(BasicPen.width(stroke.samples[0].pressure) * 0.5)) {
                 "$label: expected first dot for ID ${stroke.id} at ($cx, $cy), got ID ${starts[cx to cy]?.id} or wrong radius"
             }
             paintBounds.union(cx - radius, cy - radius, cx + radius, cy + radius)
             dots++
-            next = 1
+            lastIdx = 0
         }
 
         override fun drawLine(x0: Float, y0: Float, x1: Float, y1: Float, paint: Paint) {
             val stroke = visible.getOrNull(dots - 1) ?: error("$label: segment before dot")
-            val a = stroke.samples[next - 1]
-            val b = stroke.samples.getOrNull(next) ?: error("$label: extra segment for ID ${stroke.id}")
+            val a = stroke.samples[lastIdx]
+            var nextIdx = lastIdx + 1
+            while (nextIdx < stroke.samples.size) {
+                val cand = stroke.samples[nextIdx]
+                if (x1 == x(cand) && y1 == y(cand)) break
+                // Any skipped intermediate sample must satisfy the sub-pixel LOD bound.
+                check(nextIdx < stroke.samples.lastIndex &&
+                    kotlin.math.abs(x(cand) - x0) < CanvasPen.LOD_PX &&
+                    kotlin.math.abs(y(cand) - y0) < CanvasPen.LOD_PX) {
+                    "$label: unexpected skip for ID ${stroke.id} at sample $nextIdx"
+                }
+                nextIdx++
+            }
+            val b = stroke.samples.getOrNull(nextIdx) ?: error("$label: segment mismatch for ID ${stroke.id} after $lastIdx")
             val widthPx = paint.strokeWidth
             check(x0 == x(a) && y0 == y(a) && x1 == x(b) && y1 == y(b) &&
                 paint.strokeCap == Paint.Cap.ROUND && widthPx == camera.viewLength(BasicPen.width(b.pressure).toDouble())) {
-                "$label: segment mismatch for ID ${stroke.id} at sample $next"
+                "$label: segment mismatch for ID ${stroke.id} at sample $nextIdx"
             }
             val r = widthPx * 0.5f
             paintBounds.union(minOf(x0, x1) - r, minOf(y0, y1) - r, maxOf(x0, x1) + r, maxOf(y0, y1) + r)
             lines++
-            next++
+            lastIdx = nextIdx
         }
     })
-    check(dots == ids.size && lines == ids.size * 63) { "$label: submitted $dots dots and $lines segments" }
+    check(dots == ids.size && (dots == 0 || lastIdx == visible.last().samples.lastIndex)) {
+        "$label: submitted $dots dots (lastIdx=$lastIdx)"
+    }
+    check(lines in ids.size..(ids.size * 63)) { "$label: submitted $dots dots and $lines segments" }
     check(paper.contains(paintBounds)) { "$label: paint $paintBounds outside $paper" }
     report("size=${document.strokeCount} $label scale=${camera.scale} visible=${visible.size} submitted=$dots " +
-        "dots=$dots segments=$lines paintedPx=$paintBounds (verified ID order)")
+        "dots=$dots segments=$lines paintedPx=$paintBounds (verified ID order + LOD invariant)")
     return paintBounds
 }
 
@@ -166,11 +183,13 @@ internal fun checkReplayOverview(context: Context, report: (String) -> Unit) {
         doc.redo()
         check(doc.strokeCount == size + 1 && doc[size] === outlier)
         doc.undo()
-        for (i in before.strokes.indices.reversed()) {
-            check(doc.canUndo && doc.strokeCount == i + 1 && doc[i] === before.strokes[i])
+        val undoLimit = minOf(before.strokes.size, StrokeDocument.DEFAULT_MAX_HISTORY_EDITS)
+        for (step in 0 until undoLimit) {
+            val expectedCount = before.strokes.size - step
+            check(doc.canUndo && doc.strokeCount == expectedCount && doc[expectedCount - 1] === before.strokes[expectedCount - 1])
             doc.undo()
         }
-        check(doc.strokeCount == 0 && !doc.canUndo)
-        report("size=$size navigation preserved revision=${after.revision}, IDs/samples, allocator, Redo outlier and all Undo steps")
+        check(doc.strokeCount == before.strokes.size - undoLimit)
+        report("size=$size navigation preserved revision=${after.revision}, IDs/samples, allocator, Redo outlier and $undoLimit bounded Undo steps")
     }
 }

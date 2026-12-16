@@ -391,10 +391,10 @@ internal class CanvasPen(private val camera: Viewport) {
         if (pathHasSegments) canvas.drawPath(path, strokePaint)
     }
 
-    private companion object {
+    internal companion object {
         const val LOD_PX = 0.5f
 
-        fun pencilGrainBand(pressure: Float): Int = when {
+        private fun pencilGrainBand(pressure: Float): Int = when {
             pressure < 0.30f -> 0
             pressure < 0.60f -> 1
             pressure < 0.85f -> 2

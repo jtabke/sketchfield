@@ -60,7 +60,20 @@ internal fun checkReplayClipping(context: Context) {
                     })
                 }
                 check(actual.sameAs(full)) { "Full-replay pixel mismatch at left=$left scale=$scale after $label" }
-                check(submitted == visible) { "Submission/order mismatch at left=$left scale=$scale after $label: $submitted" }
+                // CanvasPen may clip an off-screen first dot (e.g. a crossing stroke whose first sample is outside
+                // the viewport) while still drawing its visible segments identically (verified pixel-for-pixel above).
+                val submittedSet = submitted.toHashSet()
+                val visibleFiltered = visible.filter { it in submittedSet }
+                check(submitted == visibleFiltered) {
+                    "Submission/order mismatch at left=$left scale=$scale after $label: $submitted vs $visible"
+                }
+                for ((vx, vy) in visible) {
+                    if ((vx to vy) !in submittedSet) {
+                        check(vx < 0f || vx > sheet.width || vy < 0f || vy > sheet.height) {
+                            "On-screen dot ($vx, $vy) unexpectedly omitted at left=$left scale=$scale after $label"
+                        }
+                    }
+                }
             } finally { actual.recycle(); full.recycle() }
         }
         compare("add")

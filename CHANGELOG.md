@@ -6,6 +6,14 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
 
+## [0.3.0-alpha] - 2026-12-15
+
+### Added
+- **Exportable Page Frames & Multi-Page PDF (`PageFrames`, `CanvasFrames`, `ViewPdf.writeFrames`):** Place A4, A4 Wide, Letter, 16:9 Slide, or Square page frames anywhere on the infinite canvas, jump/reorder/delete them in the Page Frames dialog, persist them per sketch, and export a clean multi-page vector PDF (one page per frame) while keeping full infinite-canvas freedom outside frames.
+- **Smart Connectors & Filled Shapes (`SmartConnectors`):** Magnetic 5-point cardinal+center endpoint snapping when drawing Lines or Arrows near closed diagram shapes or text labels, sticky connector re-attachment when moving selected shapes in Lasso/Quick-Select (one atomic Undo step), and an optional **Fill closed shapes** toggle in the Shape menu (portable translucent fill grouped with the outline).
+- **Canvas Eyedropper & Tone-Grouped Palette (`InkColorMapper`, `InkPopover`):** Grouped the 12 Kaleido 3 swatches into clean Neutrals / Cool / Warm rows and added a one-tap **Eyedropper** button that samples strokes, text labels, or imported image/PDF pixels onto the nearest Kaleido 3 swatch using perceptual redmean distance.
+- **Variable Eraser Size & Align/Distribute (`AlignDistribute`, `EditorDialogs`):** Long-press the Eraser button for a dedicated E Ink Eraser dialog with Whole/Partial toggle and a live-preview Eraser Size slider (`6–40 pt`, synced with the Wacom EMR hover cursor), plus 6-way **Align** and horizontal/vertical **Distribute** for multi-stroke/group selections.
+
 ## [0.2.1-alpha] - 2026-12-15
 
 ### Added

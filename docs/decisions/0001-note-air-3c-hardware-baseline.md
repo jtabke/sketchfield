@@ -58,6 +58,20 @@ Before promoting `prototypes/editor/` out of prototype status, [docs/roadmap.md]
 3. **Real hardware display bug caught and fixed (`e10760a`):** `BooxSceneSurface` previously left Android's `SurfaceHolder` at default 16-bit `RGB_565`, causing noticeable green/magenta chromatic tinting on neutral gray ink (`InkColor.GRAY`, `InkColor.LIGHT_GRAY`) on the Note Air 3 C Kaleido 3 display. Setting `holder.setFormat(PixelFormat.RGBA_8888)` restored exact neutral grays while keeping `holder_lock` at `0.87 ms` and `holder_post` at `0.57 ms`.
 4. **BOOX OS 4.2 accessibility bridge caveat:** On firmware `4.2-rel_0519`, `UiAutomation.getRootInActiveWindow()` returns `null` when Onyx's system `FloatingButton` overlay is present, causing UIAutomation-driven instrumentation tests (`FastInkCheck.openDisposable`, `SqliteDispatchCheck` event wait) to time out on the physical tablet. Pure `dumpsys` and non-UIAutomation checks run cleanly.
 
+## Follow-up Verification (`2026-12-15-na3c-v021-perf`)
+
+After adding Pencil filled-ribbon batching (zero per-stroke `saveLayerAlpha`), tight translucent-layer bounds, 544 Hz BOOX raw sample coalescing (`< 0.75 px`), calibrated BOOX live-preview widths (`BasicPen.width(1.0f)`), O(1) `ARGB_8888` `SceneBackingCache`, and R8-minified generic release packaging:
+
+- **Note Air 3 C `ReplayCheck` (warmups=8, n=30):**
+  - W1 (1,000 strokes, 100 visible): **`7.775 / 7.951 ms`** p50/p95 CPU (elapsed `7.851 / 8.025 ms`); pan-away `0.422 / 0.485 ms`.
+  - W2 (10,000 strokes, 100 visible): **`7.778 / 7.994 ms`** p50/p95 CPU (elapsed `7.837 / 8.065 ms`); pan-away `0.447 / 0.545 ms`; **`W2/W1 = 1.005×`**.
+  - Full-replay pixels and stroke order matched at origin and `±1e9` at `0.25×`, `1×`, and `4×` after edits (**PASS**).
+- **Note Air 3 C `ReplayOverview` (warmups=8, n=20):**
+  - W1 / W2 Overview fit: **`0.239 / 0.307 ms`** and **`1.398 / 1.423 ms`** p50/p95 CPU.
+  - W1 / W2 sparse-return draw: **`9.263 / 9.492 ms`** and **`9.174 / 9.278 ms`** p50/p95 CPU (**PASS**).
+- **Regression caught by live re-measurement:** An initial two-pass corner-join check in `CanvasPen` temporarily raised W1 p95 to `16.45 ms` on dense zigzag strokes; folding the hairpin join cap into the existing single normal pass (`alenSq <= 0.1225f`) restored **`7.95 ms` p95**.
+- **Generic release footprint:** R8 minification + resource shrinking cut the zero-vendor generic APK to **`1.5 MiB`** (down from `7.67 MiB` debug).
+
 ## Decision
 
 - **Keep** `PixelFormat.RGBA_8888` on `BooxSceneSurface` and keep both opt-in BOOX backends (`boox-direct` and `boox-touch-helper`) cleanly separated from the Apache-2.0 generic build.

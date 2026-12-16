@@ -255,14 +255,24 @@ internal class CanvasPen(private val camera: Viewport) {
                                 val sny = dx / len
                                 if (hasPrev) {
                                     // Average adjacent segment normals (clamped miter) for smooth joins.
-                                    var ax = prevNx + snx
-                                    var ay = prevNy + sny
-                                    val alen = kotlin.math.sqrt((ax * ax + ay * ay).toDouble()).toFloat()
-                                    if (alen > 0.35f) {
-                                        val inv = 1f / alen
+                                    val ax = prevNx + snx
+                                    val ay = prevNy + sny
+                                    val alenSq = ax * ax + ay * ay
+                                    if (alenSq > 0.1225f) { // > 0.35^2
+                                        val inv = 1f / kotlin.math.sqrt(alenSq.toDouble()).toFloat()
                                         nx = ax * inv; ny = ay * inv
                                     } else {
                                         nx = snx; ny = sny
+                                        // Genuine hairpin reversal (>~160 deg): cap pinch with one join circle.
+                                        if (!pencil) {
+                                            val r = rs[k]
+                                            if (r >= 1.25f) {
+                                                val jx = xs[k]; val jy = ys[k]
+                                                if (!hasClip || (jx >= clipL && jx <= clipR && jy >= clipT && jy <= clipB)) {
+                                                    canvas.drawCircle(jx, jy, r, fillPaint)
+                                                }
+                                            }
+                                        }
                                     }
                                 } else {
                                     nx = snx; ny = sny
@@ -287,27 +297,6 @@ internal class CanvasPen(private val camera: Viewport) {
                     for (k in n - 1 downTo 0) path.lineTo(rx[k], ry[k])
                     path.close()
                     canvas.drawPath(path, fillPaint)
-                    // Round joins at sharp bends/hairpins for opaque ribbons so they never pinch or bevel.
-                    if (!pencil) {
-                        var pNx = 0f; var pNy = 0f; var haveP = false
-                        for (k in 0 until n - 1) {
-                            val dx = xs[k + 1] - xs[k]; val dy = ys[k + 1] - ys[k]
-                            val len = kotlin.math.sqrt((dx * dx + dy * dy).toDouble()).toFloat()
-                            if (len <= 1e-4f) continue
-                            val snx = -dy / len; val sny = dx / len
-                            if (haveP) {
-                                val ax = pNx + snx; val ay = pNy + sny
-                                val r = rs[k]
-                                if (ax * ax + ay * ay < 2.40f && r >= 1.25f) {
-                                    val jx = xs[k]; val jy = ys[k]
-                                    if (!hasClip || (jx >= clipL && jx <= clipR && jy >= clipT && jy <= clipB)) {
-                                        canvas.drawCircle(jx, jy, r, fillPaint)
-                                    }
-                                }
-                            }
-                            pNx = snx; pNy = sny; haveP = true
-                        }
-                    }
                     // Round end cap (start cap already emitted by drawCircle above).
                     if (emitEndCap && !pencil) {
                         val lastX = xs[n - 1]; val lastY = ys[n - 1]; val lastR = rs[n - 1]

@@ -1,0 +1,80 @@
+name: Release generic APK
+on:
+  push:
+    tags:
+      - 'v*'
+
+permissions:
+  contents: write
+
+jobs:
+  release:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          persist-credentials: false
+      - uses: actions/cache@5a3ec84eff668545956fd18022155c47e93e2684 # v4.2.3
+        with:
+          path: |
+            ~/.cache/sketchfield-lab/gradle/caches
+            ~/.cache/sketchfield-lab/gradle/wrapper
+          key: lab-gradle-${{ runner.os }}-${{ hashFiles('**/*.gradle*', '**/gradle-wrapper.properties') }}
+          restore-keys: |
+            lab-gradle-${{ runner.os }}-
+      - name: Test latency reporting and optical scoring
+        run: python3 -m unittest discover -s scripts -p 'test_*.py'
+      - name: Verify core, lint, and build generic editor APK
+        run: >-
+          ./scripts/lab-build
+          :probe:testDebugUnitTest :probe:lintDebug :probe:assembleDebug
+          :core:test
+          :prototypes:editor:lintDebug :prototypes:editor:assembleDebug
+          :prototypes:editor:assembleDebugAndroidTest
+      - name: Verify generic APK contains no vendor SDK artifacts
+        run: |
+          APK="prototypes/editor/build/outputs/apk/debug/editor-debug.apk"
+          test -f "$APK"
+          if unzip -l "$APK" | grep -qiE 'onyx|boox|libonyx_pen'; then
+            echo "ERROR: Vendor artifact found in generic release APK"
+            exit 1
+          fi
+      - name: Prepare release asset and checksum
+        run: |
+          TAG="${GITHUB_REF_NAME}"
+          ASSET="sketchfield-editor-${TAG}-generic-debug.apk"
+          cp prototypes/editor/build/outputs/apk/debug/editor-debug.apk "$ASSET"
+          sha256sum "$ASSET" > "${ASSET}.sha256"
+          cat "${ASSET}.sha256"
+      - name: Publish GitHub release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ github.ref_name }}
+        run: |
+          ASSET="sketchfield-editor-${TAG}-generic-debug.apk"
+          PRERELEASE_FLAG=""
+          if [[ "$TAG" == *-* ]]; then
+            PRERELEASE_FLAG="--prerelease"
+          fi
+          VERSION="${TAG#v}"
+          NOTES_FILE="$(mktemp)"
+          awk -v ver="## [$VERSION]" '
+            index($0, ver) == 1 { found=1; next }
+            found && /^## \[/ { exit }
+            found { print }
+          ' CHANGELOG.md > "$NOTES_FILE"
+          if gh release view "$TAG" >/dev/null 2>&1; then
+            gh release upload "$TAG" "$ASSET" "${ASSET}.sha256" --clobber
+          elif [[ -s "$NOTES_FILE" ]]; then
+            gh release create "$TAG" "$ASSET" "${ASSET}.sha256" \
+              --title "Sketchfield $TAG" \
+              --notes-file "$NOTES_FILE" \
+              $PRERELEASE_FLAG
+          else
+            gh release create "$TAG" "$ASSET" "${ASSET}.sha256" \
+              --title "Sketchfield $TAG" \
+              --generate-notes \
+              $PRERELEASE_FLAG
+          fi
+          rm -f "$NOTES_FILE"

@@ -34,11 +34,11 @@ Captured directly on a **BOOX Note Air 3 C** (1860×2480 Kaleido 3 E Ink):
 
 ## Highlights
 
-- **Infinite vector canvas:** Smooth pan, pinch-zoom (0.125×–16×), two-finger rotation with optional lock and 15° angle snap, Overview fit-all, named saved views, an interactive **Canvas Minimap**, and an off-screen directional **"Back to drawing"** compass pill.
-- **5 brushes & Kaleido 3 palette:** Fineliner, Pressure pen, Pencil, Ink brush, and translucent Highlighter with per-brush remembered presets, coarse + fine width sliders with a framed curved squiggle preview, zoom-relative sizing, a 12-color Kaleido 3 palette, and 4 pinnable quick-color slots.
-- **Precision editing & power tools:** Whole-stroke and partial erasing, palm-safe finger tap-to-select, lasso selection with 4-corner vector resize, group/ungroup, flip H/V, copy/paste, straight Line tool with live angle & length readout, hold-to-shape recognition with 1-tap **Keep raw**, text labels, embedded images, and multi-layer stacks (opacity, visibility, lock, reorder).
-- **E Ink-native UI:** Zero-animation high-contrast monochrome modals, icon-anchored dropdown menus, popovers, ringed sliders, and inline notice pills; Focus mode; inline tap-to-rename title; Wacom/EMR hover cursor; and opt-in BOOX direct-pen fast ink (`TouchHelper`).
-- **Local-first Sketchbook & exports:** Private per-sketch SQLite storage, nested folders, search from any folder, multi-column thumbnail gallery with relative timestamps and pin/template badges, 5 paper templates (Blank, Dot, Square, Lined, Isometric), editable `.sf-backup` export/restore, and PNG, vector SVG, and PDF export.
+- **Infinite vector canvas & 5.2× faster replay:** Smooth pan, pinch-zoom (0.125×–16×), two-finger rotation with optional lock and 15° angle snap, zero-GC filled-ribbon stroke replay (**7.4 ms p95** on Note Air 3 C), Overview fit-all, named saved views, an interactive **Canvas Minimap**, and an off-screen directional **"Back to drawing"** compass pill.
+- **5 brushes, feel tuning & Kaleido 3 palette:** Fineliner, Pressure pen, Pencil (with Wacom EMR tilt shading), Ink brush, and translucent Highlighter with per-brush remembered presets, coarse + fine width sliders with a framed curved squiggle preview, stroke smoothing, Soft/Linear/Firm pressure curves, zoom-relative sizing, a 12-color Kaleido 3 palette, and 4 pinnable quick-color slots.
+- **Precision drafting & diagram tools:** Whole-stroke and partial erasing, palm-safe finger tap-to-select, lasso selection with 4-corner vector resize, group/ungroup, flip H/V, copy/paste, **Diagram shapes** (Line, Arrow, Rectangle, Rounded box, Ellipse, Diamond), hold-to-shape recognition with 1-tap **Keep raw**, **Snap-to-Grid** (including exact isometric triangular lattices), a draggable/rotatable **Straightedge Ruler**, text labels, **PDF page import** onto a dedicated layer, embedded images, and multi-layer stacks (opacity, visibility, lock, reorder).
+- **E Ink-native UI:** Zero-animation high-contrast monochrome modals, icon-anchored dropdown menus, popovers, ringed sliders, and inline notice pills; Focus mode; inline tap-to-rename title; Wacom/EMR hover cursor; and opt-in BOOX direct-pen fast ink (`TouchHelper`) calibrated to match committed ink.
+- **Local-first Sketchbook, sync & exports:** Private per-sketch SQLite storage, nested folders, search from any folder, multi-column thumbnail gallery with relative timestamps and pin/template badges, 5 paper templates (Blank, Dot, Square, Lined, Isometric), full `.zip` sketchbook archive export/import, **two-way SAF sync folder** with conflict copies and auto-sync on close (Syncthing-ready), editable `.sf-backup`, and PNG, vector SVG, and PDF export.
 
 ## Gestures & shortcuts
 
@@ -49,8 +49,10 @@ Captured directly on a **BOOX Note Air 3 C** (1860×2480 Kaleido 3 E Ink):
 | **Two-finger tap** | Undo *(palm-safe, works in Focus mode)* |
 | **Three-finger tap** | Redo *(palm-safe, works in Focus mode)* |
 | **Quick single-finger tap on ink / text / image** | Select object with 4-corner resize & floating action pill |
-| **Re-tap active brush** | Open Width, Fine size, and Color popover |
+| **Re-tap active brush** | Open Width, Fine size, Smoothing, Pressure curve, and Color popover |
+| **Re-tap or long-press Shape tool** | Choose Line, Arrow, Rectangle, Rounded box, Ellipse, or Diamond |
 | **Re-tap Eraser** | Toggle between Whole-stroke and Partial eraser |
+| **1-finger drag / 2-finger twist on Ruler** | Reposition or rotate Straightedge Ruler (15° magnetic snap); stylus locks to edge |
 | **Long-press a quick-color slot** | Pin the currently selected color to that slot |
 | **Hold stylus still at end of stroke** *(when enabled)* | Snap to clean line, circle, ellipse, or rectangle (1-tap **Keep raw** to revert) |
 | **Tap `100%` zoom badge** | Open interactive Canvas Minimap, paper grid, rotation/snap, and saved views |

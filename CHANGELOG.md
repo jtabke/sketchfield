@@ -6,13 +6,23 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
 
+## [0.2.0-alpha] - 2026-12-15
+
 ### Added
 - **PDF page import (`PdfPageImport`, `PageLayout`):** Import single or multi-page PDFs onto the infinite canvas using Android's zero-dependency `PdfRenderer`, with horizontal/vertical spread layout and automatic dedicated `"PDF"` layer placement beneath active ink.
-- **Precision drafting (`GridSnap`, `RulerGuide`, `CanvasRuler`):** Snap-to-Grid support across Dot, Square, Lined, and exact staggered Isometric triangular lattices (with 30° isometric line-angle snapping), plus a draggable/two-finger-rotatable Straightedge Ruler with magnetic 15° angle snap and edge-locked stylus drawing.
-- **Full Sketchbook backup & sync (`SketchbookArchive`, `SketchbookArchiveManifest`):** One-tap full `.zip` sketchbook archive export/import preserving folders, pins, and paper grids, plus an incremental SAF sync-folder mirror (Syncthing-ready).
+- **Precision drafting (`GridSnap`, `RulerGuide`, `CanvasRuler`):** Snap-to-Grid across Dot, Square, Lined, and exact staggered Isometric triangular lattices (with 30° isometric angle snapping), plus a draggable/two-finger-rotatable Straightedge Ruler with magnetic 15° snap and edge-locked stylus drawing.
+- **Diagram shape tool (`DiagramShapes`):** Re-tap or long-press the Shape rail button to draw crisp Line, Arrow, Rectangle, Rounded box, Ellipse, or Diamond shapes honoring angle, isometric, and grid snap.
+- **Stroke feel tuning (`StrokeStabilizer`, `PressureCurve`):** Zero-phase stroke smoothing slider (0–100%), Soft / Linear / Firm pressure curves, and Wacom EMR `AXIS_TILT` side-shading for Graphite Pencil in `InkPopover`.
+- **Full Sketchbook backup & two-way sync (`SketchbookArchive`, `SyncFolderPlan`):** One-tap full `.zip` sketchbook archive export/import preserving folders, pins, and paper grids, plus two-way SAF sync-folder pull/push with deterministic conflict copies and optional auto-sync on close (Syncthing-ready).
+- **Automated generic releases (`.github/workflows/release.yml`):** Tag-triggered (`v*`) workflow that runs the full portable test/lint suite, verifies zero vendor SDK artifacts in the generic APK, and publishes the APK + `.sha256` checksum.
+- **Hardware baseline & architecture record:** Added sanitized Note Air 3 C hardware baseline run record and ADR 0001.
 
 ### Changed
 - **5.2× faster software replay (`CanvasPen`):** Tessellated opaque variable-width strokes into zero-GC filled tapered-ribbon `Path`s, cutting W1/W2 replay on the BOOX Note Air 3 C from **38.4 ms → 7.4 ms p95** (under half the 16 ms P1 budget) and W1 Overview from **69.9 ms → 32.4 ms p95**.
+
+### Fixed
+- **Live-to-saved stroke parity on BOOX (`TouchHelperPen`, `DirectPen`, `RawStrokeCollector`, `CanvasPen`):** Calibrated BOOX firmware preview widths to nominal full-pressure width (`BasicPen.width(1.0f)`) so Pen, Pencil, and Brush strokes no longer thicken/bloat on lift; tuned `HIGHLIGHTER_ALPHA` to `120` to better match firmware marker opacity; wired Pressure Curve, Stroke Smoothing, Ruler, and Grid Snap into BOOX raw drawing; and added round joins at sharp bends/hairpins in `CanvasPen` filled ribbons.
+- Aligned replay instrumentation audits with sub-pixel LOD, filled-ribbon paths, dot clipping, and bounded Undo history.
 
 ## [0.1.0-alpha] - 2026-12-15
 

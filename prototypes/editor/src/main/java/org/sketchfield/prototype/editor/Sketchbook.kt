@@ -337,6 +337,91 @@ internal class Sketchbook(private val app: EditorApplication) {
     fun publishRestored(title: String, snapshot: StrokeDocument.Snapshot, folder: UUID?, done: (Result<Entry>) -> Unit) =
         io(done) { publish(title, snapshot, folder = folder) }
 
+    data class ArchivedSketch(
+        val entry: Entry,
+        val snapshot: StrokeDocument.Snapshot,
+        val folder: UUID?,
+        val pinned: Boolean,
+        val paperGrid: PaperGrid,
+        val modifiedAtMs: Long,
+    )
+
+    data class ArchiveDump(
+        val folders: Map<UUID, SketchFolders.Folder>,
+        val sketches: List<ArchivedSketch>,
+    )
+
+    /** Worker-thread only: read every published sketch's committed snapshot for full-archive export or sync. */
+    fun captureFullArchiveSync(): ArchiveDump {
+        val index = folders()
+        val allFolders = index.all().let { all ->
+            all.mapValues { (_, f) -> if (f.parent in all) f else f.copy(parent = null) }
+        }
+        val rootDir = Files.createDirectories(root())
+        val out = ArrayList<ArchivedSketch>()
+        Files.newDirectoryStream(rootDir).use { slots ->
+            for (directory in slots) {
+                val id = parseId(directory.fileName.toString()) ?: continue
+                val entry = try { readEntry(directory, id) } catch (_: Exception) { continue }
+                val snapshot = try { readCommitted(directory, entry).snapshot() } catch (_: Exception) { continue }
+                val folder = index.membership(directory)?.takeIf { it in allFolders }
+                val pinned = Files.isRegularFile(directory.resolve(PINNED))
+                val grid = readPaperGrid(directory)
+                val mtime = inkModifiedAt(directory.resolve(entry.storage.dataFile))
+                out.add(ArchivedSketch(entry, snapshot, folder, pinned, grid, mtime))
+            }
+        }
+        return ArchiveDump(allFolders, out)
+    }
+
+    /** Worker-thread only: ensure archived folders exist (deduplicating by title+parent) and map old IDs -> local UUIDs. */
+    fun ensureFoldersForArchiveSync(
+        entries: List<org.sketchfield.core.persistence.SketchbookArchiveManifest.FolderEntry>,
+    ): Map<String, UUID> {
+        val index = folders()
+        val idMap = LinkedHashMap<String, UUID>()
+        val remaining = ArrayList(entries)
+        var progress = true
+        while (remaining.isNotEmpty() && progress) {
+            progress = false
+            val iter = remaining.iterator()
+            while (iter.hasNext()) {
+                val f = iter.next()
+                val parentLocal: UUID? = if (f.parentId == null) null else idMap[f.parentId] ?: continue
+                val existing = index.all().values.firstOrNull {
+                    it.parent == parentLocal && it.title.equals(f.title, ignoreCase = true)
+                }
+                val localId = if (existing != null) {
+                    existing.id
+                } else {
+                    val valid = SketchFolders.validTitle(f.title) ?: "Restored Folder"
+                    index.create(valid, parentLocal)
+                    index.all().values.first { it.parent == parentLocal && it.title.equals(valid, ignoreCase = true) }.id
+                }
+                idMap[f.id] = localId
+                iter.remove()
+                progress = true
+            }
+        }
+        return idMap
+    }
+
+    /** Worker-thread only: publish one validated sketch from a full archive without overwriting existing sketches. */
+    fun publishArchivedSketchSync(
+        title: String,
+        snapshot: StrokeDocument.Snapshot,
+        folder: UUID?,
+        grid: PaperGrid,
+        pinned: Boolean,
+    ): Entry {
+        val entry = publish(title, snapshot, folder = folder, grid = grid)
+        if (pinned) {
+            val marker = entryDirectory(entry).resolve(PINNED)
+            if (!Files.isRegularFile(marker)) Files.createFile(marker)
+        }
+        return entry
+    }
+
     fun preview(entry: Entry, done: (Result<Bitmap>) -> Unit) = io(done) {
         try {
             val directory = publishedDirectory(entry)

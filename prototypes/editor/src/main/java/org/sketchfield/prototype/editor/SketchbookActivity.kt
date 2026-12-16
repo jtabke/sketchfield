@@ -6,6 +6,7 @@ import android.content.ActivityNotFoundException
 import android.content.Context
 import android.content.Intent
 import android.graphics.drawable.ColorDrawable
+import android.net.Uri
 import android.os.Bundle
 import android.text.Editable
 import android.text.InputFilter
@@ -175,14 +176,38 @@ class SketchbookActivity : Activity() {
     }
 
     private fun showMenu(anchor: View) {
+        val archive = app.archive
+        val hasSyncFolder = archive.savedSyncTreeUri() != null
+        val menuReady = ready && pendingRestoreTitle == null && !archive.busy
         openMenu(anchor) {
-            item(R.string.sketchbook_new_folder, iconRes = R.drawable.ic_folder, enabled = ready && pendingRestoreTitle == null) {
+            item(R.string.sketchbook_new_folder, iconRes = R.drawable.ic_folder, enabled = menuReady) {
                 newFolder(folder)
             }
-            item(R.string.sketchbook_restore, iconRes = R.drawable.ic_export, enabled = ready && pendingRestoreTitle == null) {
-                if (backups.busy) backups.report(getString(R.string.backup_busy))
-                else nameSketch(R.string.sketchbook_restore_title, R.string.sketchbook_choose_file,
-                    explanation = getText(R.string.sketchbook_import_note), done = ::pickBackup)
+            subMenu(R.string.sketchbook_backup_sync, iconRes = R.drawable.ic_export) {
+                item(R.string.sketchbook_export_archive, iconRes = R.drawable.ic_export, enabled = menuReady) {
+                    launchPicker(SketchbookArchive.createArchivePicker(), EXPORT_ARCHIVE)
+                }
+                item(R.string.sketchbook_import_archive, iconRes = R.drawable.ic_export, enabled = menuReady) {
+                    launchPicker(SketchbookArchive.openArchivePicker(), IMPORT_ARCHIVE)
+                }
+                item(R.string.sketchbook_restore, iconRes = R.drawable.ic_export, enabled = menuReady) {
+                    if (backups.busy) backups.report(getString(R.string.backup_busy))
+                    else nameSketch(R.string.sketchbook_restore_title, R.string.sketchbook_choose_file,
+                        explanation = getText(R.string.sketchbook_import_note), done = ::pickBackup)
+                }
+                divider()
+                if (hasSyncFolder) {
+                    item(R.string.sketchbook_sync_now, iconRes = R.drawable.ic_refresh, enabled = menuReady) {
+                        archive.savedSyncTreeUri()?.let(::runSyncToFolder)
+                    }
+                }
+                item(
+                    labelRes = if (hasSyncFolder) R.string.sketchbook_sync_change_folder else R.string.sketchbook_sync_choose_folder,
+                    iconRes = R.drawable.ic_folder,
+                    enabled = menuReady,
+                ) {
+                    launchPicker(SketchbookArchive.openSyncFolderPicker(), CHOOSE_SYNC_FOLDER)
+                }
             }
             divider()
             item(R.string.sketchbook_open_original, iconRes = R.drawable.ic_edit) {
@@ -190,6 +215,31 @@ class SketchbookActivity : Activity() {
                 ++visit
                 allowActions(false)
                 startActivity(Intent(this@SketchbookActivity, EditorActivity::class.java))
+            }
+        }
+    }
+
+    private fun launchPicker(intent: Intent, requestCode: Int) {
+        try {
+            startActivityForResult(intent, requestCode)
+        } catch (_: ActivityNotFoundException) {
+            backups.report(getString(R.string.picker_failed))
+        }
+    }
+
+    private fun runSyncToFolder(treeUri: Uri) {
+        showStatus(R.string.sketchbook_syncing_folder)
+        app.archive.syncToTree(treeUri) { result ->
+            if (isFinishing || isDestroyed) return@syncToTree
+            result.onSuccess { summary ->
+                val text = if (summary.failed == 0) {
+                    getString(R.string.sketchbook_sync_ok, summary.updated, summary.unchanged)
+                } else {
+                    getString(R.string.sketchbook_sync_partial, summary.updated, summary.unchanged, summary.failed)
+                }
+                backups.report(text)
+            }.onFailure {
+                backups.report(getString(R.string.sketchbook_archive_failed))
             }
         }
     }
@@ -1035,16 +1085,64 @@ class SketchbookActivity : Activity() {
     @Deprecated("Framework picker result")
     override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
         super.onActivityResult(requestCode, resultCode, data)
-        if (requestCode != RESTORE) return
-        val title = pendingRestoreTitle ?: return
-        val destination = pendingRestoreFolder
-        pendingRestoreTitle = null
-        pendingRestoreFolder = null
         val uri = data?.data
-        when {
-            resultCode == RESULT_CANCELED -> backups.report(getString(R.string.picker_canceled))
-            resultCode != RESULT_OK || uri == null -> backups.report(getString(R.string.picker_failed))
-            else -> backups.restoreNamed(title, uri, destination)
+        when (requestCode) {
+            RESTORE -> {
+                val title = pendingRestoreTitle ?: return
+                val destination = pendingRestoreFolder
+                pendingRestoreTitle = null
+                pendingRestoreFolder = null
+                when {
+                    resultCode == RESULT_CANCELED -> backups.report(getString(R.string.picker_canceled))
+                    resultCode != RESULT_OK || uri == null -> backups.report(getString(R.string.picker_failed))
+                    else -> backups.restoreNamed(title, uri, destination)
+                }
+            }
+            EXPORT_ARCHIVE -> {
+                when {
+                    resultCode == RESULT_CANCELED -> backups.report(getString(R.string.picker_canceled))
+                    resultCode != RESULT_OK || uri == null -> backups.report(getString(R.string.picker_failed))
+                    else -> {
+                        showStatus(R.string.sketchbook_exporting_archive)
+                        app.archive.exportZip(uri) { result ->
+                            if (isFinishing || isDestroyed) return@exportZip
+                            result.onSuccess { s ->
+                                backups.report(getString(R.string.sketchbook_export_archive_ok, s.sketches, s.folders))
+                            }.onFailure {
+                                backups.report(getString(R.string.sketchbook_archive_failed))
+                            }
+                        }
+                    }
+                }
+            }
+            IMPORT_ARCHIVE -> {
+                when {
+                    resultCode == RESULT_CANCELED -> backups.report(getString(R.string.picker_canceled))
+                    resultCode != RESULT_OK || uri == null -> backups.report(getString(R.string.picker_failed))
+                    else -> {
+                        showStatus(R.string.sketchbook_importing_archive)
+                        app.archive.importZip(uri) { result ->
+                            if (isFinishing || isDestroyed) return@importZip
+                            result.onSuccess { s ->
+                                backups.report(getString(R.string.sketchbook_import_archive_ok, s.sketches, s.folders))
+                                reload()
+                            }.onFailure {
+                                backups.report(getString(R.string.sketchbook_archive_failed))
+                            }
+                        }
+                    }
+                }
+            }
+            CHOOSE_SYNC_FOLDER -> {
+                when {
+                    resultCode == RESULT_CANCELED -> backups.report(getString(R.string.picker_canceled))
+                    resultCode != RESULT_OK || uri == null -> backups.report(getString(R.string.picker_failed))
+                    else -> {
+                        app.archive.rememberSyncTree(uri)
+                        runSyncToFolder(uri)
+                    }
+                }
+            }
         }
     }
 
@@ -1073,7 +1171,12 @@ class SketchbookActivity : Activity() {
         }
     }
 
-    private companion object { const val RESTORE = 12 }
+    private companion object {
+        const val RESTORE = 12
+        const val EXPORT_ARCHIVE = 20
+        const val IMPORT_ARCHIVE = 21
+        const val CHOOSE_SYNC_FOLDER = 22
+    }
 }
 
 /** Not exported. An editor instance (including recreation) keeps its entry, never a current path. */

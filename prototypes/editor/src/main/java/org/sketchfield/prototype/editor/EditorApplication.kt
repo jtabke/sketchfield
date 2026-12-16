@@ -21,6 +21,7 @@ open class EditorApplication : Application() {
 
     internal val backups by lazy(LazyThreadSafetyMode.NONE) { DocumentBackups(this) }
     internal val sketchbook by lazy(LazyThreadSafetyMode.NONE) { Sketchbook(this) }
+    internal val archive by lazy(LazyThreadSafetyMode.NONE) { SketchbookArchive(this) }
     internal val session by lazy(LazyThreadSafetyMode.NONE) { newSession(Sheet.ORIGINAL) }
     internal val recoveredSession by lazy(LazyThreadSafetyMode.NONE) { newSession(Sheet.RECOVERED) }
 

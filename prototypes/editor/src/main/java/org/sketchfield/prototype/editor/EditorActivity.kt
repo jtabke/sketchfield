@@ -203,6 +203,7 @@ open class EditorActivity : Activity() {
             sheet.page.zoomRelativeSize = prefs.zoomRelativeSize
             sheet.page.rotationLocked = prefs.rotationLocked
             sheet.page.angleSnap = prefs.angleSnap
+            sheet.page.gridSnap = prefs.gridSnap
             sheet.page.stylusButtonAction = prefs.stylusButtonAction
             sheet.page.recognizeShapes = savedInstanceState?.getBoolean(SHAPE_HOLD) == true
             sheet.page.undoGesture = {
@@ -535,6 +536,8 @@ open class EditorActivity : Activity() {
             zoomPercent = pct,
             rotationLocked = page.rotationLocked,
             angleSnap = page.angleSnap,
+            gridSnap = page.gridSnap,
+            rulerVisible = page.ruler.visible,
             currentGrid = page.paperGrid,
             bookmarks = bookmarks,
             canAddBookmark = bookmarks.size < ViewBookmarks.MAX_COUNT,
@@ -560,6 +563,20 @@ open class EditorActivity : Activity() {
             onToggleAngleSnap = { snap ->
                 page.angleSnap = snap
                 prefs.angleSnap = snap
+            },
+            onToggleGridSnap = { snap ->
+                page.gridSnap = snap
+                prefs.gridSnap = snap
+            },
+            onToggleRuler = { show ->
+                if (show && !page.ruler.visible) {
+                    page.ruler.centerIn(sheetView.width, sheetView.height)
+                    page.ruler.visible = true
+                    showNotice(R.string.ruler_hint)
+                } else {
+                    page.ruler.visible = show
+                }
+                page.redraw()
             },
             onSelectGrid = { grid ->
                 page.paperGrid = grid

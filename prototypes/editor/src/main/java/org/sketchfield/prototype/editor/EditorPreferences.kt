@@ -32,6 +32,10 @@ internal class EditorPreferences(context: Context) {
         get() = prefs.getBoolean(ANGLE_SNAP, true)
         set(value) { prefs.edit().putBoolean(ANGLE_SNAP, value).apply() }
 
+    var gridSnap: Boolean
+        get() = prefs.getBoolean(GRID_SNAP, false)
+        set(value) { prefs.edit().putBoolean(GRID_SNAP, value).apply() }
+
     var railOnRight: Boolean
         get() = prefs.getBoolean(RAIL_ON_RIGHT, false)
         set(value) { prefs.edit().putBoolean(RAIL_ON_RIGHT, value).apply() }
@@ -100,6 +104,7 @@ internal class EditorPreferences(context: Context) {
         private const val RAIL_ON_RIGHT = "railOnRight"
         private const val ROTATION_LOCKED = "rotationLocked"
         private const val ANGLE_SNAP = "angleSnap"
+        private const val GRID_SNAP = "gridSnap"
         private const val STYLUS_BUTTON = "stylusButton"
         private const val TEXT_FONT_SIZE = "textFontSize"
     }

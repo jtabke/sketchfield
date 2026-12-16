@@ -16,9 +16,11 @@ import kotlin.math.abs
 import kotlin.math.atan2
 import kotlin.math.hypot
 import kotlin.math.roundToInt
+import org.sketchfield.core.canvas.GridSnap
 import org.sketchfield.core.canvas.MultiFingerTap
 import org.sketchfield.core.canvas.OffscreenCompass
 import org.sketchfield.core.canvas.PaperGrid
+import org.sketchfield.core.canvas.RulerGuide
 import org.sketchfield.core.geometry.LassoSelection
 import org.sketchfield.core.ink.ShapeInk
 import org.sketchfield.core.ink.BasicPen
@@ -75,6 +77,17 @@ internal class EditorPage(private val view: View, val redraw: () -> Unit) {
     var zoomRelativeSize = false
     var customWidthMultiplier = 1f
     var angleSnap = true
+    var gridSnap = false
+    val ruler = RulerGuide()
+    private val canvasRuler = CanvasRuler(camera)
+    private var rulerLockedEdge = 0
+    private var rulerDragMode = 0 // 0=none, 1=single-finger drag, 2=two-finger rotate+drag
+    private var rulerP0Id = MotionEvent.INVALID_POINTER_ID
+    private var rulerP1Id = MotionEvent.INVALID_POINTER_ID
+    private var rulerP0X = 0.0
+    private var rulerP0Y = 0.0
+    private var rulerP1X = 0.0
+    private var rulerP1Y = 0.0
     var stylusButtonAction = StylusButtonAction.ERASER
     var rotationLocked = false
         set(value) {
@@ -92,7 +105,7 @@ internal class EditorPage(private val view: View, val redraw: () -> Unit) {
     var lineTool = false
     var textTool = false
     var recognizeShapes = false
-    val needsShapePreview get() = lineTool || recognizeShapes
+    val needsShapePreview get() = lineTool || recognizeShapes || ruler.visible
     var onTextTapped: ((existing: DocumentText?, wx: Double, wy: Double) -> Unit)? = null
     var selectedTextId: Long? = null
         private set
@@ -362,6 +375,10 @@ internal class EditorPage(private val view: View, val redraw: () -> Unit) {
         holdPoint = null
         drawingLine = false
         drawingShape = false
+        rulerLockedEdge = 0
+        rulerDragMode = 0
+        rulerP0Id = MotionEvent.INVALID_POINTER_ID
+        rulerP1Id = MotionEvent.INVALID_POINTER_ID
         if (!keepTap) {
             cancelMultiTap()
         }
@@ -418,6 +435,9 @@ internal class EditorPage(private val view: View, val redraw: () -> Unit) {
         }
         if (textTool) {
             return handleTextToolTouch(event, doc)
+        }
+        if (ruler.visible && handleRulerFingerTouch(event)) {
+            return true
         }
         val action = event.actionMasked
         if (action == MotionEvent.ACTION_CANCEL) {
@@ -863,13 +883,128 @@ internal class EditorPage(private val view: View, val redraw: () -> Unit) {
         return true
     }
 
+    /** Handle 1-finger drag and 2-finger rotate+translate when fingers touch the Straightedge Ruler. */
+    private fun handleRulerFingerTouch(event: MotionEvent): Boolean {
+        if (hasPenContact) return false
+        val action = event.actionMasked
+        // Never steal stylus touches — stylus draws along the ruler edge.
+        for (i in 0 until event.pointerCount) {
+            if (event.getToolType(i) != MotionEvent.TOOL_TYPE_FINGER) {
+                if (rulerDragMode != 0) {
+                    rulerDragMode = 0
+                    rulerP0Id = MotionEvent.INVALID_POINTER_ID
+                    rulerP1Id = MotionEvent.INVALID_POINTER_ID
+                }
+                return false
+            }
+        }
+        when (action) {
+            MotionEvent.ACTION_DOWN -> {
+                val x = event.getX(0).toDouble()
+                val y = event.getY(0).toDouble()
+                if (ruler.hitTestBody(x, y)) {
+                    rulerDragMode = 1
+                    rulerP0Id = event.getPointerId(0)
+                    rulerP0X = x
+                    rulerP0Y = y
+                    rulerP1Id = MotionEvent.INVALID_POINTER_ID
+                    return true
+                }
+                return false
+            }
+            MotionEvent.ACTION_POINTER_DOWN -> {
+                if (event.pointerCount == 2) {
+                    val x0 = event.getX(0).toDouble(); val y0 = event.getY(0).toDouble()
+                    val x1 = event.getX(1).toDouble(); val y1 = event.getY(1).toDouble()
+                    if (rulerDragMode != 0 || ruler.hitTestBody(x0, y0) || ruler.hitTestBody(x1, y1)) {
+                        rulerDragMode = 2
+                        rulerP0Id = event.getPointerId(0); rulerP0X = x0; rulerP0Y = y0
+                        rulerP1Id = event.getPointerId(1); rulerP1X = x1; rulerP1Y = y1
+                        navigation.cancel()
+                        return true
+                    }
+                }
+                return rulerDragMode != 0
+            }
+            MotionEvent.ACTION_MOVE -> {
+                if (rulerDragMode == 0) return false
+                if (rulerDragMode == 1) {
+                    val i0 = event.findPointerIndex(rulerP0Id)
+                    if (i0 >= 0) {
+                        val nx = event.getX(i0).toDouble(); val ny = event.getY(i0).toDouble()
+                        ruler.translate(nx - rulerP0X, ny - rulerP0Y)
+                        rulerP0X = nx; rulerP0Y = ny
+                        redraw()
+                    }
+                } else if (rulerDragMode == 2) {
+                    val i0 = event.findPointerIndex(rulerP0Id)
+                    val i1 = event.findPointerIndex(rulerP1Id)
+                    if (i0 >= 0 && i1 >= 0) {
+                        val nx0 = event.getX(i0).toDouble(); val ny0 = event.getY(i0).toDouble()
+                        val nx1 = event.getX(i1).toDouble(); val ny1 = event.getY(i1).toDouble()
+                        ruler.transformTwoFinger(rulerP0X, rulerP0Y, rulerP1X, rulerP1Y, nx0, ny0, nx1, ny1, magneticSnap = angleSnap)
+                        rulerP0X = nx0; rulerP0Y = ny0; rulerP1X = nx1; rulerP1Y = ny1
+                        redraw()
+                    }
+                }
+                return true
+            }
+            MotionEvent.ACTION_POINTER_UP -> {
+                if (rulerDragMode == 0) return false
+                val liftedId = event.getPointerId(event.actionIndex)
+                if (rulerDragMode == 2) {
+                    val keepId = if (liftedId == rulerP0Id) rulerP1Id else rulerP0Id
+                    val keepIdx = event.findPointerIndex(keepId)
+                    if (keepIdx >= 0) {
+                        rulerDragMode = 1
+                        rulerP0Id = keepId
+                        rulerP0X = event.getX(keepIdx).toDouble()
+                        rulerP0Y = event.getY(keepIdx).toDouble()
+                        rulerP1Id = MotionEvent.INVALID_POINTER_ID
+                    } else {
+                        rulerDragMode = 0
+                    }
+                }
+                return true
+            }
+            MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
+                if (rulerDragMode == 0) return false
+                rulerDragMode = 0
+                rulerP0Id = MotionEvent.INVALID_POINTER_ID
+                rulerP1Id = MotionEvent.INVALID_POINTER_ID
+                return true
+            }
+        }
+        return rulerDragMode != 0
+    }
+
     // Null discards a malformed contact; never commit a partial stroke or bridge an invalid sweep.
     private fun appendSamples(event: MotionEvent, i: Int, sweep: EraseGesture?, prepared: StylusSampleBatch?, ending: Boolean): Boolean? {
         var redraw = false
         fun append(x: Float, y: Float, time: Long, pressure: Float): Boolean {
-            val wx = camera.worldX(x.toDouble(), y.toDouble())
-            val wy = camera.worldY(y.toDouble(), x.toDouble())
+            var vx = x.toDouble()
+            var vy = y.toDouble()
+            if (sweep == null && ruler.visible) {
+                val proj = if (live.isEmpty()) {
+                    ruler.projectStylus(vx, vy, lockedEdge = 0)?.also { rulerLockedEdge = it.edgeSign }
+                } else if (rulerLockedEdge != 0) {
+                    ruler.projectStylus(vx, vy, lockedEdge = rulerLockedEdge)
+                } else null
+                if (proj != null) {
+                    vx = proj.x
+                    vy = proj.y
+                }
+            }
+            var wx = camera.worldX(vx, vy)
+            var wy = camera.worldY(vy, vx)
             if (!wx.isFinite() || !wy.isFinite() || !pressure.isFinite()) return false
+            if (sweep == null && rulerLockedEdge == 0 && gridSnap && paperGrid != PaperGrid.NONE) {
+                if (drawingLine || live.isEmpty() || ending) {
+                    val snapped = GridSnap.snap(wx, wy, paperGrid, camera.scale)
+                    wx = snapped.x
+                    wy = snapped.y
+                }
+            }
             if (sweep == null) {
                 if (shape != null) {
                     // Once a shape has snapped on hold, never let lift flick or tiny tremor revert it.
@@ -913,7 +1048,12 @@ internal class EditorPage(private val view: View, val redraw: () -> Unit) {
     private fun draft(): List<StrokeSample> = when {
         shape != null -> checkNotNull(shape)
         drawingLine && live.size > 1 -> {
-            if (angleSnap) {
+            if (angleSnap && paperGrid == PaperGrid.ISOMETRIC) {
+                val a = live.first()
+                val b = live.last()
+                val snapped = GridSnap.snapLineEndpoint(a.x, a.y, b.x, b.y, paperGrid)
+                ShapeInk.line(a, b.copy(x = snapped.x, y = snapped.y))
+            } else if (angleSnap) {
                 val a = live.first()
                 val b = live.last()
                 val va = a.copy(x = camera.viewX(a.x, a.y).toDouble(), y = camera.viewY(a.y, a.x).toDouble())
@@ -1152,6 +1292,7 @@ internal class EditorPage(private val view: View, val redraw: () -> Unit) {
         if (imageSelection.enabled) imageSelection.draw(canvas, document)
         if (strokeSelection.enabled) strokeSelection.draw(canvas, document)
         if (selectedTextId != null) drawSelectedTextFrame(canvas, document)
+        if (ruler.visible) canvasRuler.draw(canvas, ruler)
     }
 
     private fun drawLineReadoutBadge(canvas: Canvas) {

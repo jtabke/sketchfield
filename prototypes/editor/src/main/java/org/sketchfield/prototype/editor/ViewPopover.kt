@@ -42,6 +42,8 @@ internal class ViewPopover(private val content: FrameLayout, private val visible
         zoomPercent: Int,
         rotationLocked: Boolean,
         angleSnap: Boolean,
+        gridSnap: Boolean = false,
+        rulerVisible: Boolean = false,
         currentGrid: PaperGrid,
         bookmarks: List<ViewBookmark>,
         canAddBookmark: Boolean,
@@ -52,6 +54,8 @@ internal class ViewPopover(private val content: FrameLayout, private val visible
         onFitAll: () -> Unit,
         onToggleRotationLock: (Boolean) -> Unit,
         onToggleAngleSnap: (Boolean) -> Unit,
+        onToggleGridSnap: ((Boolean) -> Unit)? = null,
+        onToggleRuler: ((Boolean) -> Unit)? = null,
         onSelectGrid: (PaperGrid) -> Unit,
         onJumpBookmark: (ViewBookmark) -> Unit,
         onSaveBookmark: () -> Unit,
@@ -152,6 +156,29 @@ internal class ViewPopover(private val content: FrameLayout, private val visible
             minHeightPx = checkboxHeight,
             onChange = onToggleAngleSnap,
         ), LinearLayout.LayoutParams(-1, -2))
+        if (onToggleGridSnap != null) {
+            body.addView(context.viewCheckBox(
+                label = R.string.view_grid_snap,
+                checked = gridSnap,
+                typeface = regular,
+                ink = ink,
+                minHeightPx = checkboxHeight,
+                onChange = onToggleGridSnap,
+            ), LinearLayout.LayoutParams(-1, -2))
+        }
+        if (onToggleRuler != null) {
+            body.addView(context.viewCheckBox(
+                label = R.string.view_ruler,
+                checked = rulerVisible,
+                typeface = regular,
+                ink = ink,
+                minHeightPx = checkboxHeight,
+                onChange = { checked ->
+                    onToggleRuler(checked)
+                    dismiss()
+                },
+            ), LinearLayout.LayoutParams(-1, -2))
+        }
 
         // 3. Hairline divider.
         body.addView(context.hairline(dividerColor), dividerParams(context))

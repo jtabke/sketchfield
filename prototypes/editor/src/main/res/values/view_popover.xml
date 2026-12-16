@@ -6,6 +6,9 @@
     <string name="view_fit_all">Fit all</string>
     <string name="view_lock_rotation">Lock canvas rotation</string>
     <string name="view_angle_snap">Snap line angles (0°/45°/90°)</string>
+    <string name="view_grid_snap">Snap to paper grid</string>
+    <string name="view_ruler">Straightedge ruler</string>
+    <string name="ruler_hint">Drag ruler with 1 finger · Rotate with 2 fingers · Draw along edge</string>
     <string name="view_grid_dots">Dots</string>
     <string name="view_grid_square">Square</string>
     <string name="view_grid_lined">Lined</string>

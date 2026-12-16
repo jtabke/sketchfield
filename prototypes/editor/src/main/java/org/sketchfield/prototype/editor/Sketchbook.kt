@@ -406,20 +406,75 @@ internal class Sketchbook(private val app: EditorApplication) {
         return idMap
     }
 
-    /** Worker-thread only: publish one validated sketch from a full archive without overwriting existing sketches. */
+    /** Worker-thread only: publish one validated sketch from a full archive or sync folder without overwriting existing sketches. */
     fun publishArchivedSketchSync(
         title: String,
         snapshot: StrokeDocument.Snapshot,
         folder: UUID?,
         grid: PaperGrid,
         pinned: Boolean,
+        fixedId: UUID? = null,
+        modifiedAtMs: Long? = null,
     ): Entry {
-        val entry = publish(title, snapshot, folder = folder, grid = grid)
-        if (pinned) {
-            val marker = entryDirectory(entry).resolve(PINNED)
-            if (!Files.isRegularFile(marker)) Files.createFile(marker)
+        require(validTitle(title) == title)
+        val id = fixedId?.takeUnless { Files.exists(root().resolve(it.toString())) } ?: UUID.randomUUID()
+        val entry = Entry(id, title, Storage.SQLITE)
+        val directory = Files.createDirectory(Files.createDirectories(root()).resolve(entry.id.toString()))
+        try {
+            val db = sqliteFile(directory)
+            SqliteStrokeStore.seedSketch(db, snapshot)
+            if (modifiedAtMs != null && modifiedAtMs > 0L) db.setLastModified(modifiedAtMs)
+            if (grid != PaperGrid.NONE) writePaperGrid(directory, grid)
+            if (folder != null) folders().assign(directory, folder)
+            if (pinned) {
+                val marker = directory.resolve(PINNED)
+                if (!Files.isRegularFile(marker)) Files.createFile(marker)
+            }
+            val name = entry.storage.titleFile
+            val stage = Files.write(directory.resolve("$name.pending"), title.toByteArray(Charsets.UTF_8), CREATE_NEW, WRITE)
+            Files.move(stage, directory.resolve(name), ATOMIC_MOVE)
+            return entry
+        } catch (e: Exception) {
+            runCatching { directory.toFile().deleteRecursively() }
+            throw e
         }
-        return entry
+    }
+
+    /** Worker-thread only: atomically update an idle local sketch from a newer remote sync copy. */
+    fun replaceSyncedSketchSync(
+        entry: Entry,
+        snapshot: StrokeDocument.Snapshot,
+        folder: UUID?,
+        grid: PaperGrid,
+        pinned: Boolean,
+        modifiedAtMs: Long,
+    ): Boolean {
+        if (active?.entry?.id == entry.id) return false
+        val directory = publishedDirectory(entry)
+        val dbFile = sqliteFile(directory)
+        val stageFile = directory.resolve("${Storage.SQLITE.dataFile}.sync-pending").toFile()
+        try {
+            if (stageFile.exists()) stageFile.delete()
+            SqliteStrokeStore.seedSketch(stageFile, snapshot)
+            Files.deleteIfExists(directory.resolve("${Storage.SQLITE.dataFile}-wal"))
+            Files.deleteIfExists(directory.resolve("${Storage.SQLITE.dataFile}-shm"))
+            Files.move(stageFile.toPath(), dbFile.toPath(), ATOMIC_MOVE, REPLACE_EXISTING)
+            if (modifiedAtMs > 0L) dbFile.setLastModified(modifiedAtMs)
+            writePaperGrid(directory, grid)
+            if (folder != null) folders().assign(directory, folder)
+            val marker = directory.resolve(PINNED)
+            if (pinned) {
+                if (!Files.isRegularFile(marker)) Files.createFile(marker)
+            } else {
+                Files.deleteIfExists(marker)
+            }
+            Files.deleteIfExists(directory.resolve(PREVIEW_PNG))
+            Files.deleteIfExists(directory.resolve(PREVIEW_META))
+            return true
+        } catch (e: Exception) {
+            runCatching { stageFile.delete() }
+            throw e
+        }
     }
 
     fun preview(entry: Entry, done: (Result<Bitmap>) -> Unit) = io(done) {

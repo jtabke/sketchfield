@@ -198,7 +198,10 @@ class SketchbookActivity : Activity() {
                 divider()
                 if (hasSyncFolder) {
                     item(R.string.sketchbook_sync_now, iconRes = R.drawable.ic_refresh, enabled = menuReady) {
-                        archive.savedSyncTreeUri()?.let(::runSyncToFolder)
+                        archive.savedSyncTreeUri()?.let { runSyncToFolder(it, quiet = false) }
+                    }
+                    item(R.string.sketchbook_sync_auto, checked = archive.autoSyncOnClose, enabled = menuReady) {
+                        archive.autoSyncOnClose = !archive.autoSyncOnClose
                     }
                 }
                 item(
@@ -227,19 +230,22 @@ class SketchbookActivity : Activity() {
         }
     }
 
-    private fun runSyncToFolder(treeUri: Uri) {
-        showStatus(R.string.sketchbook_syncing_folder)
+    private fun runSyncToFolder(treeUri: Uri, quiet: Boolean = false) {
+        if (!quiet) showStatus(R.string.sketchbook_syncing_folder)
         app.archive.syncToTree(treeUri) { result ->
             if (isFinishing || isDestroyed) return@syncToTree
-            result.onSuccess { summary ->
-                val text = if (summary.failed == 0) {
-                    getString(R.string.sketchbook_sync_ok, summary.updated, summary.unchanged)
-                } else {
-                    getString(R.string.sketchbook_sync_partial, summary.updated, summary.unchanged, summary.failed)
+            result.onSuccess { s ->
+                if (s.pulled > 0 || s.conflicts > 0) reload()
+                if (!quiet || s.pushed > 0 || s.pulled > 0 || s.conflicts > 0 || s.failed > 0) {
+                    val text = when {
+                        s.failed > 0 -> getString(R.string.sketchbook_sync_partial, s.pushed, s.pulled, s.failed)
+                        s.conflicts > 0 -> getString(R.string.sketchbook_sync_conflicts, s.pushed, s.pulled, s.conflicts)
+                        else -> getString(R.string.sketchbook_sync_ok, s.pushed, s.pulled, s.unchanged)
+                    }
+                    backups.report(text)
                 }
-                backups.report(text)
             }.onFailure {
-                backups.report(getString(R.string.sketchbook_archive_failed))
+                if (!quiet) backups.report(getString(R.string.sketchbook_archive_failed))
             }
         }
     }
@@ -377,10 +383,18 @@ class SketchbookActivity : Activity() {
         listing?.let { bindList(it.rows, anchor) }
     }
 
+    private var openedSketchForSync = false
+
     override fun onResume() {
         super.onResume()
         backups.namedRestoreFinished += onRestoreFinished
         reload()
+        if (openedSketchForSync) {
+            openedSketchForSync = false
+            if (app.archive.autoSyncOnClose && !app.archive.busy) {
+                app.archive.savedSyncTreeUri()?.let { runSyncToFolder(it, quiet = true) }
+            }
+        }
     }
 
     private fun reload(announceLoading: Boolean = true) {
@@ -932,6 +946,7 @@ class SketchbookActivity : Activity() {
         if (searching) dismissKeyboard()
         previews.invalidate(entry) // Its saved ink can change before we return to this list.
         previews.dropWaiting()
+        openedSketchForSync = true
         startActivity(NamedEditorActivity.intent(this, entry))
     }
 

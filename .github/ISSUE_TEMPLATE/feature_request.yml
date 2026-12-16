@@ -1,0 +1,23 @@
+name: Feature request
+description: Suggest an E Ink workflow improvement, drafting tool, or export format.
+labels: ["enhancement"]
+body:
+  - type: textarea
+    id: problem
+    attributes:
+      label: Workflow or problem to solve
+      description: What are you sketching or drafting, and where does Sketchfield get in the way?
+    validations:
+      required: true
+  - type: textarea
+    id: proposal
+    attributes:
+      label: Proposed solution
+      description: How should this work on an E Ink tablet (gestures, monochrome UI, export behavior)?
+    validations:
+      required: true
+  - type: textarea
+    id: alternatives
+    attributes:
+      label: Alternatives or references (optional)
+      description: Any existing E Ink / vector notebook patterns that handle this well.

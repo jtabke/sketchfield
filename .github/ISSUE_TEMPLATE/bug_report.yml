@@ -1,0 +1,46 @@
+name: Bug report
+description: Report a bug, crash, rendering glitch, or stylus issue on Android / E Ink.
+labels: ["bug"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Thanks for reporting an issue! Please avoid pasting device serial numbers, MAC addresses, or personal sketches unless sanitized.
+  - type: input
+    id: version
+    attributes:
+      label: Sketchfield version & build flavor
+      description: Example: v0.3.1-alpha generic release APK, or local BOOX TouchHelper build
+      placeholder: v0.3.1-alpha (generic APK)
+    validations:
+      required: true
+  - type: input
+    id: device
+    attributes:
+      label: Device & Android / firmware version
+      description: Tablet model, Android API version, and E Ink firmware build if applicable
+      placeholder: BOOX Note Air 3 C, Android 12, Firmware 4.2
+    validations:
+      required: true
+  - type: textarea
+    id: steps
+    attributes:
+      label: Steps to reproduce
+      placeholder: |
+        1. Open a sketch...
+        2. Select tool...
+        3. Draw or tap...
+    validations:
+      required: true
+  - type: textarea
+    id: expected
+    attributes:
+      label: Expected vs. actual behavior
+      placeholder: Describe what you expected to happen and what actually happened.
+    validations:
+      required: true
+  - type: textarea
+    id: logs
+    attributes:
+      label: Logs or screenshots (optional)
+      description: Sanitized stack traces, screenshots, or run records.

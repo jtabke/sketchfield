@@ -1,0 +1,5 @@
+blank_issues_enabled: false
+contact_links:
+  - name: Architecture & Roadmap Docs
+    url: https://github.com/jtabke/sketchfield/blob/main/docs/roadmap.md
+    about: Check current roadmap gates and architecture boundaries before proposing large changes.

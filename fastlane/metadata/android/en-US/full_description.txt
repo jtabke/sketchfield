@@ -1,0 +1,8 @@
+Sketchfield is a local-first, infinite-canvas vector sketchbook engineered for Android E Ink tablets.
+
+Key features:
+• Infinite double-precision vector canvas with smooth pan, pinch-zoom (0.125×–16×), rotation with optional lock and 15° snap, Overview fit-all, interactive Canvas Minimap, named Saved Views, and an off-screen directional return pill.
+• Five vector brushes (Fineliner, Pressure pen, Graphite Pencil with EMR tilt shading, Ink brush, and translucent Highlighter) with per-brush presets, coarse + fine width sliders, stroke smoothing, Soft/Linear/Firm pressure curves, tone-grouped 12-color Kaleido 3 palette, Canvas Eyedropper, and 4 pinnable quick-color slots.
+• Precision drafting & diagrams: draggable/rotatable Straightedge Ruler with 1-tap dismiss, Snap-to-Grid (Dot, Square, Lined, Isometric), Diagram Shapes (Line, Arrow, Rectangle, Rounded box, Ellipse, Diamond) with optional Shape Fill and Smart Connectors, hold-to-shape recognition, whole & partial erasers with adjustable size, lasso + finger tap-to-select with 4-corner vector resize, Align & Distribute, multi-layer stacks with opacity/lock/visibility, text labels, embedded images, PDF page import, and pinned Reference Image window.
+• Multi-page workflows: Exportable Page Frames (A4 / Letter / 16:9 / Square) for multi-page vector PDF export, plus a floating Page Jump bar for frames and imported PDFs.
+• Local-first & zero telemetry: Private per-sketch SQLite storage, nested folders, Use-as-template workflow, full .zip sketchbook archive backup/restore, two-way SAF sync folder (Syncthing-ready), and PNG, vector SVG, and PDF exports. Licensed under Apache-2.0 with zero ads, zero accounts, and zero trackers.

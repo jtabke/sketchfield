@@ -38,9 +38,9 @@ Captured directly on a **BOOX Note Air 3 C** (1860×2480 Kaleido 3 E Ink):
 
 - **Infinite vector canvas & 5.2× faster replay:** Smooth pan, pinch-zoom (0.125×–16×), two-finger rotation with optional lock and 15° angle snap, zero-GC filled-ribbon stroke replay (**7.4 ms p95** on Note Air 3 C), Overview fit-all, named saved views, an interactive **Canvas Minimap**, and an off-screen directional **"Back to drawing"** compass pill.
 - **5 brushes, feel tuning, Eyedropper & Kaleido 3 palette:** Fineliner, Pressure pen, Pencil (with Wacom EMR tilt shading), Ink brush, and translucent Highlighter with per-brush remembered presets, coarse + fine width sliders with a framed curved squiggle preview, stroke smoothing, Soft/Linear/Firm pressure curves, zoom-relative sizing, a tone-grouped 12-color Kaleido 3 palette, a **Canvas Eyedropper** (samples strokes, text, or images), and 4 pinnable quick-color slots.
-- **Precision drafting, diagrams & page frames:** Whole-stroke and partial erasing with an adjustable **Eraser Size** slider (synced with the EMR hover ring), palm-safe finger tap-to-select, lasso selection with 4-corner vector resize, **Align & Distribute**, group/ungroup, flip H/V, copy/paste, **Diagram shapes** (Line, Arrow, Rectangle, Rounded box, Ellipse, Diamond) with optional **Shape Fill** and **Smart Connectors** (magnetic edge/center snapping + sticky arrows that follow moved boxes), hold-to-shape recognition with 1-tap **Keep raw**, **Snap-to-Grid** (including exact isometric triangular lattices), a draggable/rotatable **Straightedge Ruler**, exportable **Page Frames** (A4 / Letter / 16:9 / Square) for multi-page vector PDF export, text labels, **PDF page import** onto a dedicated layer, embedded images, and multi-layer stacks (opacity, visibility, lock, reorder).
+- **Precision drafting, diagrams & page frames:** Whole-stroke and partial erasing with an adjustable **Eraser Size** slider (synced with the EMR hover ring), palm-safe finger tap-to-select, lasso selection with 4-corner vector resize, 1-tap **Align & Distribute**, group/ungroup, flip H/V, copy/paste, **Diagram shapes** (Line, Arrow, Rectangle, Rounded box, Ellipse, Diamond) with optional **Shape Fill** and **Smart Connectors** (magnetic edge/center snapping + sticky arrows that follow moved boxes), hold-to-shape recognition with 1-tap **Keep raw**, **Snap-to-Grid** (including exact isometric triangular lattices), a draggable/rotatable **Straightedge Ruler** with 1-tap on-canvas dismiss, exportable **Page Frames** (A4 / Letter / 16:9 / Square) for multi-page vector PDF export, a floating **Page Jump bar** (`‹ 1 / N ›`), a draggable **Pinned Reference Image** window, text labels, **PDF page import** onto a dedicated layer, embedded images, and multi-layer stacks (opacity, visibility, lock, reorder).
 - **E Ink-native UI:** Zero-animation high-contrast monochrome modals, icon-anchored dropdown menus, popovers, ringed sliders, and inline notice pills; Focus mode; inline tap-to-rename title; Wacom/EMR hover cursor; and opt-in BOOX direct-pen fast ink (`TouchHelper`) calibrated to match committed ink.
-- **Local-first Sketchbook, sync & exports:** Private per-sketch SQLite storage, nested folders, search from any folder, multi-column thumbnail gallery with relative timestamps and pin/template badges, 5 paper templates (Blank, Dot, Square, Lined, Isometric), full `.zip` sketchbook archive export/import, **two-way SAF sync folder** with conflict copies and auto-sync on close (Syncthing-ready), editable `.sf-backup`, and PNG, vector SVG, and PDF export.
+- **Local-first Sketchbook, templates, sync & exports:** Private per-sketch SQLite storage, nested folders, **Use as template** (full copy or locked-layers-only fresh sheet), search from any folder, multi-column thumbnail gallery with relative timestamps and pin/template badges, 5 paper templates (Blank, Dot, Square, Lined, Isometric), full `.zip` sketchbook archive export/import, **two-way SAF sync folder** with conflict copies and auto-sync on close (Syncthing-ready), editable `.sf-backup`, and PNG, vector SVG, and PDF export.
 
 ## Gestures & shortcuts
 
@@ -55,7 +55,7 @@ Captured directly on a **BOOX Note Air 3 C** (1860×2480 Kaleido 3 E Ink):
 | **Re-tap or long-press Shape tool** | Choose Line, Arrow, Rectangle, Rounded box, Ellipse, or Diamond |
 | **Re-tap Eraser** | Toggle between Whole-stroke and Partial eraser |
 | **Long-press Eraser** | Open Eraser mode & size slider (`6–40 pt`) |
-| **1-finger drag / 2-finger twist on Ruler** | Reposition or rotate Straightedge Ruler (15° magnetic snap); stylus locks to edge |
+| **1-finger drag / 2-finger twist on Ruler** | Reposition or rotate Straightedge Ruler (15° magnetic snap); stylus locks to edge; tap `×` pill to dismiss |
 | **Long-press a quick-color slot** | Pin the currently selected color to that slot |
 | **Hold stylus still at end of stroke** *(when enabled)* | Snap to clean line, circle, ellipse, or rectangle (1-tap **Keep raw** to revert) |
 | **Tap `100%` zoom badge** | Open interactive Canvas Minimap, paper grid, rotation/snap, and saved views |
@@ -76,6 +76,14 @@ flowchart LR
 ```
 
 See [docs/architecture.md](docs/architecture.md) for full ownership boundaries, live-to-final ink handoff, and double-precision coordinate rules.
+
+## Install & auto-update
+
+Signed, R8-minified generic Android APKs (~1.5 MiB, zero vendor SDKs, Android 10+) are published on [GitHub Releases](https://github.com/jtabke/sketchfield/releases) with `.sha256` checksums.
+
+- **Direct download:** Grab the latest `sketchfield-v*-generic-release.apk` from [GitHub Releases](https://github.com/jtabke/sketchfield/releases/latest) and install over any previous signed release without clearing app data.
+- **Auto-update with [Obtainium](https://github.com/ImranR98/Obtainium):** Tap **Add App**, paste `https://github.com/jtabke/sketchfield`, enable *Include prereleases* (during alpha), and Obtainium will track new signed GitHub Releases automatically.
+- **APK signing certificate SHA-256:** `C7:80:86:70:11:6C:F3:E0:26:53:7B:16:ED:73:26:00:67:6A:F0:19:09:88:C8:5E:B6:C9:77:B4:41:03:A4:59`
 
 ## Build on Linux
 

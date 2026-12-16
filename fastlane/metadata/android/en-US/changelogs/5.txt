@@ -1,0 +1,6 @@
+• On-canvas 1-tap × close pill on the Straightedge Ruler (works with finger or stylus)
+• Quick Align button right on the floating selection pill for multi-object selections
+• Fixed left-edge thumb clipping at 0% on the Ink Popover Smoothing slider
+• Use as template in Sketchbook card menu (with optional locked-layers-only mode; preserves page frames & grids)
+• Floating Page Jump bar (‹ 1 / N ›) for Page Frames and multi-page imported PDFs
+• Pin reference image window (draggable, S/M/L resizable, isolated from document & exports)

@@ -6,6 +6,19 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
 
+## [0.3.1-alpha] - 2026-12-16
+
+### Added
+- **On-canvas Straightedge Ruler close pill (`RulerGuide`, `CanvasRuler`, `EditorPage`):** Added a crisp 1-tap `×` close button right next to the angle badge on the Straightedge Ruler, responding cleanly to both finger and stylus taps without depositing stray ink.
+- **Floating selection Align button (`EditorActivity`, `editor.xml`):** Added a 1-tap **Align** button directly on the floating selection pill whenever 2+ strokes or groups are selected.
+- **Use as template (`StrokeDocument.templateSnapshot`, `Sketchbook`, `SketchbookActivity`):** Added **Use as template…** to every Sketchbook card menu to spawn a fresh dated sketch without modifying the original — preserving paper grids, bookmarks, and Page Frames — with an optional toggle to keep only locked layers & page frames while clearing unlocked ink. Regular **Duplicate** now preserves Page Frames as well.
+- **Floating Page Jump Bar (`PageNavigator`, `EditorActivity`):** Automatically appears at the bottom center (`‹ 1 / N ›`) whenever a sketch has 2+ Page Frames or 2+ imported PDF pages, letting you jump and fit cleanly between pages while auto-hiding in Focus mode, Ruler mode, or active selection.
+- **Pinned Reference Image Window (`ReferenceImagePin`, `EditorMenus`):** Added `Insert → Pin reference image…` to float any image from device storage in a draggable, `S/M/L`-resizable monochrome reference card completely isolated from document history and exports.
+- **F-Droid / IzzyOnDroid Fastlane metadata, GitHub Issue templates, & Obtainium docs:** Added `fastlane/metadata/android/en-US/`, `.github/ISSUE_TEMPLATE/`, and an Install & Auto-Update section in `README.md` with the public APK signing certificate SHA-256 fingerprint.
+
+### Fixed
+- **Smoothing slider thumb clipping (`InkPopover`):** Matched `thumbOffset` and horizontal padding on the Smoothing slider so the ringed E Ink thumb renders cleanly at `0%` and `100%`.
+
 ## [0.3.0-alpha] - 2026-12-15
 
 ### Added

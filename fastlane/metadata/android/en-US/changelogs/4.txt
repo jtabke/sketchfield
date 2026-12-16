@@ -1,0 +1,5 @@
+• Exportable Page Frames (A4, A4 Wide, Letter, 16:9 Slide, Square) with multi-page vector PDF export
+• Smart Connectors (magnetic edge/center snapping + sticky arrows) and optional Shape Fill
+• Canvas Eyedropper and tone-grouped Kaleido 3 color palette
+• Adjustable Eraser Size dialog (6–40 pt) synced with the EMR hover ring
+• 6-way Align & Distribute for multi-stroke and group selections

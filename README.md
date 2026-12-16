@@ -22,13 +22,15 @@ Captured directly on a **BOOX Note Air 3 C** (1860×2480 Kaleido 3 E Ink):
 | Infinite Vector Canvas | Canvas Map, Paper Grids & Saved Views |
 | :---: | :---: |
 | <img src="docs/screenshots/editor-canvas.png" alt="Sketchfield infinite vector canvas on Dot Grid" width="420" /> | <img src="docs/screenshots/view-minimap.png" alt="Canvas map minimap, paper grid selector, and saved views" width="420" /> |
-| **Brushes, Kaleido 3 Palette & Live Preview** | **Sketchbook Gallery & Folders** |
-| <img src="docs/screenshots/ink-popover.png" alt="Ink width slider, curved stroke preview, and 12-color Kaleido 3 palette" width="420" /> | <img src="docs/screenshots/sketchbook-library.png" alt="Sketchbook multi-column gallery with folders and paper template badges" width="420" /> |
+| **Brushes, Smoothing, Eyedropper & Kaleido 3 Palette** | **Straightedge Ruler & Drafting Grid** |
+| <img src="docs/screenshots/ink-popover.png" alt="Ink width slider, curved stroke preview, smoothing, pressure curves, tone-grouped palette, and Eyedropper" width="420" /> | <img src="docs/screenshots/ruler-drafting.png" alt="Rotatable Straightedge Ruler with live angle readout over an architectural floorplan on Square Grid" width="420" /> |
 
 <details>
-<summary>More screenshots: Multi-layer stack & opacity panel</summary>
+<summary>More screenshots: Diagram Shape tool, Multi-layer stack & Sketchbook library</summary>
 <p align="center">
+  <img src="docs/screenshots/shape-tool.png" alt="Diagram Shape tool menu with Line, Arrow, Rectangle, Rounded box, Ellipse, Diamond, and Fill closed shapes" width="420" />
   <img src="docs/screenshots/layers-panel.png" alt="Layers panel with visibility, lock, and monochrome opacity slider" width="420" />
+  <img src="docs/screenshots/sketchbook-library.png" alt="Sketchbook multi-column gallery with folders and paper template badges" width="420" />
 </p>
 </details>
 

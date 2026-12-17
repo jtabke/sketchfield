@@ -376,6 +376,135 @@ class StrokeDocument() {
             removedTexts = textRows.values.filter { it.layerId == id })
     }
 
+    /** Remove all strokes, images, and text labels on an unlocked layer in one atomic Undo step. */
+    fun clearLayer(id: Long): Boolean {
+        val rank = ranks[id] ?: return false
+        if (layers[rank].locked) return false
+        val removed = strokes.mapIndexedNotNull { index, stroke ->
+            if (stroke.layerId == id) Removed(index, stroke, spatial.key(stroke)) else null
+        }
+        val removedImages = imageRows.values.filter { it.layerId == id }
+        val removedTexts = textRows.values.filter { it.layerId == id }
+        if (removed.isEmpty() && removedImages.isEmpty() && removedTexts.isEmpty()) return false
+        commit(LayerEdit(layers, layers, activeLayerId, removed, removedImages, removedTexts))
+        return true
+    }
+
+    /** Duplicate a layer and all of its strokes, images, and text labels right above it in one atomic Undo step. */
+    fun duplicateLayer(id: Long, maxStrokes: Int = MAX_STROKES): DocumentLayer? {
+        val rank = ranks[id] ?: return null
+        if (layers.size >= DocumentLayer.LIMIT) return null
+        val src = layers[rank]
+        val srcStrokes = strokes.filter { it.layerId == id }
+        val srcImages = imageRows.values.filter { it.layerId == id }
+        val srcTexts = textRows.values.filter { it.layerId == id }
+        if (strokes.size + srcStrokes.size > maxStrokes) return null
+        if (imageRows.size + srcImages.size > ImageAsset.MAX_IMAGES) return null
+        if (textRows.size + srcTexts.size > DocumentText.MAX_TEXTS) return null
+
+        val distinctGroups = srcStrokes.mapNotNullTo(HashSet()) { it.groupId.takeIf { g -> g != 0L } }
+        val idBudget = 1L + srcStrokes.size + distinctGroups.size + srcImages.size + srcTexts.size
+        check(nextId <= Long.MAX_VALUE - idBudget) { "Object IDs exhausted" }
+        val revStep = maxOf(1L, idBudget, srcStrokes.size.toLong())
+        check(revision <= Long.MAX_VALUE - revStep) { "Document revisions exhausted" }
+
+        var alloc = nextId
+        val newLayerId = alloc++
+        val baseCopyName = "${src.name} Copy"
+        val copyName = DocumentLayer.validName(baseCopyName.take(DocumentLayer.NAME_LIMIT).trimEnd()) ?: "Layer ${layers.size + 1}"
+        val newLayer = DocumentLayer(newLayerId, copyName, visible = src.visible, locked = false, opacity = src.opacity)
+        val nextLayers = layers.toMutableList().apply { add(rank + 1, newLayer) }
+
+        val groupMap = HashMap<Long, Long>(distinctGroups.size)
+        val clonedStrokes = ArrayList<PlacedStroke>(srcStrokes.size)
+        for ((i, s) in srcStrokes.withIndex()) {
+            val sid = alloc++
+            val gid = if (s.groupId != 0L) groupMap.getOrPut(s.groupId) { alloc++ } else 0L
+            val copy = Stroke(sid, s.samples, s.size, s.breaks, s.style, s.color, newLayerId, s.widthScale, gid)
+            clonedStrokes.add(PlacedStroke(revision + i, copy))
+        }
+        val clonedImages = srcImages.map { img ->
+            DocumentImage(alloc++, newLayerId, img.asset, img.bounds)
+        }
+        val clonedTexts = srcTexts.map { txt ->
+            DocumentText(alloc++, newLayerId, txt.x, txt.y, txt.text, txt.fontSize, txt.color)
+        }
+        commit(
+            DuplicateLayerEdit(layers, nextLayers, newLayerId, clonedStrokes, clonedImages, clonedTexts),
+            allocated = alloc,
+            revisionStep = revStep,
+        )
+        return newLayer
+    }
+
+    /** Merge an unlocked layer down into the unlocked layer directly beneath it in one atomic Undo step. */
+    fun mergeLayerDown(id: Long): Boolean {
+        val rank = ranks[id] ?: return false
+        if (rank <= 0) return false
+        val src = layers[rank]
+        val below = layers[rank - 1]
+        if (src.locked || below.locked) return false
+
+        val nextLayers = layers.filterNot { it.id == id }
+        val movedRows = ArrayList<ReorderRow>()
+        var orderOffset = 0L
+        for (index in strokes.indices) {
+            val s = strokes[index]
+            if (s.layerId == id) {
+                val oldKey = spatial.key(s)
+                val updated = Stroke(s.id, s.samples, s.size, s.breaks, s.style, s.color, below.id, s.widthScale, s.groupId)
+                movedRows.add(ReorderRow(index, PlacedStroke(oldKey, s), PlacedStroke(revision + orderOffset++, updated)))
+            }
+        }
+        val movedImages = imageRows.values.filter { it.layerId == id }.map { it to it.copy(layerId = below.id) }
+        val movedTexts = textRows.values.filter { it.layerId == id }.map { it to it.copy(layerId = below.id) }
+        val revStep = maxOf(1L, orderOffset)
+        commit(
+            MergeDownEdit(layers, nextLayers, below.id, movedRows, movedImages, movedTexts),
+            revisionStep = revStep,
+        )
+        return true
+    }
+
+    /** Reorder selected strokes on the active editable layer to the front or back of painter order in one Undo step. */
+    fun reorderStrokes(ids: Set<Long>, toFront: Boolean): Boolean {
+        if (!canEditActive || ids.isEmpty()) return false
+        val activeIndices = ArrayList<Int>()
+        for (i in strokes.indices) {
+            if (strokes[i].layerId == activeLayerId) activeIndices.add(i)
+        }
+        if (activeIndices.size < 2) return false
+        val targetIndices = activeIndices.filter { strokes[it].id in ids }
+        if (targetIndices.isEmpty() || targetIndices.size == activeIndices.size) return false
+
+        val rowsToMove = ArrayList<ReorderRow>()
+        var offset = 0L
+        if (toFront) {
+            // Skip no-op when targets are already at the very top of active layer
+            val alreadyTop = targetIndices.first() == activeIndices[activeIndices.size - targetIndices.size]
+            if (alreadyTop) return false
+            for (idx in targetIndices) {
+                val s = strokes[idx]
+                val oldKey = spatial.key(s)
+                rowsToMove.add(ReorderRow(idx, PlacedStroke(oldKey, s), PlacedStroke(revision + offset++, s)))
+            }
+        } else {
+            // Skip no-op when targets are already at the very bottom of active layer
+            val alreadyBottom = targetIndices.last() == activeIndices[targetIndices.size - 1]
+            if (alreadyBottom) return false
+            val otherIndices = activeIndices.filter { strokes[it].id !in ids }
+            val reorderedIndices = targetIndices + otherIndices
+            for (idx in reorderedIndices) {
+                val s = strokes[idx]
+                val oldKey = spatial.key(s)
+                rowsToMove.add(ReorderRow(idx, PlacedStroke(oldKey, s), PlacedStroke(revision + offset++, s)))
+            }
+        }
+        if (rowsToMove.isEmpty()) return false
+        commit(ReorderEdit(rowsToMove), revisionStep = maxOf(1L, offset))
+        return true
+    }
+
     private fun editLayers(next: List<DocumentLayer>, selected: Long? = null, removed: List<Removed> = emptyList(),
         removedImages: List<DocumentImage> = emptyList(), removedTexts: List<DocumentText> = emptyList()) {
         if (next != layers) commit(LayerEdit(layers, next, selected, removed, removedImages, removedTexts))
@@ -855,6 +984,104 @@ class StrokeDocument() {
             inserts -> TextDelta(removedTexts, emptyList())
             else -> TextDelta(emptyList(), removedTexts.map { it.id })
         }
+    }
+
+    private data class ReorderRow(val originalIndex: Int, val before: PlacedStroke, val after: PlacedStroke)
+
+    private class DuplicateLayerEdit(
+        before: List<DocumentLayer>,
+        after: List<DocumentLayer>,
+        private val newLayerId: Long,
+        private val addedStrokes: List<PlacedStroke>,
+        private val addedImages: List<DocumentImage>,
+        private val addedTexts: List<DocumentText>,
+    ) : Edit {
+        private val old = Collections.unmodifiableList(ArrayList(before))
+        private val next = Collections.unmodifiableList(ArrayList(after))
+        override val forwardInserts = true
+        override fun estimatedBytes(): Long = 64L + addedStrokes.sumOf { strokeBytes(it.stroke) } +
+            addedImages.sumOf { it.asset.byteCount.toLong() } + addedTexts.sumOf(::textBytes)
+        override fun layerState(inserts: Boolean) = if (inserts) next else old
+        override fun apply(document: StrokeDocument, inserts: Boolean) {
+            if (inserts) {
+                document.installLayers(next, newLayerId)
+                for (row in addedStrokes) document.insert(document.strokes.size, row.stroke, row.order)
+            } else {
+                for (i in addedStrokes.lastIndex downTo 0) document.remove(document.strokes.size - 1)
+                document.installLayers(old, null)
+            }
+        }
+        override fun touched(inserts: Boolean) = addedStrokes
+        override fun imageState(inserts: Boolean) = when {
+            addedImages.isEmpty() -> null
+            inserts -> ImageDelta(addedImages, emptyList())
+            else -> ImageDelta(emptyList(), addedImages.map { it.id })
+        }
+        override fun textState(inserts: Boolean) = when {
+            addedTexts.isEmpty() -> null
+            inserts -> TextDelta(addedTexts, emptyList())
+            else -> TextDelta(emptyList(), addedTexts.map { it.id })
+        }
+    }
+
+    private class MergeDownEdit(
+        before: List<DocumentLayer>,
+        after: List<DocumentLayer>,
+        private val targetLayerId: Long,
+        private val movedStrokes: List<ReorderRow>,
+        private val movedImages: List<Pair<DocumentImage, DocumentImage>>,
+        private val movedTexts: List<Pair<DocumentText, DocumentText>>,
+    ) : Edit {
+        private val old = Collections.unmodifiableList(ArrayList(before))
+        private val next = Collections.unmodifiableList(ArrayList(after))
+        private val sortedDesc = movedStrokes.sortedByDescending { it.originalIndex }
+        private val sortedAsc = movedStrokes.sortedBy { it.originalIndex }
+        override val forwardInserts = true
+        override fun writesRows(inserts: Boolean) = true
+        override fun estimatedBytes(): Long = 64L + movedStrokes.sumOf { strokeBytes(it.before.stroke) }
+        override fun layerState(inserts: Boolean) = if (inserts) next else old
+        override fun apply(document: StrokeDocument, inserts: Boolean) {
+            if (inserts) {
+                for (row in sortedDesc) document.remove(row.originalIndex)
+                document.installLayers(next, targetLayerId)
+                for (row in movedStrokes) document.insert(document.strokes.size, row.after.stroke, row.after.order)
+            } else {
+                for (i in movedStrokes.lastIndex downTo 0) document.remove(document.strokes.size - 1)
+                document.installLayers(old, null)
+                for (row in sortedAsc) document.insert(row.originalIndex, row.before.stroke, row.before.order)
+            }
+        }
+        override fun touched(inserts: Boolean) = if (inserts) movedStrokes.map { it.after } else movedStrokes.map { it.before }
+        override fun replaced(inserts: Boolean) = touched(!inserts)
+        override fun imageState(inserts: Boolean) = when {
+            movedImages.isEmpty() -> null
+            inserts -> ImageDelta(movedImages.map { it.second }, emptyList())
+            else -> ImageDelta(movedImages.map { it.first }, emptyList())
+        }
+        override fun textState(inserts: Boolean) = when {
+            movedTexts.isEmpty() -> null
+            inserts -> TextDelta(movedTexts.map { it.second }, emptyList())
+            else -> TextDelta(movedTexts.map { it.first }, emptyList())
+        }
+    }
+
+    private class ReorderEdit(private val rows: List<ReorderRow>) : Edit {
+        private val sortedDesc = rows.sortedByDescending { it.originalIndex }
+        private val sortedAsc = rows.sortedBy { it.originalIndex }
+        override val forwardInserts = true
+        override fun writesRows(inserts: Boolean) = true
+        override fun estimatedBytes(): Long = 64L + rows.sumOf { strokeBytes(it.before.stroke) }
+        override fun apply(document: StrokeDocument, inserts: Boolean) {
+            if (inserts) {
+                for (row in sortedDesc) document.remove(row.originalIndex)
+                for (row in rows) document.insert(document.strokes.size, row.after.stroke, row.after.order)
+            } else {
+                for (i in rows.lastIndex downTo 0) document.remove(document.strokes.size - 1)
+                for (row in sortedAsc) document.insert(row.originalIndex, row.before.stroke, row.before.order)
+            }
+        }
+        override fun touched(inserts: Boolean) = if (inserts) rows.map { it.after } else rows.map { it.before }
+        override fun replaced(inserts: Boolean) = touched(!inserts)
     }
 
     private class Add(val stroke: Stroke, val order: Long) : Edit {

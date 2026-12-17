@@ -24,6 +24,19 @@ enum class ShapeKind(val wire: Int) {
     }
 }
 
+/** Portable stroke line styles realized via native Stroke contour breaks (zero format change). */
+enum class DashPattern(val wire: Int) {
+    SOLID(0),
+    DASHED(1),
+    DOTTED(2);
+
+    companion object {
+        fun decode(wire: Int): DashPattern = entries.firstOrNull { it.wire == wire } ?: SOLID
+    }
+}
+
+data class DashedPath(val samples: List<StrokeSample>, val breaks: Set<Int>)
+
 /** Pure-Kotlin vector contour generator for diagram primitives (editable as standard Strokes). */
 object DiagramShapes {
 
@@ -39,6 +52,96 @@ object DiagramShapes {
             ShapeKind.ELLIPSE -> ellipse(start, end, p, t0, t1)
             ShapeKind.DIAMOND -> diamond(start, end, p, t0, t1)
         }
+    }
+
+    /**
+     * Resample a polyline into crisp world-space dashes or evenly spaced dots separated by
+     * native [org.sketchfield.core.document.Stroke.breaks] so dashed shapes & ruler lines
+     * persist cleanly in frozen v1 storage and export natively to SVG/PNG/PDF.
+     */
+    fun applyDash(
+        samples: List<StrokeSample>,
+        pattern: DashPattern,
+        dashLenWorld: Double = 14.0,
+    ): DashedPath {
+        if (pattern == DashPattern.SOLID || samples.size < 2 || !dashLenWorld.isFinite() || dashLenWorld <= 0.0) {
+            return DashedPath(samples, emptySet())
+        }
+        val out = ArrayList<StrokeSample>(samples.size * 2)
+        val breaks = LinkedHashSet<Int>()
+        val onLen = if (pattern == DashPattern.DASHED) dashLenWorld else 0.0
+        val offLen = if (pattern == DashPattern.DASHED) dashLenWorld * 0.65 else dashLenWorld * 0.72
+        val period = (onLen + offLen).coerceAtLeast(1e-3)
+
+        var dist = 0.0
+        var lastDashId = -1L
+
+        fun emitPoint(x: Double, y: Double, t: Long, p: Float, dashId: Long) {
+            if (out.isNotEmpty() && dashId != lastDashId) {
+                breaks.add(out.size)
+            }
+            out.add(StrokeSample(x, y, t, p))
+            lastDashId = dashId
+        }
+
+        if (pattern == DashPattern.DOTTED) {
+            emitPoint(samples[0].x, samples[0].y, samples[0].timeMs, samples[0].pressure, 0L)
+            var nextDot = period
+            for (i in 1 until samples.size) {
+                val a = samples[i - 1]
+                val b = samples[i]
+                val segLen = hypot(b.x - a.x, b.y - a.y)
+                if (segLen < 1e-6) continue
+                val segEnd = dist + segLen
+                while (nextDot <= segEnd && out.size < 2048) {
+                    val f = ((nextDot - dist) / segLen).coerceIn(0.0, 1.0)
+                    val x = a.x + (b.x - a.x) * f
+                    val y = a.y + (b.y - a.y) * f
+                    val time = a.timeMs + ((b.timeMs - a.timeMs) * f).toLong()
+                    val pr = a.pressure + ((b.pressure - a.pressure) * f).toFloat()
+                    emitPoint(x, y, time, pr, out.size.toLong())
+                    nextDot += period
+                }
+                dist = segEnd
+            }
+            return if (out.isEmpty()) DashedPath(samples, emptySet()) else DashedPath(out, breaks)
+        }
+
+        // DASHED pattern: walk arc-length and emit start/end of every ON sub-interval.
+        for (i in 1 until samples.size) {
+            val a = samples[i - 1]
+            val b = samples[i]
+            val segLen = hypot(b.x - a.x, b.y - a.y)
+            if (segLen < 1e-6) continue
+            var localPos = 0.0
+            while (localPos < segLen - 1e-6 && out.size < 2048) {
+                val globalPos = dist + localPos
+                val dashId = kotlin.math.floor(globalPos / period).toLong()
+                val inPeriod = globalPos - dashId * period
+                if (inPeriod < onLen) {
+                    val remainOn = onLen - inPeriod
+                    val step = min(remainOn, segLen - localPos)
+                    val f0 = (localPos / segLen).coerceIn(0.0, 1.0)
+                    val f1 = ((localPos + step) / segLen).coerceIn(0.0, 1.0)
+                    val x0 = a.x + (b.x - a.x) * f0; val y0 = a.y + (b.y - a.y) * f0
+                    val x1 = a.x + (b.x - a.x) * f1; val y1 = a.y + (b.y - a.y) * f1
+                    val t0 = a.timeMs + ((b.timeMs - a.timeMs) * f0).toLong()
+                    val t1 = a.timeMs + ((b.timeMs - a.timeMs) * f1).toLong()
+                    val p0 = a.pressure + ((b.pressure - a.pressure) * f0).toFloat()
+                    val p1 = a.pressure + ((b.pressure - a.pressure) * f1).toFloat()
+                    if (out.isEmpty() || dashId != lastDashId || hypot(out.last().x - x0, out.last().y - y0) > 1e-4) {
+                        emitPoint(x0, y0, t0, p0, dashId)
+                    }
+                    emitPoint(x1, y1, t1, p1, dashId)
+                    localPos += step
+                } else {
+                    val remainOff = period - inPeriod
+                    localPos += min(remainOff, segLen - localPos)
+                }
+            }
+            dist += segLen
+        }
+        return if (out.isEmpty()) DashedPath(samples, emptySet()) else DashedPath(out, breaks)
     }
 
     private fun arrow(a: StrokeSample, b: StrokeSample, p: Float, t0: Long, t1: Long): List<StrokeSample> {

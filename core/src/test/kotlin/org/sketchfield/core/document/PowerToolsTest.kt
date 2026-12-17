@@ -396,4 +396,64 @@ class PowerToolsTest {
         doc.redo()
         assertEquals(2, doc.strokeCount)
     }
+
+    @Test fun duplicateMergeDownClearLayerAndReorderStrokesRoundTripUndoAndDeltas() {
+        val doc = StrokeDocument.restoreOrdered(0L, 1L, emptyList())
+        val deltas = ArrayList<StrokeDelta>()
+        fun rec(block: (StrokeDocument) -> Unit) {
+            assertTrue(doc.recordEdits({ true }, deltas::add, block))
+        }
+
+        val baseId = doc.activeLayerId
+        var s1Id = 0L
+        var s2Id = 0L
+        rec {
+            s1Id = it.addStroke(listOf(p(0.0, 0.0), p(10.0, 0.0))).id
+            s2Id = it.addStroke(listOf(p(0.0, 10.0), p(10.0, 10.0))).id
+            it.addText(5.0, 5.0, "Base Label")
+        }
+
+        // Bring bottom stroke s1 to front, then send back, verify painter order & undo.
+        rec { assertTrue(it.reorderStrokes(setOf(s1Id), toFront = true)) }
+        assertEquals(listOf(s2Id, s1Id), doc.visibleStrokes().map { it.id })
+        rec { it.undo() }
+        assertEquals(listOf(s1Id, s2Id), doc.visibleStrokes().map { it.id })
+        rec { assertTrue(it.reorderStrokes(setOf(s2Id), toFront = false)) }
+        assertEquals(listOf(s2Id, s1Id), doc.visibleStrokes().map { it.id })
+
+        // Duplicate base layer: copies strokes and text onto fresh layer right above.
+        var dupLayerId = 0L
+        rec {
+            val dup = checkNotNull(it.duplicateLayer(baseId))
+            dupLayerId = dup.id
+        }
+        assertEquals(2, doc.layers.size)
+        assertEquals(4, doc.strokeCount)
+        assertEquals(2, doc.textCount)
+        assertEquals(dupLayerId, doc.activeLayerId)
+
+        // Merge duplicated layer down into base layer in one atomic Undo step.
+        rec { assertTrue(it.mergeLayerDown(dupLayerId)) }
+        assertEquals(1, doc.layers.size)
+        assertEquals(4, doc.strokeCount)
+        assertEquals(2, doc.textCount)
+        assertTrue(doc.visibleStrokes().all { it.layerId == baseId })
+
+        // Undo merge restores both layers and original layer assignments.
+        rec { it.undo() }
+        assertEquals(2, doc.layers.size)
+        assertEquals(2, doc.visibleStrokes().count { it.layerId == dupLayerId })
+
+        // Clear duplicated layer removes only its content and undoes cleanly.
+        rec { assertTrue(it.clearLayer(dupLayerId)) }
+        assertEquals(2, doc.layers.size)
+        assertEquals(2, doc.strokeCount)
+        assertEquals(1, doc.textCount)
+        rec { it.undo() }
+        assertEquals(4, doc.strokeCount)
+        assertEquals(2, doc.textCount)
+
+        // Delta revision chain is strictly contiguous.
+        assertTrue(deltas.zipWithNext().all { (a, b) -> a.revision == b.base })
+    }
 }

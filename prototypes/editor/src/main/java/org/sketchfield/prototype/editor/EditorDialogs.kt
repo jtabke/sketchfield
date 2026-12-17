@@ -588,4 +588,102 @@ internal object EditorDialogs {
         dlgRef = dialog
         dialog.setOnDismissListener { onMenuVisibility(false) }
     }
+
+    data class ExportChoices(
+        val entireCanvas: Boolean,
+        val transparentBackground: Boolean,
+        val includePaperGrid: Boolean,
+    )
+
+    fun showExportOptionsDialog(
+        context: Context,
+        title: String,
+        allowTransparency: Boolean,
+        hasPaperGrid: Boolean,
+        defaultEntireCanvas: Boolean,
+        onMenuVisibility: (Boolean) -> Unit,
+        onConfirm: (ExportChoices) -> Unit,
+    ) {
+        val ink = context.getColor(R.color.editor_ink)
+        val tint = android.content.res.ColorStateList.valueOf(ink)
+        val container = LinearLayout(context).apply { orientation = LinearLayout.VERTICAL }
+
+        var entireCanvas = defaultEntireCanvas
+        var transparentBg = false
+        var includeGrid = false
+
+        val scopeLabel = TextView(context).apply {
+            setText(R.string.export_scope_heading)
+            textSize = 12f
+            setTextColor(context.getColor(R.color.editor_disabled))
+            setPadding(0, 0, 0, context.dp(6))
+        }
+        container.addView(scopeLabel, LinearLayout.LayoutParams(-1, -2))
+
+        val currentViewBtn = TextView(context).apply {
+            setText(R.string.export_scope_view)
+            setBackgroundResource(R.drawable.editor_pill_background)
+            setTextColor(ink)
+            textSize = 13f
+            gravity = Gravity.CENTER
+            setPadding(context.dp(10), context.dp(8), context.dp(10), context.dp(8))
+        }
+        val entireCanvasBtn = TextView(context).apply {
+            setText(R.string.export_scope_entire)
+            setBackgroundResource(R.drawable.editor_pill_background)
+            setTextColor(ink)
+            textSize = 13f
+            gravity = Gravity.CENTER
+            setPadding(context.dp(10), context.dp(8), context.dp(10), context.dp(8))
+        }
+        fun refreshScope() {
+            currentViewBtn.isSelected = !entireCanvas
+            currentViewBtn.isActivated = !entireCanvas
+            entireCanvasBtn.isSelected = entireCanvas
+            entireCanvasBtn.isActivated = entireCanvas
+        }
+        currentViewBtn.setOnClickListener { entireCanvas = false; refreshScope() }
+        entireCanvasBtn.setOnClickListener { entireCanvas = true; refreshScope() }
+        refreshScope()
+        val scopeRow = LinearLayout(context).apply {
+            orientation = LinearLayout.HORIZONTAL
+            addView(currentViewBtn, LinearLayout.LayoutParams(0, context.dp(40), 1f).apply { marginEnd = context.dp(8) })
+            addView(entireCanvasBtn, LinearLayout.LayoutParams(0, context.dp(40), 1f))
+        }
+        container.addView(scopeRow, LinearLayout.LayoutParams(-1, -2).apply { bottomMargin = context.dp(10) })
+
+        if (allowTransparency) {
+            container.addView(android.widget.CheckBox(context).apply {
+                setText(R.string.export_transparent_bg)
+                textSize = 14f
+                setTextColor(ink)
+                buttonTintList = tint
+                isChecked = transparentBg
+                minHeight = context.dp(42)
+                setOnCheckedChangeListener { _, checked -> transparentBg = checked }
+            }, LinearLayout.LayoutParams(-1, -2))
+        }
+        if (hasPaperGrid) {
+            container.addView(android.widget.CheckBox(context).apply {
+                setText(R.string.export_include_grid)
+                textSize = 14f
+                setTextColor(ink)
+                buttonTintList = tint
+                isChecked = includeGrid
+                minHeight = context.dp(42)
+                setOnCheckedChangeListener { _, checked -> includeGrid = checked }
+            }, LinearLayout.LayoutParams(-1, -2))
+        }
+
+        onMenuVisibility(true)
+        val dialog = EInkDialogs.show(
+            context = context,
+            title = title,
+            contentView = container,
+            positiveText = context.getString(R.string.export_continue),
+            onPositive = { onConfirm(ExportChoices(entireCanvas, transparentBg, includeGrid)) },
+            negativeText = context.getString(android.R.string.cancel),
+        )
+        dialog.setOnDismissListener { onMenuVisibility(false) }
+    }
 }

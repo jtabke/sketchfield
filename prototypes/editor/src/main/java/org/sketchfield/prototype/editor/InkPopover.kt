@@ -55,6 +55,9 @@ internal class InkPopover(private val content: FrameLayout, private val visible:
         changeSmoothing: ((Float) -> Unit)? = null,
         changePressureCurve: ((PressureCurve) -> Unit)? = null,
         onPickEyedropper: (() -> Unit)? = null,
+        favorites: List<EditorPreferences.FavoriteBrush> = emptyList(),
+        onSelectFavorite: ((Int) -> Unit)? = null,
+        onSaveFavorite: ((Int) -> Unit)? = null,
     ) {
         if (content.width == 0 || content.height == 0) return
         dismiss()
@@ -92,9 +95,60 @@ internal class InkPopover(private val content: FrameLayout, private val visible:
         val widthControls = LinearLayout(context).apply { orientation = LinearLayout.VERTICAL }
         body.addView(widthControls, if (inline) LinearLayout.LayoutParams(0, -2, 1f)
             else LinearLayout.LayoutParams(-1, -2))
+        val ink = context.getColor(R.color.editor_ink)
+        if (favorites.isNotEmpty() && onSelectFavorite != null && onSaveFavorite != null) {
+            val favHeading = TextView(context).apply {
+                setText(R.string.editor_brush_presets_hint)
+                textSize = 11.5f
+                setTextColor(context.getColor(R.color.editor_disabled))
+                setPadding(0, 0, 0, context.dp(4))
+            }
+            widthControls.addView(favHeading, LinearLayout.LayoutParams(-1, -2))
+            val favRow = LinearLayout(context).apply { orientation = LinearLayout.HORIZONTAL }
+            favorites.forEachIndexed { idx, fav ->
+                val shortStyle = when (fav.style) {
+                    InkStyle.FINELINER -> "Fine"
+                    InkStyle.PEN -> "Pen"
+                    InkStyle.PENCIL -> "Pencil"
+                    InkStyle.BRUSH -> "Brush"
+                    InkStyle.HIGHLIGHTER -> "Hi-Lt"
+                }
+                val dot = GradientDrawable().apply {
+                    shape = GradientDrawable.OVAL
+                    setColor(opaqueInkArgb(fav.color))
+                    setStroke(context.dp(1).coerceAtLeast(1), ink)
+                    setSize(context.dp(10), context.dp(10))
+                }
+                val pill = TextView(context).apply {
+                    text = shortStyle
+                    textSize = 12f
+                    setTextColor(ink)
+                    gravity = Gravity.CENTER
+                    setBackgroundResource(R.drawable.editor_pill_background)
+                    setPadding(context.dp(6), context.dp(4), context.dp(6), context.dp(4))
+                    compoundDrawablePadding = context.dp(5)
+                    setCompoundDrawablesRelativeWithIntrinsicBounds(dot, null, null, null)
+                    val matchesCurrent = fav.style == style && fav.size == selectedWidth && fav.color == selectedColor
+                    isSelected = matchesCurrent
+                    isActivated = matchesCurrent
+                    setOnClickListener {
+                        dismiss()
+                        onSelectFavorite(idx)
+                    }
+                    setOnLongClickListener {
+                        onSaveFavorite(idx)
+                        dismiss()
+                        true
+                    }
+                }
+                favRow.addView(pill, LinearLayout.LayoutParams(0, context.dp(34), 1f).apply {
+                    if (idx < favorites.lastIndex) marginEnd = context.dp(6)
+                })
+            }
+            widthControls.addView(favRow, LinearLayout.LayoutParams(-1, -2).apply { bottomMargin = context.dp(6) })
+        }
         val slider = addWidthControl(widthControls, widths, selectedWidth, widthMultiplier, style, selectedColor,
             changeWidth, changeWidthMultiplier)
-        val ink = context.getColor(R.color.editor_ink)
         widthControls.addView(CheckBox(context).apply {
             id = R.id.ink_zoom_relative
             setText(R.string.editor_zoom_relative)

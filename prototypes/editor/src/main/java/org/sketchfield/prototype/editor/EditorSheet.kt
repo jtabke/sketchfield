@@ -171,6 +171,9 @@ internal class EditorSheet(context: Context, attrs: AttributeSet) : FrameLayout(
     @SuppressLint("ClickableViewAccessibility") // Continuous input; toolbar actions are Buttons.
     override fun onTouchEvent(event: MotionEvent): Boolean {
         if (event.actionMasked == MotionEvent.ACTION_DOWN || event.actionMasked == MotionEvent.ACTION_POINTER_DOWN) {
+            if (Build.VERSION.SDK_INT < 30 && event.actionMasked == MotionEvent.ACTION_DOWN) {
+                requestUnbufferedDispatch(event)
+            }
             onStylusTouchStart?.invoke()
         }
         return fastInk?.touch(event) ?: page.touch(event)

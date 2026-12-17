@@ -31,6 +31,7 @@ import org.sketchfield.core.canvas.PageFrame
 import org.sketchfield.core.canvas.PageFrames
 import org.sketchfield.core.canvas.PageNavigator
 import org.sketchfield.core.canvas.PaperGrid
+import org.sketchfield.core.canvas.SymmetryGuide
 import org.sketchfield.core.canvas.ViewBookmark
 import org.sketchfield.core.canvas.ViewBookmarks
 import org.sketchfield.core.document.DocumentLayer
@@ -53,7 +54,14 @@ open class EditorActivity : Activity() {
     private val app get() = application as EditorApplication
     private val prefs by lazy { EditorPreferences(this) }
     private val trial get() = if (slot == Sheet.ORIGINAL && namedSketch == null) app.editDispatchTrial else null
-    private data class SavedExport(val revision: Long, val sketchId: String?, val region: ViewPng.Region?)
+    private data class SavedExport(
+        val revision: Long,
+        val sketchId: String?,
+        val region: ViewPng.Region?,
+        val entireCanvas: Boolean = false,
+        val transparentBackground: Boolean = false,
+        val includePaperGrid: Boolean = false,
+    )
 
     private var picker = 0
     private var selectedExport: SavedExport? = null
@@ -356,7 +364,14 @@ open class EditorActivity : Activity() {
                         it.getDouble("left", Double.NaN), it.getDouble("top", Double.NaN),
                         it.getDouble("scale", Double.NaN), it.getDouble("angle"))
                 }
-                selectedExport = SavedExport(revision, state.getString("exportEntryId"), region)
+                selectedExport = SavedExport(
+                    revision = revision,
+                    sketchId = state.getString("exportEntryId"),
+                    region = region,
+                    entireCanvas = state.getBoolean("exportEntireCanvas", false),
+                    transparentBackground = state.getBoolean("exportTransparent", false),
+                    includePaperGrid = state.getBoolean("exportIncludeGrid", false),
+                )
             }
         }
         findViewById<View>(R.id.more).setOnClickListener(::showMenu)
@@ -441,9 +456,9 @@ open class EditorActivity : Activity() {
                 }
                 override fun onClearStrokeSelection() = sheet.page.strokeSelection.clearSelection()
                 override fun onExportSaved(revision: Long?) = pick(EXPORT, revision)
-                override fun onExportPng(revision: Long?) = pick(EXPORT_PNG, revision)
-                override fun onExportSvg(revision: Long?) = pick(EXPORT_SVG, revision)
-                override fun onExportPdf(revision: Long?) = pick(EXPORT_PDF, revision)
+                override fun onExportPng(revision: Long?) = promptExportOptions(EXPORT_PNG, revision)
+                override fun onExportSvg(revision: Long?) = promptExportOptions(EXPORT_SVG, revision)
+                override fun onExportPdf(revision: Long?) = promptExportOptions(EXPORT_PDF, revision)
                 override fun onExportFramesPdf(revision: Long?) = pick(EXPORT_FRAMES_PDF, revision)
                 override fun onRestoreCopy() = pick(RESTORE)
                 override fun onOpenRecoveredCopy() =
@@ -656,6 +671,7 @@ open class EditorActivity : Activity() {
             angleSnap = page.angleSnap,
             gridSnap = page.gridSnap,
             rulerVisible = page.ruler.visible,
+            symmetryMode = page.symmetry.mode,
             currentGrid = page.paperGrid,
             bookmarks = bookmarks,
             canAddBookmark = bookmarks.size < ViewBookmarks.MAX_COUNT,
@@ -693,6 +709,19 @@ open class EditorActivity : Activity() {
                     showNotice(R.string.ruler_hint)
                 } else {
                     page.ruler.visible = show
+                }
+                page.redraw()
+                sheet.inkSettingsChanged()
+                updatePageJumpBar()
+            },
+            onSelectSymmetry = { mode ->
+                if (mode != SymmetryGuide.Mode.OFF && page.symmetry.mode != mode) {
+                    page.symmetry.mode = mode
+                    val center = page.captureCenter()
+                    if (center != null) page.symmetry.centerAt(center.x, center.y)
+                    showNotice(R.string.symmetry_hint)
+                } else {
+                    page.symmetry.mode = mode
                 }
                 page.redraw()
                 sheet.inkSettingsChanged()
@@ -1223,6 +1252,40 @@ open class EditorActivity : Activity() {
                 page.eyedropperMode = true
                 showNotice(R.string.eyedropper_active, 3200L)
                 sheet.inkSettingsChanged()
+            },
+            favorites = (0..2).map { prefs.loadFavoriteBrush(it) },
+            onSelectFavorite = { slotIdx ->
+                val fav = prefs.loadFavoriteBrush(slotIdx)
+                if (page.imageSelection.enabled) setImageMode(false)
+                if (page.strokeSelection.enabled) page.strokeSelection.setEnabled(false)
+                sheet.cancelGesture()
+                page.eraseWithNib = false
+                page.partialErase = false
+                page.lineTool = false
+                page.textTool = false
+                page.penStyle = fav.style
+                page.penSize = fav.size
+                page.inkColor = fav.color
+                page.customWidthMultiplier = fav.widthMultiplier
+                page.strokeSmoothing = fav.smoothing
+                page.pressureCurve = fav.pressureCurve
+                prefs.penStyle = fav.style
+                prefs.pressureCurve = fav.pressureCurve
+                saveBrushPreset(fav.style, fav.size, fav.color, fav.widthMultiplier, fav.smoothing)
+                updateInkStrip()
+                sheet.inkSettingsChanged()
+            },
+            onSaveFavorite = { slotIdx ->
+                val current = EditorPreferences.FavoriteBrush(
+                    style = page.penStyle,
+                    size = page.penSize,
+                    color = page.inkColor,
+                    widthMultiplier = page.customWidthMultiplier,
+                    smoothing = page.strokeSmoothing,
+                    pressureCurve = page.pressureCurve,
+                )
+                prefs.saveFavoriteBrush(slotIdx, current)
+                showNotice(getString(R.string.editor_brush_preset_saved, slotIdx + 1))
             })
     }
 
@@ -1721,8 +1784,32 @@ open class EditorActivity : Activity() {
         } else toolbar.showNibTool(page.eraseWithNib, page.lineTool, page.partialErase, page.strokeSelection.enabled)
     }
 
+    private fun promptExportOptions(request: Int, revision: Long?) {
+        val editor = attachment ?: return
+        if (picker != 0 || app.backups.busy) return
+        if (revision == null || editor.status != Status.SAVED || editor.document?.revision != revision) {
+            app.backups.report(getString(R.string.export_changed))
+            return
+        }
+        val titleRes = when (request) {
+            EXPORT_PNG -> R.string.export_options_png
+            EXPORT_SVG -> R.string.export_options_svg
+            else -> R.string.export_options_pdf
+        }
+        EditorDialogs.showExportOptionsDialog(
+            context = this,
+            title = getString(titleRes),
+            allowTransparency = request == EXPORT_PNG || request == EXPORT_SVG,
+            hasPaperGrid = sheet.page.paperGrid != PaperGrid.NONE,
+            defaultEntireCanvas = request == EXPORT_SVG,
+            onMenuVisibility = sheet::menuVisible,
+        ) { choices ->
+            pick(request, revision, choices)
+        }
+    }
+
     @Suppress("DEPRECATION") // Framework-only Activity, no Activity Result library in this APK.
-    private fun pick(request: Int, revision: Long? = null) {
+    private fun pick(request: Int, revision: Long? = null, exportChoices: EditorDialogs.ExportChoices? = null) {
         val editor = attachment ?: return
         if (picker != 0 || app.backups.busy) return
         val sketch = namedSketch
@@ -1731,13 +1818,22 @@ open class EditorActivity : Activity() {
                 if (revision == null || editor.status != Status.SAVED || editor.document?.revision != revision) {
                     app.backups.report(getString(R.string.export_changed)); return
                 }
-                val region = if (request == EXPORT_PNG || request == EXPORT_PDF) {
+                val needsViewRegion = request == EXPORT_PNG || request == EXPORT_PDF ||
+                    (request == EXPORT_SVG && exportChoices?.entireCanvas == false)
+                val region = if (needsViewRegion) {
                     if (sketch == null) return
                     sheet.page.captureView() ?: run {
                         app.backups.report(getString(R.string.png_region_unavailable)); return
                     }
                 } else null
-                selectedExport = SavedExport(revision, sketch?.id?.toString(), region)
+                selectedExport = SavedExport(
+                    revision = revision,
+                    sketchId = sketch?.id?.toString(),
+                    region = region,
+                    entireCanvas = exportChoices?.entireCanvas ?: (request == EXPORT_SVG),
+                    transparentBackground = exportChoices?.transparentBackground ?: false,
+                    includePaperGrid = exportChoices?.includePaperGrid ?: false,
+                )
                 when (request) {
                     EXPORT_PNG -> DocumentBackups.createPngPicker(revision)
                     EXPORT_SVG -> DocumentBackups.createSvgPicker(revision)
@@ -1792,6 +1888,9 @@ open class EditorActivity : Activity() {
         selectedExport?.let { selection ->
             outState.putLong("exportRevision", selection.revision)
             outState.putString("exportEntryId", selection.sketchId)
+            outState.putBoolean("exportEntireCanvas", selection.entireCanvas)
+            outState.putBoolean("exportTransparent", selection.transparentBackground)
+            outState.putBoolean("exportIncludeGrid", selection.includePaperGrid)
             selection.region?.let { region ->
                 outState.putBundle("exportRegion", Bundle().apply {
                     putInt("width", region.width)
@@ -1841,18 +1940,53 @@ open class EditorActivity : Activity() {
         when {
             resultCode == RESULT_CANCELED -> app.backups.report(getString(R.string.picker_canceled))
             resultCode != RESULT_OK || uri == null -> app.backups.report(getString(R.string.picker_failed))
-            requestCode == EXPORT_PNG && selection?.region != null && sketch != null &&
+            requestCode == EXPORT_PNG && selection != null && sketch != null &&
                 selection.sketchId == sketch.id.toString() ->
-                app.backups.exportView(sketch, selection.revision, selection.region, uri)
+                app.backups.exportView(
+                    entry = sketch,
+                    revision = selection.revision,
+                    region = selection.region,
+                    uri = uri,
+                    entireCanvas = selection.entireCanvas,
+                    transparentBackground = selection.transparentBackground,
+                    paperGrid = if (selection.includePaperGrid) sheet.page.paperGrid else PaperGrid.NONE,
+                )
             requestCode == EXPORT_SVG && selection != null && sketch != null &&
+                selection.sketchId == sketch.id.toString() -> {
+                val customBounds = if (!selection.entireCanvas && selection.region != null) {
+                    val r = selection.region
+                    val cam = org.sketchfield.core.canvas.Viewport(r.left, r.top, r.scale, r.angle)
+                    val b = cam.worldBounds(0.0, 0.0, r.width.toDouble(), r.height.toDouble())
+                    org.sketchfield.core.ink.InkBounds.of(b.left, b.top, b.right, b.bottom)
+                } else null
+                app.backups.exportSvg(
+                    entry = sketch,
+                    revision = selection.revision,
+                    uri = uri,
+                    transparentBackground = selection.transparentBackground,
+                    paperGrid = if (selection.includePaperGrid) sheet.page.paperGrid else PaperGrid.NONE,
+                    customBounds = customBounds,
+                )
+            }
+            requestCode == EXPORT_PDF && selection != null && sketch != null &&
                 selection.sketchId == sketch.id.toString() ->
-                app.backups.exportSvg(sketch, selection.revision, uri)
-            requestCode == EXPORT_PDF && selection?.region != null && sketch != null &&
-                selection.sketchId == sketch.id.toString() ->
-                app.backups.exportViewPdf(sketch, selection.revision, selection.region, uri)
+                app.backups.exportViewPdf(
+                    entry = sketch,
+                    revision = selection.revision,
+                    region = selection.region,
+                    uri = uri,
+                    entireCanvas = selection.entireCanvas,
+                    paperGrid = if (selection.includePaperGrid) sheet.page.paperGrid else PaperGrid.NONE,
+                )
             requestCode == EXPORT_FRAMES_PDF && selection != null && sketch != null &&
                 selection.sketchId == sketch.id.toString() ->
-                app.backups.exportFramesPdf(sketch, selection.revision, app.sketchbook.pageFrames(sketch), uri)
+                app.backups.exportFramesPdf(
+                    entry = sketch,
+                    revision = selection.revision,
+                    frames = app.sketchbook.pageFrames(sketch),
+                    uri = uri,
+                    paperGrid = if (selection.includePaperGrid) sheet.page.paperGrid else PaperGrid.NONE,
+                )
             requestCode == EXPORT && selection != null && selection.sketchId == sketch?.id?.toString() -> {
                 // A named export must still belong to this Activity's immutable entry after recreation.
                 if (sketch == null) app.backups.export(slot, selection.revision, uri)

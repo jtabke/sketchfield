@@ -62,7 +62,7 @@ internal class SceneBackingCache(private val sheet: EditorSheet) {
         val doc = page.document ?: return null
         if (!page.topDraft || page.isNavigating || page.hasPenContact || page.hasEraser ||
             page.imageSelection.enabled || page.strokeSelection.enabled ||
-            page.selectedTextId != null || page.ruler.visible) return null
+            page.selectedTextId != null || page.ruler.visible || page.symmetry.active) return null
         val topLayer = doc.layers.lastOrNull { it.visible } ?: return null
         if (topLayer.opacity < 1f) return null
         return doc

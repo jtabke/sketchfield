@@ -7,8 +7,10 @@ import java.io.IOException
 import java.io.InputStream
 import java.io.OutputStream
 import kotlin.math.roundToInt
+import org.sketchfield.core.canvas.PaperGrid
 import org.sketchfield.core.canvas.Viewport
 import org.sketchfield.core.document.StrokeDocument
+import org.sketchfield.core.ink.InkBounds
 import org.sketchfield.prototype.backup.PortableBackup
 
 /** Render committed content on the transfer worker, with no dependency on a live pane. */
@@ -26,6 +28,27 @@ internal object ViewPng {
             val h = (height * shrink).roundToInt()
             return if (w > 0 && h > 0) w to h else null
         }
+
+        companion object {
+            /** Build a crisp unrotated Region fitting the entire visible content of [snapshot]. */
+            fun forEntireCanvas(snapshot: StrokeDocument.Snapshot, margin: Double = 32.0): Region? {
+                val visibleIds = snapshot.layers.filter { it.visible }.mapTo(HashSet()) { it.id }
+                var acc: InkBounds? = null
+                for (s in snapshot.visibleStrokes()) acc = acc?.union(s.inkBounds) ?: s.inkBounds
+                for (img in snapshot.images) if (img.layerId in visibleIds) {
+                    val ib = InkBounds.of(img.bounds.left, img.bounds.top, img.bounds.right, img.bounds.bottom)
+                    acc = acc?.union(ib) ?: ib
+                }
+                for (txt in snapshot.texts) if (txt.layerId in visibleIds) acc = acc?.union(txt.inkBounds) ?: txt.inkBounds
+                val b = acc ?: return null
+                val worldW = (b.right - b.left + margin * 2.0).coerceAtLeast(1.0)
+                val worldH = (b.bottom - b.top + margin * 2.0).coerceAtLeast(1.0)
+                val scale = (MAX_EDGE.toDouble() / maxOf(worldW, worldH)).coerceIn(0.125, 4.0)
+                val pxW = (worldW * scale).roundToInt().coerceIn(1, MAX_EDGE)
+                val pxH = (worldH * scale).roundToInt().coerceIn(1, MAX_EDGE)
+                return Region(pxW, pxH, b.left - margin, b.top - margin, scale, 0.0)
+            }
+        }
     }
 
     fun write(
@@ -33,6 +56,8 @@ internal object ViewPng {
         snapshot: StrokeDocument.Snapshot,
         readCreated: () -> InputStream,
         writeCreated: () -> OutputStream,
+        transparentBackground: Boolean = false,
+        paperGrid: PaperGrid = PaperGrid.NONE,
     ) {
         val (width, height) = region.outputSize() ?: throw UnusableRegion()
         val camera = try {
@@ -49,11 +74,14 @@ internal object ViewPng {
         try {
             val bitmap = Bitmap.createBitmap(width, height, Bitmap.Config.ARGB_8888, false)
             try {
-                bitmap.eraseColor(Color.WHITE)
+                bitmap.eraseColor(if (transparentBackground) Color.TRANSPARENT else Color.WHITE)
                 val canvas = Canvas(bitmap)
                 // Map the entire sheet rectangle onto the raster, to the nearest output pixel.
                 canvas.scale(width.toFloat() / region.width, height.toFloat() / region.height)
                 canvas.clipRect(0f, 0f, region.width.toFloat(), region.height.toFloat())
+                if (paperGrid != PaperGrid.NONE) {
+                    CanvasGrid(camera).draw(canvas, paperGrid)
+                }
                 val pen = CanvasPen(camera)
                 val raster = CanvasImages(camera)
                 val texts = CanvasTexts(camera)

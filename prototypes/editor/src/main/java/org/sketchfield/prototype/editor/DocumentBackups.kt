@@ -6,7 +6,9 @@ import android.net.Uri
 import android.os.Handler
 import android.os.Looper
 import android.widget.Toast
+import org.sketchfield.core.canvas.PaperGrid
 import org.sketchfield.core.document.StrokeDocument
+import org.sketchfield.core.ink.InkBounds
 import org.sketchfield.core.ink.SvgExport
 import org.sketchfield.prototype.backup.PortableBackup
 import org.sketchfield.prototype.checkpoint.Draft0
@@ -45,31 +47,68 @@ internal class DocumentBackups(private val app: EditorApplication) {
         return app.getString(R.string.export_ok, snapshot.revision)
     }
 
-    fun exportView(entry: Sketchbook.Entry, revision: Long, region: ViewPng.Region, uri: Uri) {
+    fun exportView(
+        entry: Sketchbook.Entry,
+        revision: Long,
+        region: ViewPng.Region?,
+        uri: Uri,
+        entireCanvas: Boolean = false,
+        transparentBackground: Boolean = false,
+        paperGrid: PaperGrid = PaperGrid.NONE,
+    ) {
         captureAndTransfer(entry, revision, uri, R.string.png_export_failed) { snapshot ->
-            ViewPng.write(region, snapshot, { read(uri) }, { write(uri) })
+            val target = if (entireCanvas) ViewPng.Region.forEntireCanvas(snapshot) ?: region else region
+            if (target == null) throw ViewPng.UnusableRegion()
+            ViewPng.write(target, snapshot, { read(uri) }, { write(uri) }, transparentBackground, paperGrid)
             app.getString(R.string.png_export_ok, snapshot.revision)
         }
     }
 
-    fun exportSvg(entry: Sketchbook.Entry, revision: Long, uri: Uri) {
+    fun exportSvg(
+        entry: Sketchbook.Entry,
+        revision: Long,
+        uri: Uri,
+        transparentBackground: Boolean = false,
+        paperGrid: PaperGrid = PaperGrid.NONE,
+        customBounds: InkBounds? = null,
+    ) {
         captureAndTransfer(entry, revision, uri, R.string.svg_export_failed) { snapshot ->
             if (read(uri).use { it.read() } != -1) throw PortableBackup.NotEmpty()
-            write(uri).bufferedWriter(Charsets.UTF_8).use { writer -> SvgExport.write(snapshot, writer) }
+            val options = SvgExport.Options(
+                transparentBackground = transparentBackground,
+                paperGrid = paperGrid,
+                customBounds = customBounds,
+            )
+            write(uri).bufferedWriter(Charsets.UTF_8).use { writer -> SvgExport.write(snapshot, writer, options) }
             app.getString(R.string.svg_export_ok, snapshot.revision)
         }
     }
 
-    fun exportViewPdf(entry: Sketchbook.Entry, revision: Long, region: ViewPng.Region, uri: Uri) {
+    fun exportViewPdf(
+        entry: Sketchbook.Entry,
+        revision: Long,
+        region: ViewPng.Region?,
+        uri: Uri,
+        entireCanvas: Boolean = false,
+        paperGrid: PaperGrid = PaperGrid.NONE,
+    ) {
         captureAndTransfer(entry, revision, uri, R.string.pdf_export_failed) { snapshot ->
-            ViewPdf.write(region, snapshot, { read(uri) }, { write(uri) })
+            val target = if (entireCanvas) ViewPng.Region.forEntireCanvas(snapshot) ?: region else region
+            if (target == null) throw ViewPng.UnusableRegion()
+            ViewPdf.write(target, snapshot, { read(uri) }, { write(uri) }, paperGrid)
             app.getString(R.string.pdf_export_ok, snapshot.revision)
         }
     }
 
-    fun exportFramesPdf(entry: Sketchbook.Entry, revision: Long, frames: List<org.sketchfield.core.canvas.PageFrame>, uri: Uri) {
+    fun exportFramesPdf(
+        entry: Sketchbook.Entry,
+        revision: Long,
+        frames: List<org.sketchfield.core.canvas.PageFrame>,
+        uri: Uri,
+        paperGrid: PaperGrid = PaperGrid.NONE,
+    ) {
         captureAndTransfer(entry, revision, uri, R.string.pdf_export_failed) { snapshot ->
-            ViewPdf.writeFrames(frames, snapshot, { read(uri) }, { write(uri) })
+            ViewPdf.writeFrames(frames, snapshot, { read(uri) }, { write(uri) }, paperGrid)
             app.getString(R.string.pdf_frames_export_ok, frames.size)
         }
     }

@@ -319,16 +319,23 @@ internal class StrokeSelection(
                 if (hadSelection) onSelectionChanged?.invoke()
                 if (!firmwareLassoActive() || hadSelection) redraw()
             } else {
-                // Finger tapped outside the current box: switch directly to another tapped stroke/group, or dismiss.
+                // Finger tapped outside the current box: add tapped stroke/group into selection (multi-select), or dismiss on empty space.
                 val hits = if (tool == MotionEvent.TOOL_TYPE_FINGER) {
                     LassoSelection.select(doc, listOf(StrokeSample(wx, wy, event.eventTime, 0.5f)),
                         camera.worldLength(18.0 * density))
                 } else emptySet()
                 if (hits.isNotEmpty()) {
-                    selectedIds.clear()
-                    selectedIds.addAll(hits)
-                    onSelectionChanged?.invoke()
-                    redraw()
+                    if (selectedIds.containsAll(hits)) {
+                        selectedIds.removeAll(hits)
+                    } else {
+                        selectedIds.addAll(hits)
+                    }
+                    if (selectedIds.isEmpty()) {
+                        clearSelection()
+                    } else {
+                        onSelectionChanged?.invoke()
+                        redraw()
+                    }
                 } else {
                     clearSelection()
                 }

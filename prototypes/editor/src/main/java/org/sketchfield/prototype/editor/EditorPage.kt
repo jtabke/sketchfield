@@ -22,6 +22,7 @@ import org.sketchfield.core.canvas.OffscreenCompass
 import org.sketchfield.core.canvas.PageFrame
 import org.sketchfield.core.canvas.PaperGrid
 import org.sketchfield.core.canvas.RulerGuide
+import org.sketchfield.core.canvas.SymmetryGuide
 import org.sketchfield.core.geometry.LassoSelection
 import org.sketchfield.core.ink.AnchorPoint
 import org.sketchfield.core.ink.DiagramShapes
@@ -29,6 +30,7 @@ import org.sketchfield.core.ink.InkColorMapper
 import org.sketchfield.core.ink.ShapeInk
 import org.sketchfield.core.ink.ShapeKind
 import org.sketchfield.core.ink.SmartConnectors
+import org.sketchfield.core.ink.StrokePredictor
 import org.sketchfield.core.ink.BasicPen
 import org.sketchfield.core.canvas.TwoFingerNavigation
 import org.sketchfield.core.canvas.Viewport
@@ -98,6 +100,10 @@ internal class EditorPage(private val view: View, val redraw: () -> Unit) {
     var gridSnap = false
     val ruler = RulerGuide()
     private val canvasRuler = CanvasRuler(camera)
+    val symmetry = SymmetryGuide()
+    private val canvasSymmetry = CanvasSymmetry(camera)
+    private var symmetryDragPointerId = MotionEvent.INVALID_POINTER_ID
+    private var symmetryClosingPointerId = MotionEvent.INVALID_POINTER_ID
     private var rulerLockedEdge = 0
     private var rulerDragMode = 0 // 0=none, 1=single-finger drag, 2=two-finger rotate+drag
     private var rulerClosingPointerId = MotionEvent.INVALID_POINTER_ID
@@ -136,7 +142,7 @@ internal class EditorPage(private val view: View, val redraw: () -> Unit) {
     }
     var textTool = false
     var recognizeShapes = false
-    val needsShapePreview get() = lineTool || recognizeShapes || ruler.visible
+    val needsShapePreview get() = lineTool || recognizeShapes || ruler.visible || symmetry.active
     var onTextTapped: ((existing: DocumentText?, wx: Double, wy: Double) -> Unit)? = null
     var selectedTextId: Long? = null
         private set
@@ -431,6 +437,8 @@ internal class EditorPage(private val view: View, val redraw: () -> Unit) {
         rulerLockedEdge = 0
         rulerDragMode = 0
         rulerClosingPointerId = MotionEvent.INVALID_POINTER_ID
+        symmetryDragPointerId = MotionEvent.INVALID_POINTER_ID
+        symmetryClosingPointerId = MotionEvent.INVALID_POINTER_ID
         rulerP0Id = MotionEvent.INVALID_POINTER_ID
         rulerP1Id = MotionEvent.INVALID_POINTER_ID
         if (!keepTap) {
@@ -502,6 +510,9 @@ internal class EditorPage(private val view: View, val redraw: () -> Unit) {
             return handleTextToolTouch(event, doc)
         }
         if (ruler.visible && handleRulerFingerTouch(event)) {
+            return true
+        }
+        if (symmetry.active && handleSymmetryTouch(event)) {
             return true
         }
         val action = event.actionMasked
@@ -640,13 +651,27 @@ internal class EditorPage(private val view: View, val redraw: () -> Unit) {
                     val fitted = shape
                     when {
                         sweep != null -> sweep.commit()
-                        fitted != null -> document.addRecognizedStroke(live, fitted, draftSize, draftStyle, draftColor, draftWidthScale)
+                        fitted != null -> {
+                            if (symmetry.active) {
+                                document.addStrokeBatch(
+                                    listOf(fitted, symmetry.mirrorSamples(fitted)),
+                                    draftSize, draftStyle, draftColor, widthScale = draftWidthScale,
+                                )
+                            } else {
+                                document.addRecognizedStroke(live, fitted, draftSize, draftStyle, draftColor, draftWidthScale)
+                            }
+                        }
                         else -> {
                             val rawDraft = draft()
                             val committed = if (!drawingLine && rulerLockedEdge == 0 && strokeSmoothing > 0.01f && rawDraft.size >= 4) {
                                 StrokeStabilizer.smooth(rawDraft, strokeSmoothing)
                             } else rawDraft
-                            if (drawingLine && shapeFilled && !shapeKind.isDirectional && live.size >= 2) {
+                            if (symmetry.active) {
+                                document.addStrokeBatch(
+                                    listOf(committed, symmetry.mirrorSamples(committed)),
+                                    draftSize, draftStyle, draftColor, widthScale = draftWidthScale,
+                                )
+                            } else if (drawingLine && shapeFilled && !shapeKind.isDirectional && live.size >= 2) {
                                 val fillPts = SmartConnectors.generateShapeFill(shapeKind, live.first(), live.last())
                                 if (fillPts.size >= 2) {
                                     val fillStroke = document.addStroke(fillPts, PenSize.MEDIUM, InkStyle.HIGHLIGHTER, draftColor)
@@ -694,7 +719,7 @@ internal class EditorPage(private val view: View, val redraw: () -> Unit) {
                 if (replacing) {
                     val bounds = checkNotNull(draftBounds())
                     repaint(previous?.union(bounds) ?: bounds)
-                } else if (!drawingLine && shape == null && canRepairDraft()) {
+                } else if (!drawingLine && shape == null && !symmetry.active && canRepairDraft()) {
                     // The prefix didn't change. Include its last point for the joining segment.
                     repaint(BasicPen.bounds(live.subList(maxOf(0, start - 1), live.size), draftSize, draftStyle, draftWidthScale))
                 } else redraw()
@@ -1087,6 +1112,63 @@ internal class EditorPage(private val view: View, val redraw: () -> Unit) {
             }
         }
         return rulerDragMode != 0
+    }
+
+    /** Handle 1-tap `×` close (finger or stylus) and 1-finger drag of the Symmetry axis handle pill. */
+    private fun handleSymmetryTouch(event: MotionEvent): Boolean {
+        if (hasPenContact) return false
+        val action = event.actionMasked
+        val (cx, cy) = canvasSymmetry.closeCenter(symmetry, view.width, view.height)
+        if (symmetryClosingPointerId != MotionEvent.INVALID_POINTER_ID) {
+            when (action) {
+                MotionEvent.ACTION_UP, MotionEvent.ACTION_POINTER_UP -> {
+                    val idx = event.actionIndex
+                    if (event.getPointerId(idx) == symmetryClosingPointerId) {
+                        val hit = symmetry.hitTestPoint(event.getX(idx).toDouble(), event.getY(idx).toDouble(), cx.toDouble(), cy.toDouble(), 38.0)
+                        symmetryClosingPointerId = MotionEvent.INVALID_POINTER_ID
+                        if (hit) {
+                            symmetry.mode = SymmetryGuide.Mode.OFF
+                            onToolModeChanged?.invoke()
+                            redraw()
+                        }
+                    }
+                }
+                MotionEvent.ACTION_CANCEL -> symmetryClosingPointerId = MotionEvent.INVALID_POINTER_ID
+            }
+            return true
+        }
+        if (action == MotionEvent.ACTION_DOWN &&
+            symmetry.hitTestPoint(event.getX(0).toDouble(), event.getY(0).toDouble(), cx.toDouble(), cy.toDouble(), 30.0)) {
+            symmetryClosingPointerId = event.getPointerId(0)
+            return true
+        }
+        if (symmetryDragPointerId != MotionEvent.INVALID_POINTER_ID) {
+            when (action) {
+                MotionEvent.ACTION_MOVE -> {
+                    val idx = event.findPointerIndex(symmetryDragPointerId)
+                    if (idx >= 0) {
+                        val wx = camera.worldX(event.getX(idx).toDouble(), event.getY(idx).toDouble())
+                        val wy = camera.worldY(event.getY(idx).toDouble(), event.getX(idx).toDouble())
+                        symmetry.centerAt(wx, wy)
+                        redraw()
+                    }
+                }
+                MotionEvent.ACTION_UP, MotionEvent.ACTION_POINTER_UP, MotionEvent.ACTION_CANCEL -> {
+                    if (action == MotionEvent.ACTION_CANCEL || event.getPointerId(event.actionIndex) == symmetryDragPointerId) {
+                        symmetryDragPointerId = MotionEvent.INVALID_POINTER_ID
+                    }
+                }
+            }
+            return true
+        }
+        if (action == MotionEvent.ACTION_DOWN && event.getToolType(0) == MotionEvent.TOOL_TYPE_FINGER) {
+            val (hx, hy) = canvasSymmetry.handleCenter(symmetry, view.width, view.height)
+            if (symmetry.hitTestPoint(event.getX(0).toDouble(), event.getY(0).toDouble(), hx.toDouble(), hy.toDouble(), 34.0)) {
+                symmetryDragPointerId = event.getPointerId(0)
+                return true
+            }
+        }
+        return false
     }
 
     // Null discards a malformed contact; never commit a partial stroke or bridge an invalid sweep.
@@ -1482,7 +1564,11 @@ internal class EditorPage(private val view: View, val redraw: () -> Unit) {
                         }
                         if (textRows.isNotEmpty()) texts.draw(canvas, textRows, layer.id)
                         if (layerHasDraft) {
-                            pen.draw(canvas, draft(), draftSize, style = draftStyle, color = draftColor, widthScale = draftWidthScale)
+                            val d = draft()
+                            pen.draw(canvas, d, draftSize, style = draftStyle, color = draftColor, widthScale = draftWidthScale)
+                            if (symmetry.active) {
+                                pen.draw(canvas, symmetry.mirrorSamples(d), draftSize, style = draftStyle, color = draftColor, widthScale = draftWidthScale)
+                            }
                             pendingDraft = false
                         }
                     } finally {
@@ -1508,8 +1594,21 @@ internal class EditorPage(private val view: View, val redraw: () -> Unit) {
             pendingDraft
         }
         if (stillPending) {
-            val cached = hasTranslucentDraft && drawTranslucentDraft(canvas)
-            if (!cached) pen.draw(canvas, draft(), draftSize, style = draftStyle, color = draftColor, widthScale = draftWidthScale)
+            val cached = !symmetry.active && hasTranslucentDraft && drawTranslucentDraft(canvas)
+            if (!cached) {
+                val d = draft()
+                pen.draw(canvas, d, draftSize, style = draftStyle, color = draftColor, widthScale = draftWidthScale)
+                if (!drawingLine && shape == null && !symmetry.active && !ruler.visible && hasPenContact && d.size >= 3) {
+                    val maxJump = camera.worldLength(22.0 * view.resources.displayMetrics.density)
+                    val pred = StrokePredictor.predictNext(d, maxJump)
+                    if (pred != null) {
+                        pen.draw(canvas, listOf(d.last(), pred), draftSize, style = draftStyle, color = draftColor, widthScale = draftWidthScale)
+                    }
+                }
+                if (symmetry.active) {
+                    pen.draw(canvas, symmetry.mirrorSamples(d), draftSize, style = draftStyle, color = draftColor, widthScale = draftWidthScale)
+                }
+            }
             if (drawingLine && live.size >= 2) {
                 drawLineReadoutBadge(canvas)
                 snappedAnchor?.let { a ->
@@ -1522,6 +1621,7 @@ internal class EditorPage(private val view: View, val redraw: () -> Unit) {
         if (imageSelection.enabled) imageSelection.draw(canvas, document)
         if (strokeSelection.enabled) strokeSelection.draw(canvas, document)
         if (selectedTextId != null) drawSelectedTextFrame(canvas, document)
+        if (symmetry.active) canvasSymmetry.draw(canvas, symmetry, view.width, view.height)
         if (ruler.visible) canvasRuler.draw(canvas, ruler)
     }
 

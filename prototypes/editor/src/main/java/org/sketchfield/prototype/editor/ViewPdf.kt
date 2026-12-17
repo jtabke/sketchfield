@@ -8,6 +8,7 @@ import java.io.InputStream
 import java.io.OutputStream
 import kotlin.math.roundToInt
 import org.sketchfield.core.canvas.PageFrame
+import org.sketchfield.core.canvas.PaperGrid
 import org.sketchfield.core.canvas.Viewport
 import org.sketchfield.core.document.StrokeDocument
 import org.sketchfield.prototype.backup.PortableBackup
@@ -22,6 +23,7 @@ internal object ViewPdf {
         snapshot: StrokeDocument.Snapshot,
         readCreated: () -> InputStream,
         writeCreated: () -> OutputStream,
+        paperGrid: PaperGrid = PaperGrid.NONE,
     ) {
         if (region.width <= 0 || region.height <= 0) throw ViewPng.UnusableRegion()
         val camera = try {
@@ -36,7 +38,7 @@ internal object ViewPdf {
         val pdf = PdfDocument()
         try {
             val page = pdf.startPage(PdfDocument.PageInfo.Builder(pageWidth, pageHeight, 1).create())
-            renderRegion(page.canvas, camera, region.width.toDouble(), region.height.toDouble(), pageWidth, pageHeight, snapshot)
+            renderRegion(page.canvas, camera, region.width.toDouble(), region.height.toDouble(), pageWidth, pageHeight, snapshot, paperGrid)
             pdf.finishPage(page)
             if (readCreated().use { it.read() } != -1) throw PortableBackup.NotEmpty()
             writeCreated().use { pdf.writeTo(it) }
@@ -53,6 +55,7 @@ internal object ViewPdf {
         snapshot: StrokeDocument.Snapshot,
         readCreated: () -> InputStream,
         writeCreated: () -> OutputStream,
+        paperGrid: PaperGrid = PaperGrid.NONE,
     ) {
         if (frames.isEmpty()) throw ViewPng.UnusableRegion()
         val pdf = PdfDocument()
@@ -63,7 +66,7 @@ internal object ViewPdf {
                 val pageWidth = (frame.width * shrink).roundToInt().coerceAtLeast(1)
                 val pageHeight = (frame.height * shrink).roundToInt().coerceAtLeast(1)
                 val page = pdf.startPage(PdfDocument.PageInfo.Builder(pageWidth, pageHeight, idx + 1).create())
-                renderRegion(page.canvas, camera, frame.width, frame.height, pageWidth, pageHeight, snapshot)
+                renderRegion(page.canvas, camera, frame.width, frame.height, pageWidth, pageHeight, snapshot, paperGrid)
                 pdf.finishPage(page)
             }
             if (readCreated().use { it.read() } != -1) throw PortableBackup.NotEmpty()
@@ -83,6 +86,7 @@ internal object ViewPdf {
         pageWidth: Int,
         pageHeight: Int,
         snapshot: StrokeDocument.Snapshot,
+        paperGrid: PaperGrid = PaperGrid.NONE,
     ) {
         val bounds = camera.worldBounds(0.0, 0.0, regionW, regionH)
         if (!bounds.left.isFinite() || !bounds.top.isFinite() || !bounds.right.isFinite() ||
@@ -92,6 +96,9 @@ internal object ViewPdf {
         canvas.drawColor(Color.WHITE)
         canvas.scale((pageWidth / regionW).toFloat(), (pageHeight / regionH).toFloat())
         canvas.clipRect(0f, 0f, regionW.toFloat(), regionH.toFloat())
+        if (paperGrid != PaperGrid.NONE) {
+            CanvasGrid(camera).draw(canvas, paperGrid)
+        }
         val pen = CanvasPen(camera)
         val raster = CanvasImages(camera)
         val texts = CanvasTexts(camera)

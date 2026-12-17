@@ -238,4 +238,20 @@
     <string name="reference_pin_resize">Resize reference image</string>
     <string name="reference_pin_close">Close reference image</string>
     <string name="reference_pin_failed">Could not load that reference image.</string>
+    <string name="export_options_png">Export PNG</string>
+    <string name="export_options_svg">Export SVG</string>
+    <string name="export_options_pdf">Export PDF</string>
+    <string name="export_scope_heading">Area</string>
+    <string name="export_scope_view">Current view</string>
+    <string name="export_scope_entire">Entire canvas</string>
+    <string name="export_transparent_bg">Transparent background</string>
+    <string name="export_include_grid">Include paper grid</string>
+    <string name="export_continue">Export…</string>
+    <string name="view_symmetry">Symmetry guide</string>
+    <string name="symmetry_off">Off</string>
+    <string name="symmetry_vertical">Vertical</string>
+    <string name="symmetry_horizontal">Horizontal</string>
+    <string name="symmetry_hint">Drag ⇄/⇅ pill to move axis · tap × to close</string>
+    <string name="editor_brush_presets_hint">Presets (long-press to save current)</string>
+    <string name="editor_brush_preset_saved">Saved preset %1$d</string>
 </resources>

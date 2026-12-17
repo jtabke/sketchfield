@@ -15,6 +15,15 @@ internal class EditorPreferences(context: Context) {
 
     data class BrushPreset(val size: PenSize, val color: InkColor, val widthMultiplier: Float, val smoothing: Float = 0f)
 
+    data class FavoriteBrush(
+        val style: InkStyle,
+        val size: PenSize,
+        val color: InkColor,
+        val widthMultiplier: Float,
+        val smoothing: Float,
+        val pressureCurve: PressureCurve,
+    )
+
     var penStyle: InkStyle
         get() {
             val wire = prefs.getInt(PEN_STYLE, InkStyle.PEN.wire)
@@ -114,6 +123,35 @@ internal class EditorPreferences(context: Context) {
         prefs.edit().putInt("${QUICK_COLOR_PREFIX}$slotIndex", color.wire).apply()
     }
 
+    fun loadFavoriteBrush(slotIndex: Int): FavoriteBrush {
+        val fallback = when (slotIndex) {
+            0 -> FavoriteBrush(InkStyle.FINELINER, PenSize.THIN, InkColor.BLACK, 1f, 0f, PressureCurve.LINEAR)
+            1 -> FavoriteBrush(InkStyle.PENCIL, PenSize.MEDIUM, InkColor.GRAY, 1f, 0.2f, PressureCurve.SOFT)
+            else -> FavoriteBrush(InkStyle.HIGHLIGHTER, PenSize.THICK, InkColor.YELLOW, 1f, 0f, PressureCurve.LINEAR)
+        }
+        val prefix = "${FAV_BRUSH_PREFIX}${slotIndex}_"
+        if (!prefs.contains("${prefix}style")) return fallback
+        val style = InkStyle.entries.firstOrNull { it.wire == prefs.getInt("${prefix}style", fallback.style.wire) } ?: fallback.style
+        val size = PenSize.entries.firstOrNull { it.wire == prefs.getInt("${prefix}size", fallback.size.wire) } ?: fallback.size
+        val color = InkColor.entries.firstOrNull { it.wire == prefs.getInt("${prefix}color", fallback.color.wire) } ?: fallback.color
+        val mult = prefs.getFloat("${prefix}mult", fallback.widthMultiplier).coerceIn(0.4f, 3.0f)
+        val smooth = prefs.getFloat("${prefix}smooth", fallback.smoothing).coerceIn(0f, 1f)
+        val curve = PressureCurve.decode(prefs.getInt("${prefix}curve", fallback.pressureCurve.wire))
+        return FavoriteBrush(style, size, color, mult, smooth, curve)
+    }
+
+    fun saveFavoriteBrush(slotIndex: Int, fav: FavoriteBrush) {
+        val prefix = "${FAV_BRUSH_PREFIX}${slotIndex}_"
+        prefs.edit()
+            .putInt("${prefix}style", fav.style.wire)
+            .putInt("${prefix}size", fav.size.wire)
+            .putInt("${prefix}color", fav.color.wire)
+            .putFloat("${prefix}mult", fav.widthMultiplier.coerceIn(0.4f, 3.0f))
+            .putFloat("${prefix}smooth", fav.smoothing.coerceIn(0f, 1f))
+            .putInt("${prefix}curve", fav.pressureCurve.wire)
+            .apply()
+    }
+
     companion object {
         private const val PREFS_NAME = "editor-tools"
         private const val PEN_SIZE = "penSize"
@@ -121,6 +159,7 @@ internal class EditorPreferences(context: Context) {
         private const val PEN_WIDTH_MULT = "penWidthMult"
         private const val INK_COLOR = "inkColor"
         private const val QUICK_COLOR_PREFIX = "quickColor_"
+        private const val FAV_BRUSH_PREFIX = "favBrush_"
         private const val ZOOM_RELATIVE_SIZE = "zoomRelativeSize"
         private const val RAIL_ON_RIGHT = "railOnRight"
         private const val ROTATION_LOCKED = "rotationLocked"

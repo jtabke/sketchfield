@@ -229,7 +229,7 @@ private class DirectPen(private val sheet: EditorSheet, private val selection: D
         val page = sheet.page
         val toolOk = if (forLasso) page.strokeSelection.enabled && !page.imageSelection.enabled && page.document?.canEditActive == true
         else page.topDraft && !page.eraseWithNib && !page.partialErase && !page.lineTool && !page.textTool &&
-            !page.eyedropperMode && !page.ruler.visible && !(page.gridSnap && page.paperGrid != PaperGrid.NONE) &&
+            !page.eyedropperMode && !page.ruler.visible && !page.symmetry.active && !(page.gridSnap && page.paperGrid != PaperGrid.NONE) &&
             (!page.penStyle.isTranslucent || edge?.supportsDryMediaPreview == true)
         return resumed && !menu && host.isAttachedToWindow && host.isShown && host.hasWindowFocus() &&
             host.windowVisibility == View.VISIBLE && host.isLaidOut && !sheet.isLayoutRequested &&

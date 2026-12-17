@@ -307,7 +307,7 @@ private class TouchHelperPen(private val sheet: EditorSheet) : EditorFastInk {
             host.windowVisibility == View.VISIBLE && host.isLaidOut && !sheet.isLayoutRequested &&
             host.width > 0 && host.height > 0 && host.width == sheet.width && host.height == sheet.height &&
             page.topDraft && !page.eraseWithNib && !page.partialErase && !page.lineTool && !page.textTool &&
-            !page.eyedropperMode && !page.recognizeShapes && !page.ruler.visible &&
+            !page.eyedropperMode && !page.recognizeShapes && !page.ruler.visible && !page.symmetry.active &&
             !(page.gridSnap && page.paperGrid != PaperGrid.NONE)
     }
 

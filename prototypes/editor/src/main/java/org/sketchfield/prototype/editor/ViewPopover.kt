@@ -24,6 +24,7 @@ import android.widget.LinearLayout
 import android.widget.ScrollView
 import android.widget.TextView
 import org.sketchfield.core.canvas.PaperGrid
+import org.sketchfield.core.canvas.SymmetryGuide
 import org.sketchfield.core.canvas.ViewBookmark
 import org.sketchfield.core.document.StrokeDocument
 import org.sketchfield.core.ink.InkBounds
@@ -44,6 +45,7 @@ internal class ViewPopover(private val content: FrameLayout, private val visible
         angleSnap: Boolean,
         gridSnap: Boolean = false,
         rulerVisible: Boolean = false,
+        symmetryMode: SymmetryGuide.Mode = SymmetryGuide.Mode.OFF,
         currentGrid: PaperGrid,
         bookmarks: List<ViewBookmark>,
         canAddBookmark: Boolean,
@@ -56,6 +58,7 @@ internal class ViewPopover(private val content: FrameLayout, private val visible
         onToggleAngleSnap: (Boolean) -> Unit,
         onToggleGridSnap: ((Boolean) -> Unit)? = null,
         onToggleRuler: ((Boolean) -> Unit)? = null,
+        onSelectSymmetry: ((SymmetryGuide.Mode) -> Unit)? = null,
         onSelectGrid: (PaperGrid) -> Unit,
         onJumpBookmark: (ViewBookmark) -> Unit,
         onSaveBookmark: () -> Unit,
@@ -178,6 +181,31 @@ internal class ViewPopover(private val content: FrameLayout, private val visible
                     dismiss()
                 },
             ), LinearLayout.LayoutParams(-1, -2))
+        }
+        if (onSelectSymmetry != null) {
+            body.addView(context.sectionHeading(R.string.view_symmetry, semibold, ink),
+                LinearLayout.LayoutParams(-1, -2).apply { topMargin = context.dp(6) })
+            val symRow = LinearLayout(context).apply { orientation = LinearLayout.HORIZONTAL }
+            val modes = listOf(
+                SymmetryGuide.Mode.OFF to R.string.symmetry_off,
+                SymmetryGuide.Mode.VERTICAL to R.string.symmetry_vertical,
+                SymmetryGuide.Mode.HORIZONTAL to R.string.symmetry_horizontal,
+            )
+            modes.forEachIndexed { idx, (mode, labelRes) ->
+                val pill = context.pillButton(context.getText(labelRes), regular, ink).apply {
+                    val active = mode == symmetryMode
+                    isSelected = active
+                    isActivated = active
+                    setOnClickListener {
+                        onSelectSymmetry(mode)
+                        dismiss()
+                    }
+                }
+                symRow.addView(pill, LinearLayout.LayoutParams(0, context.dp(36), 1f).apply {
+                    if (idx < modes.lastIndex) marginEnd = context.dp(6)
+                })
+            }
+            body.addView(symRow, LinearLayout.LayoutParams(-1, -2).apply { topMargin = context.dp(6) })
         }
 
         // 3. Hairline divider.

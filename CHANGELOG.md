@@ -6,6 +6,14 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
 
+## [0.5.0-alpha] - 2026-12-16
+
+### Added
+- **Layer Power Tools (`StrokeDocument.duplicateLayer`, `mergeLayerDown`, `clearLayer`, `LayerPanel`):** Added **Duplicate layer**, **Merge down**, and **Clear layer** to every layer's `⋮` menu — each persisted cleanly through `StrokeDelta` and reversible in a single atomic Undo step.
+- **Canvas Discovery & Minimap Landmarks (`ViewPopover`, `EditorDialogs`, `EditorMenus`):** Added **Find text…** (live search across all visible text labels with 1-tap jump-to-match), **Sketch info…** (stroke/point/layer/image/text/frame counts & revision), and rendered **Page Frames** + **Saved View** diamond pins right inside the interactive Canvas Minimap.
+- **Stroke Z-Order, Dashed/Dotted Lines & Image Tracing Dim (`StrokeDocument.reorderStrokes`, `DiagramShapes.applyDash`, `CanvasImages`):** Added **Bring to front** / **Send to back** on selected strokes, portable **Solid / Dashed / Dotted** line styles for Diagram Shapes and Straightedge Ruler lines (encoded via native contour breaks with zero format change), and a 1-tap **Dim images for tracing (40%)** toggle.
+- **Share-to-Sketchfield, Bulk Multi-Select & Keyboard Shortcuts (`AndroidManifest`, `SketchbookActivity`, `EditorActivity`):** Added Android `ACTION_SEND` support (`image/*` & `application/pdf`) to share external files straight into a new sketch, Sketchbook **Select sketches…** batch Move/Delete mode, and full Bluetooth/folio keyboard shortcuts (`Ctrl+Z` / `Ctrl+Shift+Z`, `1–5`, `E`, `L`, `S`, `T`, `R`, `F`, `0`, `Esc`).
+
 ## [0.4.0-alpha] - 2026-12-16
 
 ### Added

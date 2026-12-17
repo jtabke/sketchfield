@@ -1,0 +1,4 @@
+• Layer Power Tools: Duplicate layer, Merge down, and Clear layer — each in 1 atomic Undo step
+• Canvas Discovery: Find text on canvas (search & jump to any label), Page Frames & Saved View pins on the Canvas Minimap, and Sketch Info sheet
+• Selection & Drafting: Bring to front / Send to back stroke Z-order, Dashed & Dotted line styles for Diagram Shapes & Straightedge Ruler, and Dim images for tracing (40%)
+• Daily-Driver Workflow: Share images & PDFs directly to Sketchfield via Android Share, Sketchbook bulk multi-select (batch Move & Delete), and full hardware keyboard shortcuts (Ctrl+Z/Y, 1–5, E, L, S, T, R, F, 0, Esc)

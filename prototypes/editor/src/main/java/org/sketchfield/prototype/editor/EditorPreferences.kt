@@ -2,6 +2,7 @@ package org.sketchfield.prototype.editor
 
 import android.content.Context
 import android.content.SharedPreferences
+import org.sketchfield.core.ink.DashPattern
 import org.sketchfield.core.ink.InkColor
 import org.sketchfield.core.ink.InkStyle
 import org.sketchfield.core.ink.PenSize
@@ -72,6 +73,10 @@ internal class EditorPreferences(context: Context) {
     var shapeFilled: Boolean
         get() = prefs.getBoolean(SHAPE_FILLED, false)
         set(value) { prefs.edit().putBoolean(SHAPE_FILLED, value).apply() }
+
+    var dashPattern: DashPattern
+        get() = DashPattern.decode(prefs.getInt(DASH_PATTERN, DashPattern.SOLID.wire))
+        set(value) { prefs.edit().putInt(DASH_PATTERN, value.wire).apply() }
 
     var eraserRadiusDp: Float
         get() = prefs.getFloat(ERASER_RADIUS_DP, 10f).coerceIn(6f, 40f)
@@ -171,6 +176,7 @@ internal class EditorPreferences(context: Context) {
         private const val SMOOTHING = "smoothing"
         private const val SHAPE_KIND = "shapeKind"
         private const val SHAPE_FILLED = "shapeFilled"
+        private const val DASH_PATTERN = "dashPattern"
         private const val ERASER_RADIUS_DP = "eraserRadiusDp"
     }
 }

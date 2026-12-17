@@ -275,8 +275,21 @@ internal class Sketchbook(private val app: EditorApplication) {
         directory.toFile().deleteRecursively()
     }
 
+    fun deleteMany(entries: List<Entry>, done: (Result<Unit>) -> Unit): Boolean = changeEntry(done) {
+        for (entry in entries) {
+            val directory = publishedDirectory(entry)
+            Files.delete(directory.resolve(entry.storage.titleFile))
+            directory.toFile().deleteRecursively()
+        }
+    }
+
     fun move(entry: Entry, target: UUID?, done: (Result<Unit>) -> Unit) = changeEntry(done) {
         folders().assign(publishedDirectory(entry), target)
+    }
+
+    fun moveMany(entries: List<Entry>, target: UUID?, done: (Result<Unit>) -> Unit): Boolean = changeEntry(done) {
+        val index = folders()
+        for (entry in entries) index.assign(publishedDirectory(entry), target)
     }
 
     // A paused editor can still own a picker, and a transfer can outlive its editor.

@@ -16,6 +16,9 @@
     <string name="layer_selected_name">%1$s, active layer</string>
     <string name="layer_actions">Actions for layer %1$s</string>
     <string name="layer_rename">Rename layer</string>
+    <string name="layer_duplicate">Duplicate layer</string>
+    <string name="layer_merge_down">Merge down</string>
+    <string name="layer_clear">Clear layer</string>
     <string name="layer_up">Move up</string>
     <string name="layer_down">Move down</string>
     <string name="layer_delete">Delete layer</string>

@@ -686,4 +686,130 @@ internal object EditorDialogs {
         )
         dialog.setOnDismissListener { onMenuVisibility(false) }
     }
+
+    fun showFindTextDialog(
+        context: Context,
+        texts: List<DocumentText>,
+        onMenuVisibility: (Boolean) -> Unit,
+        onJumpTo: (DocumentText) -> Unit,
+    ) {
+        val ink = context.getColor(R.color.editor_ink)
+        val muted = context.getColor(R.color.editor_disabled)
+        val container = LinearLayout(context).apply { orientation = LinearLayout.VERTICAL }
+        var dlgRef: android.app.Dialog? = null
+
+        val queryInput = EditText(context).apply {
+            hint = context.getString(R.string.find_text_hint)
+            setTextColor(ink)
+            setHintTextColor(muted)
+            textSize = 15f
+            isSingleLine = true
+            setBackgroundResource(R.drawable.eink_input_background)
+            setPadding(context.dp(12), context.dp(10), context.dp(12), context.dp(10))
+        }
+        container.addView(queryInput, LinearLayout.LayoutParams(-1, -2).apply { bottomMargin = context.dp(10) })
+
+        val resultsList = LinearLayout(context).apply { orientation = LinearLayout.VERTICAL }
+        val scroll = android.widget.ScrollView(context).apply {
+            addView(resultsList, android.view.ViewGroup.LayoutParams(-1, -2))
+        }
+        container.addView(scroll, LinearLayout.LayoutParams(-1, context.dp(240)))
+
+        fun renderMatches(q: String) {
+            resultsList.removeAllViews()
+            val needle = q.trim()
+            val matches = if (needle.isEmpty()) texts else texts.filter { it.text.contains(needle, ignoreCase = true) }
+            if (matches.isEmpty()) {
+                resultsList.addView(TextView(context).apply {
+                    setText(R.string.find_text_no_matches)
+                    textSize = 13.5f
+                    setTextColor(muted)
+                    setPadding(context.dp(4), context.dp(12), context.dp(4), context.dp(12))
+                })
+                return
+            }
+            for (item in matches) {
+                val preview = item.text.replace('\n', ' ').trim().take(60)
+                val row = TextView(context).apply {
+                    text = preview
+                    textSize = 14f
+                    setTextColor(ink)
+                    setBackgroundResource(R.drawable.editor_action_background)
+                    setPadding(context.dp(10), context.dp(10), context.dp(10), context.dp(10))
+                    setOnClickListener {
+                        dlgRef?.dismiss()
+                        onJumpTo(item)
+                    }
+                }
+                resultsList.addView(row, LinearLayout.LayoutParams(-1, -2).apply { bottomMargin = context.dp(4) })
+            }
+        }
+        renderMatches("")
+        queryInput.addTextChangedListener(object : android.text.TextWatcher {
+            override fun beforeTextChanged(s: CharSequence?, start: Int, count: Int, after: Int) = Unit
+            override fun onTextChanged(s: CharSequence?, start: Int, before: Int, count: Int) = Unit
+            override fun afterTextChanged(s: android.text.Editable?) = renderMatches(s?.toString().orEmpty())
+        })
+
+        onMenuVisibility(true)
+        val dialog = EInkDialogs.show(
+            context = context,
+            title = context.getString(R.string.find_text_title),
+            contentView = container,
+            negativeText = context.getString(android.R.string.cancel),
+        )
+        dlgRef = dialog
+        dialog.setOnDismissListener { onMenuVisibility(false) }
+    }
+
+    fun showSketchInfoDialog(
+        context: Context,
+        title: String,
+        doc: org.sketchfield.core.document.StrokeDocument,
+        pageFrameCount: Int,
+        paperGridLabel: CharSequence,
+        onMenuVisibility: (Boolean) -> Unit,
+    ) {
+        val ink = context.getColor(R.color.editor_ink)
+        val muted = context.getColor(R.color.editor_disabled)
+        var totalSamples = 0L
+        for (i in 0 until doc.strokeCount) totalSamples += doc[i].sampleCount
+        val rows = listOf(
+            context.getString(R.string.info_title) to title,
+            context.getString(R.string.info_revision) to "r${doc.revision}",
+            context.getString(R.string.info_strokes) to "${doc.strokeCount} ($totalSamples pts)",
+            context.getString(R.string.info_layers) to doc.layers.size.toString(),
+            context.getString(R.string.info_images) to doc.images.size.toString(),
+            context.getString(R.string.info_texts) to doc.textCount.toString(),
+            context.getString(R.string.info_frames) to pageFrameCount.toString(),
+            context.getString(R.string.info_grid) to paperGridLabel.toString(),
+        )
+        val container = LinearLayout(context).apply { orientation = LinearLayout.VERTICAL }
+        for ((k, v) in rows) {
+            val line = LinearLayout(context).apply {
+                orientation = LinearLayout.HORIZONTAL
+                setPadding(0, context.dp(5), 0, context.dp(5))
+                addView(TextView(context).apply {
+                    text = k
+                    textSize = 13.5f
+                    setTextColor(muted)
+                }, LinearLayout.LayoutParams(0, -2, 1f))
+                addView(TextView(context).apply {
+                    text = v
+                    textSize = 13.5f
+                    setTextColor(ink)
+                    paint.isFakeBoldText = true
+                }, LinearLayout.LayoutParams(-2, -2))
+            }
+            container.addView(line, LinearLayout.LayoutParams(-1, -2))
+        }
+        onMenuVisibility(true)
+        val dialog = EInkDialogs.show(
+            context = context,
+            title = context.getString(R.string.sketch_info_title),
+            contentView = container,
+            positiveText = context.getString(android.R.string.ok),
+        )
+        dialog.setOnDismissListener { onMenuVisibility(false) }
+    }
 }

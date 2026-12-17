@@ -161,6 +161,7 @@ internal class LayerPanel(
     private fun actions(anchor: View, layer: DocumentLayer) {
         val index = stack.indexOfFirst { it.id == layer.id }
         if (index < 0) return
+        val belowUnlocked = index > 0 && !stack[index - 1].locked
         var handle: EInkMenu? = null
         handle = EInkMenu.show(context, anchor, onDismiss = {
             if (rowMenu === handle) rowMenu = null
@@ -170,10 +171,19 @@ internal class LayerPanel(
                     if (isAttachedToWindow) name(R.string.layer_rename, layer.name) { value -> edit { it.renameLayer(layer.id, value) } }
                 }
             }
+            item(R.string.layer_duplicate, iconRes = R.drawable.ic_add, enabled = stack.size < DocumentLayer.LIMIT) {
+                edit { it.duplicateLayer(layer.id) }
+            }
+            item(R.string.layer_merge_down, iconRes = R.drawable.ic_layers, enabled = !layer.locked && belowUnlocked) {
+                edit { it.mergeLayerDown(layer.id) }
+            }
             divider()
             item(R.string.layer_up, iconRes = R.drawable.ic_folder_up, enabled = index < stack.lastIndex) { edit { it.moveLayer(layer.id, 1) } }
             item(R.string.layer_down, iconRes = R.drawable.ic_sort, enabled = index > 0) { edit { it.moveLayer(layer.id, -1) } }
             divider()
+            item(R.string.layer_clear, iconRes = R.drawable.ic_eraser, enabled = !layer.locked, destructive = true) {
+                edit { it.clearLayer(layer.id) }
+            }
             item(R.string.layer_delete, iconRes = R.drawable.ic_trash, enabled = !layer.locked && stack.size > 1, destructive = true) {
                 post {
                     if (isAttachedToWindow) confirmDelete(layer)

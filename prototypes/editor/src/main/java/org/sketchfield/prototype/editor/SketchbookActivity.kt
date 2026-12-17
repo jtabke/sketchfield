@@ -3,6 +3,7 @@ package org.sketchfield.prototype.editor
 import android.app.Activity
 import android.app.Dialog
 import android.content.ActivityNotFoundException
+import android.content.ClipData
 import android.content.Context
 import android.content.Intent
 import android.graphics.drawable.ColorDrawable
@@ -79,6 +80,14 @@ class SketchbookActivity : Activity() {
     private var activeMenu: EInkMenu? = null
     private var pendingRestoreTitle: String? = null
     private var pendingRestoreFolder: UUID? = null
+    private var pendingShareUri: Uri? = null
+    private var pendingShareMime: String? = null
+    private var bulkSelecting = false
+    private val bulkSelected = linkedMapOf<UUID, Sketchbook.Entry>()
+    private lateinit var bulkBar: View
+    private lateinit var bulkCount: TextView
+    private lateinit var bulkMove: View
+    private lateinit var bulkDelete: View
     private var visit = 0
     private var ready = false
     private val onRestoreFinished: () -> Unit = { if (!isFinishing) reload() }
@@ -98,6 +107,12 @@ class SketchbookActivity : Activity() {
         searchBar = findViewById(R.id.sketchbook_search_bar)
         searchInput = findViewById(R.id.sketchbook_query)
         closeSearchButton = findViewById<View>(R.id.sketchbook_close_search).apply { setOnClickListener { closeSearch() } }
+        bulkBar = findViewById(R.id.sketchbook_bulk_bar)
+        bulkCount = findViewById(R.id.sketchbook_bulk_count)
+        bulkMove = findViewById<View>(R.id.sketchbook_bulk_move).apply { setOnClickListener { bulkMoveSelected() } }
+        bulkDelete = findViewById<View>(R.id.sketchbook_bulk_delete).apply { setOnClickListener { confirmBulkDelete() } }
+        findViewById<View>(R.id.sketchbook_bulk_cancel).setOnClickListener { exitBulkSelect() }
+        captureIncomingShare(intent)
         indexMode = findViewById<View>(R.id.sketchbook_index).apply { setOnClickListener { setPreviews(false) } }
         previewsMode = findViewById<View>(R.id.sketchbook_previews).apply { setOnClickListener { setPreviews(true) } }
         list = findViewById(R.id.sketchbook_list)
@@ -183,6 +198,13 @@ class SketchbookActivity : Activity() {
         openMenu(anchor) {
             item(R.string.sketchbook_new_folder, iconRes = R.drawable.ic_folder, enabled = menuReady) {
                 newFolder(folder)
+            }
+            val hasSketches = listing?.rows?.any { it is Sketchbook.Row } == true
+            item(R.string.sketchbook_select_multi, iconRes = R.drawable.ic_lasso, enabled = menuReady && hasSketches && !bulkSelecting) {
+                bulkSelecting = true
+                bulkSelected.clear()
+                updateBulkBar()
+                refreshCurrentList()
             }
             subMenu(R.string.sketchbook_backup_sync, iconRes = R.drawable.ic_export) {
                 item(R.string.sketchbook_export_archive, iconRes = R.drawable.ic_export, enabled = menuReady) {
@@ -441,6 +463,139 @@ class SketchbookActivity : Activity() {
         bindList(value.rows, listAnchor)
         listAnchor = null
         allowActions(true)
+        if (bulkSelecting) {
+            val presentIds = value.rows.filterIsInstance<Sketchbook.Row>().mapTo(HashSet()) { it.entry.id }
+            bulkSelected.keys.retainAll(presentIds)
+            updateBulkBar()
+        }
+        maybeConsumePendingShare()
+    }
+
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        setIntent(intent)
+        captureIncomingShare(intent)
+        if (ready) maybeConsumePendingShare()
+    }
+
+    @Suppress("DEPRECATION")
+    private fun captureIncomingShare(source: Intent?) {
+        if (source?.action != Intent.ACTION_SEND) return
+        val uri = source.getParcelableExtra<Uri>(Intent.EXTRA_STREAM) ?: return
+        val mime = source.type ?: contentResolver.getType(uri) ?: return
+        if (mime.startsWith("image/") || mime == "application/pdf") {
+            pendingShareUri = uri
+            pendingShareMime = mime
+        }
+    }
+
+    private fun maybeConsumePendingShare() {
+        val uri = pendingShareUri ?: return
+        val mime = pendingShareMime ?: return
+        if (!ready || naming != null || isFinishing) return
+        pendingShareUri = null
+        pendingShareMime = null
+        val stamp = SimpleDateFormat("MMM d", Locale.getDefault()).format(Date())
+        val suggested = getString(R.string.sketchbook_share_default_name, stamp)
+            .take(Sketchbook.TITLE_LIMIT).trimEnd { it.isHighSurrogate() || it.isWhitespace() }
+        nameSketch(
+            heading = R.string.sketchbook_share_title,
+            action = R.string.sketchbook_create,
+            initial = suggested,
+            explanation = getText(R.string.sketchbook_share_note),
+        ) { title ->
+            allowActions(false)
+            showStatus(R.string.sketchbook_creating)
+            val current = visit
+            book.create(title, folder, lastPaperTemplate()) { result ->
+                if (current != visit || isFinishing) return@create
+                result.onSuccess { entry ->
+                    listAnchor = captureList(entry.id)
+                    previews.invalidate(entry)
+                    previews.dropWaiting()
+                    openedSketchForSync = true
+                    val launch = NamedEditorActivity.intent(this, entry)
+                        .putExtra(NamedEditorActivity.EXTRA_SHARED_URI, uri.toString())
+                        .putExtra(NamedEditorActivity.EXTRA_SHARED_MIME, mime)
+                        .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                        .apply { clipData = ClipData.newRawUri("shared", uri) }
+                    startActivity(launch)
+                }.onFailure {
+                    showStatus(R.string.sketchbook_home_create_failed)
+                    allowActions(true)
+                }
+            }
+        }
+    }
+
+    private fun exitBulkSelect() {
+        if (!bulkSelecting) return
+        bulkSelecting = false
+        bulkSelected.clear()
+        updateBulkBar()
+        refreshCurrentList()
+    }
+
+    private fun updateBulkBar() {
+        if (!::bulkBar.isInitialized) return
+        if (!bulkSelecting) {
+            bulkBar.visibility = View.GONE
+            return
+        }
+        val count = bulkSelected.size
+        bulkBar.visibility = View.VISIBLE
+        bulkCount.text = getString(R.string.sketchbook_bulk_count, count)
+        bulkMove.isEnabled = count > 0
+        bulkMove.alpha = if (count > 0) 1f else 0.35f
+        bulkDelete.isEnabled = count > 0
+        bulkDelete.alpha = if (count > 0) 1f else 0.35f
+    }
+
+    private fun refreshCurrentList() {
+        (activeList.adapter as? ArrayAdapter<*>)?.notifyDataSetChanged()
+    }
+
+    private fun bulkMoveSelected() {
+        val entries = bulkSelected.values.toList()
+        if (entries.isEmpty()) return
+        val current = listing ?: return
+        val paths = current.folders.keys.map { it to current.path(it) }.sortedBy { it.second }
+        val targets = listOf(null to getString(R.string.sketchbook_root)) + paths
+        val dialog = EInkDialogs.showChoices(
+            context = this,
+            title = getString(R.string.sketchbook_move),
+            items = targets.map { it.second },
+            onSelected = { which ->
+                val dest = targets[which].first
+                exitBulkSelect()
+                changeRow(R.string.sketchbook_moving, R.string.sketchbook_move_failed,
+                    start = { book.moveMany(entries, dest, it) }) { reload() }
+            },
+        )
+        moving = dialog
+        dialog.setOnDismissListener { if (moving === dialog) moving = null }
+    }
+
+    private fun confirmBulkDelete() {
+        val entries = bulkSelected.values.toList()
+        if (entries.isEmpty()) return
+        val dialog = EInkDialogs.show(
+            context = this,
+            title = getString(R.string.sketchbook_bulk_delete_title),
+            message = getString(R.string.sketchbook_bulk_delete_message, entries.size),
+            positiveText = getString(R.string.sketchbook_delete_confirm),
+            onPositive = {
+                exitBulkSelect()
+                changeRow(R.string.sketchbook_deleting, R.string.sketchbook_delete_failed,
+                    start = { book.deleteMany(entries, it) }) {
+                    entries.forEach(previews::invalidate)
+                    reload()
+                }
+            },
+            negativeText = getString(android.R.string.cancel),
+        )
+        moving = dialog
+        dialog.setOnDismissListener { if (moving === dialog) moving = null }
     }
 
     private data class ListAnchor(val key: String?, val position: Int, val offset: Int) {
@@ -722,9 +877,22 @@ class SketchbookActivity : Activity() {
 
         private fun bindSketch(row: View, card: View, image: ImageView, item: Sketchbook.Row) {
             val entry = item.entry
-            fun openIfReady() { if (ready && naming == null && moving == null) open(entry) }
+            val checked = bulkSelecting && entry.id in bulkSelected
+            fun openIfReady() {
+                if (bulkSelecting) {
+                    if (entry.id in bulkSelected) bulkSelected.remove(entry.id) else bulkSelected[entry.id] = entry
+                    updateBulkBar()
+                    notifyDataSetChanged()
+                    return
+                }
+                if (ready && naming == null && moving == null) open(entry)
+            }
             val more = row.findViewById<View>(R.id.sketchbook_row_more)
             fun openSketchMenu(): Boolean {
+                if (bulkSelecting) {
+                    openIfReady()
+                    return true
+                }
                 if (!ready || naming != null || pendingRestoreTitle != null) return false
                 showRowActions(more, item)
                 return true
@@ -766,7 +934,8 @@ class SketchbookActivity : Activity() {
                 }
             }
             row.findViewById<Button>(R.id.sketchbook_open).apply {
-                text = if (item.pinned) getString(R.string.sketchbook_pinned_title, entry.title) else entry.title
+                val baseTitle = if (item.pinned) getString(R.string.sketchbook_pinned_title, entry.title) else entry.title
+                text = if (bulkSelecting) (if (checked) "☑ $baseTitle" else "☐ $baseTitle") else baseTitle
                 typeface = if (gridMode) semibold else regular
                 setCompoundDrawablesRelativeWithIntrinsicBounds(0, 0, 0, 0)
                 val openLabel = getString(
@@ -1248,6 +1417,8 @@ class NamedEditorActivity : EditorActivity() {
         private const val ID = "sketchId"
         private const val TITLE = "sketchTitle"
         private const val STORAGE = "sketchStorage"
+        const val EXTRA_SHARED_URI = "sharedUri"
+        const val EXTRA_SHARED_MIME = "sharedMime"
 
         fun intent(context: Context, entry: Sketchbook.Entry) = Intent(context, NamedEditorActivity::class.java)
             .putExtra(ID, entry.id.toString())

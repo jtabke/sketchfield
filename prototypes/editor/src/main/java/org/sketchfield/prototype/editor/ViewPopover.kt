@@ -23,6 +23,7 @@ import android.widget.ImageView
 import android.widget.LinearLayout
 import android.widget.ScrollView
 import android.widget.TextView
+import org.sketchfield.core.canvas.PageFrame
 import org.sketchfield.core.canvas.PaperGrid
 import org.sketchfield.core.canvas.SymmetryGuide
 import org.sketchfield.core.canvas.ViewBookmark
@@ -33,6 +34,7 @@ import kotlin.math.roundToInt
 /** Canvas view controls anchored to the top zoom badge, with a shield against accidental marks. */
 internal class ViewPopover(private val content: FrameLayout, private val visible: (Boolean) -> Unit) {
     private var overlay: FrameLayout? = null
+    val isOpen: Boolean get() = overlay != null
     private var anchor: View? = null
     private val background get() = content.getChildAt(0)
     private var previousAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_AUTO
@@ -48,6 +50,7 @@ internal class ViewPopover(private val content: FrameLayout, private val visible
         symmetryMode: SymmetryGuide.Mode = SymmetryGuide.Mode.OFF,
         currentGrid: PaperGrid,
         bookmarks: List<ViewBookmark>,
+        pageFrames: List<PageFrame> = emptyList(),
         canAddBookmark: Boolean,
         document: StrokeDocument? = null,
         visibleWorldBounds: (() -> InkBounds?)? = null,
@@ -97,6 +100,8 @@ internal class ViewPopover(private val content: FrameLayout, private val visible
             val minimap = CanvasMinimapView(
                 context = context,
                 document = document,
+                pageFrames = pageFrames,
+                bookmarks = bookmarks,
                 visibleWorldBounds = visibleWorldBounds,
                 emptyLabel = context.getString(R.string.view_minimap_empty),
                 onNavigate = onPanToWorld,
@@ -440,12 +445,29 @@ internal class ViewPopover(private val content: FrameLayout, private val visible
 private class CanvasMinimapView(
     context: Context,
     private val document: StrokeDocument,
+    private val pageFrames: List<PageFrame>,
+    private val bookmarks: List<ViewBookmark>,
     private val visibleWorldBounds: () -> InkBounds?,
     private val emptyLabel: String,
     private val onNavigate: (Double, Double) -> Unit,
 ) : View(context) {
     private val density = resources.displayMetrics.density
     private val pad = 8f * density
+    private val framePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        style = Paint.Style.STROKE
+        color = Color.rgb(64, 64, 64)
+        strokeWidth = 1.2f * density
+        pathEffect = android.graphics.DashPathEffect(floatArrayOf(4f * density, 3f * density), 0f)
+    }
+    private val frameLabelPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        color = Color.rgb(64, 64, 64)
+        textSize = 9f * density
+        isFakeBoldText = true
+    }
+    private val pinPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        style = Paint.Style.FILL
+        color = Color.rgb(23, 23, 23)
+    }
     private val strokePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
         style = Paint.Style.STROKE
         strokeCap = Paint.Cap.ROUND
@@ -521,11 +543,15 @@ private class CanvasMinimapView(
         if (w <= pad * 2f || h <= pad * 2f) return
         val scene = document.sceneBounds()
         val viewport = visibleWorldBounds()
-        val combined = when {
+        var combined = when {
             scene != null && viewport != null -> scene.union(viewport)
             scene != null -> scene
             viewport != null -> viewport
             else -> null
+        }
+        for (f in pageFrames) {
+            val fb = InkBounds.of(f.left, f.top, f.right, f.bottom)
+            combined = combined?.union(fb) ?: fb
         }
         if (combined == null) {
             hasTransform = false
@@ -558,48 +584,72 @@ private class CanvasMinimapView(
         fun toX(wx: Double) = offsetX + ((wx - left) * scale).toFloat()
         fun toY(wy: Double) = offsetY + ((wy - top) * scale).toFloat()
 
-        if (scene == null) {
+        if (scene == null && pageFrames.isEmpty()) {
             val fm = emptyPaint.fontMetrics
             canvas.drawText(emptyLabel, w * 0.5f, h * 0.5f - (fm.ascent + fm.descent) * 0.5f, emptyPaint)
         } else {
-            val visibleLayers = document.layers.filter { it.visible }.mapTo(HashSet()) { it.id }
-            // Render images & text boxes subtly first.
-            for (img in document.images) {
-                if (img.layerId !in visibleLayers) continue
-                val b = img.bounds
-                canvas.drawRect(toX(b.left), toY(b.top), toX(b.right), toY(b.bottom), itemPaint)
+            // Render Page Frames subtly underneath ink so users can tap straight onto any page.
+            pageFrames.forEachIndexed { idx, f ->
+                val fl = toX(f.left)
+                val ft = toY(f.top)
+                val fr = toX(f.right)
+                val fb = toY(f.bottom)
+                canvas.drawRect(fl, ft, fr, fb, framePaint)
+                canvas.drawText("${idx + 1}", fl + 3f * density, ft + 10f * density, frameLabelPaint)
             }
-            for (txt in document.visibleTexts(scene.left, scene.top, scene.right, scene.bottom)) {
-                val b = txt.inkBounds
-                canvas.drawRect(toX(b.left), toY(b.top), toX(b.right), toY(b.bottom), itemPaint)
-            }
-            // Subsample strokes so even dense canvases draw in ~1-2ms.
-            val strokes = document.visibleStrokesIn(scene.left, scene.top, scene.right, scene.bottom)
-            for (stroke in strokes) {
-                val samples = stroke.samples
-                if (samples.isEmpty()) continue
-                val step = (samples.size / 18).coerceAtLeast(1)
-                strokePaint.color = (0xFF shl 24) or stroke.color.rgb
-                path.rewind()
-                var moved = false
-                var i = 0
-                while (i < samples.size) {
-                    val s = samples[i]
-                    val sx = toX(s.x)
-                    val sy = toY(s.y)
-                    if (!moved || (i > 0 && (i - 1) in stroke.breaks)) {
-                        path.moveTo(sx, sy)
-                        moved = true
-                    } else {
-                        path.lineTo(sx, sy)
+            if (scene != null) {
+                val visibleLayers = document.layers.filter { it.visible }.mapTo(HashSet()) { it.id }
+                // Render images & text boxes subtly first.
+                for (img in document.images) {
+                    if (img.layerId !in visibleLayers) continue
+                    val b = img.bounds
+                    canvas.drawRect(toX(b.left), toY(b.top), toX(b.right), toY(b.bottom), itemPaint)
+                }
+                for (txt in document.visibleTexts(scene.left, scene.top, scene.right, scene.bottom)) {
+                    val b = txt.inkBounds
+                    canvas.drawRect(toX(b.left), toY(b.top), toX(b.right), toY(b.bottom), itemPaint)
+                }
+                // Subsample strokes so even dense canvases draw in ~1-2ms.
+                val strokes = document.visibleStrokesIn(scene.left, scene.top, scene.right, scene.bottom)
+                for (stroke in strokes) {
+                    val samples = stroke.samples
+                    if (samples.isEmpty()) continue
+                    val step = (samples.size / 18).coerceAtLeast(1)
+                    strokePaint.color = (0xFF shl 24) or stroke.color.rgb
+                    path.rewind()
+                    var moved = false
+                    var i = 0
+                    while (i < samples.size) {
+                        val s = samples[i]
+                        val sx = toX(s.x)
+                        val sy = toY(s.y)
+                        if (!moved || (i > 0 && (i - 1) in stroke.breaks)) {
+                            path.moveTo(sx, sy)
+                            moved = true
+                        } else {
+                            path.lineTo(sx, sy)
+                        }
+                        i += step
                     }
-                    i += step
+                    val last = samples.last()
+                    if (samples.size > 1 && (samples.size - 2) !in stroke.breaks) {
+                        path.lineTo(toX(last.x), toY(last.y))
+                    }
+                    canvas.drawPath(path, strokePaint)
                 }
-                val last = samples.last()
-                if (samples.size > 1 && (samples.size - 2) !in stroke.breaks) {
-                    path.lineTo(toX(last.x), toY(last.y))
-                }
-                canvas.drawPath(path, strokePaint)
+            }
+            // Render Saved View pins as crisp monochrome diamonds.
+            val rPin = 3.5f * density
+            for (bm in bookmarks) {
+                val bx = toX(bm.center.x).coerceIn(pad, w - pad)
+                val by = toY(bm.center.y).coerceIn(pad, h - pad)
+                path.rewind()
+                path.moveTo(bx, by - rPin)
+                path.lineTo(bx + rPin, by)
+                path.lineTo(bx, by + rPin)
+                path.lineTo(bx - rPin, by)
+                path.close()
+                canvas.drawPath(path, pinPaint)
             }
         }
 

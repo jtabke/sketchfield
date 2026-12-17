@@ -32,6 +32,7 @@ import kotlin.math.sin
 /** Ink settings in the drawing window, with a shield against accidental marks. */
 internal class InkPopover(private val content: FrameLayout, private val visible: (Boolean) -> Unit) {
     private var overlay: FrameLayout? = null
+    val isOpen: Boolean get() = overlay != null
     private var anchor: View? = null
     private val background get() = content.getChildAt(0)
     private var previousAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_AUTO

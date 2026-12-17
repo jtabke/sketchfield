@@ -13,6 +13,7 @@ import android.net.Uri
 import android.os.Bundle
 import android.os.Build
 import android.view.Gravity
+import android.view.KeyEvent
 import android.view.MotionEvent
 import android.view.View
 import android.view.ViewTreeObserver
@@ -40,6 +41,7 @@ import org.sketchfield.core.document.ImageAsset
 import org.sketchfield.core.document.PageLayout
 import org.sketchfield.core.document.StrokeDocument
 import org.sketchfield.core.geometry.AlignDistribute
+import org.sketchfield.core.ink.DashPattern
 import org.sketchfield.core.ink.PenSize
 import org.sketchfield.core.ink.InkStyle
 import org.sketchfield.core.ink.InkColor
@@ -68,6 +70,7 @@ open class EditorActivity : Activity() {
     private var imageLayer = 0L // Retain the requested destination across the picker, never pick another layer.
     private var loadingImage = false
     private var pendingImage: ImageAsset? = null
+    private var sharedImportConsumed = false
     private data class PendingPdfImport(
         val assets: List<ImageAsset>,
         val horizontal: Boolean,
@@ -265,6 +268,7 @@ open class EditorActivity : Activity() {
             }
             sheet.page.onTextTapped = ::showTextLabelDialog
             sheet.page.shapeFilled = prefs.shapeFilled
+            sheet.page.dashPattern = prefs.dashPattern
             sheet.page.eraserRadiusDp = prefs.eraserRadiusDp
             sheet.page.onEyedropperColor = { picked ->
                 if (picked != null) {
@@ -406,6 +410,30 @@ open class EditorActivity : Activity() {
             EditorMenus.buildOverflow(this@EditorActivity, this, params, object : EditorMenus.OverflowCallbacks {
                 override fun onRedo() = history(StrokeDocument::redo)
                 override fun onOverview() = sheet.overview()
+                override fun onFindText() {
+                    val doc = sheet.page.document ?: return
+                    val visibleIds = doc.layers.filter { it.visible }.mapTo(HashSet()) { it.id }
+                    val items = doc.texts().filter { it.layerId in visibleIds }
+                    EditorDialogs.showFindTextDialog(this@EditorActivity, items, sheet::menuVisible) { match ->
+                        val b = match.inkBounds
+                        val pad = maxOf(60.0, (b.right - b.left) * 0.4)
+                        sheet.cancelGesture()
+                        sheet.page.fitWorldRect(b.left - pad, b.top - pad, b.right + pad, b.bottom + pad)
+                    }
+                }
+                override fun onSketchInfo() {
+                    val doc = sheet.page.document ?: return
+                    val title = currentTitle ?: sketch?.title ?: getString(R.string.sketchbook)
+                    val gridLabel = getText(PaperTemplatePicker.descriptionRes(sheet.page.paperGrid, compact = true))
+                    EditorDialogs.showSketchInfoDialog(
+                        context = this@EditorActivity,
+                        title = title,
+                        doc = doc,
+                        pageFrameCount = sheet.page.pageFrames.size,
+                        paperGridLabel = gridLabel,
+                        onMenuVisibility = sheet::menuVisible,
+                    )
+                }
                 override fun onSaveBookmark() { sketch?.let(::promptSaveBookmark) }
                 override fun onRestoreBookmark(bookmark: ViewBookmark) {
                     sheet.cancelGesture()
@@ -438,6 +466,10 @@ open class EditorActivity : Activity() {
                     setImageMode(enable)
                     if (enable) message(R.string.image_edit_help)
                 }
+                override fun onToggleDimImagesForTracing() {
+                    sheet.page.dimImagesForTracing = !sheet.page.dimImagesForTracing
+                    sheet.page.redraw()
+                }
                 override fun onDeleteSelectedImage(id: Long) = history { it.deleteImage(id) }
                 override fun onPasteClipboardStrokes() = pasteFromClipboard()
                 override fun onDuplicateSelectedStrokes(ids: Set<Long>) {
@@ -446,6 +478,8 @@ open class EditorActivity : Activity() {
                     if (copied.isNotEmpty()) sheet.page.strokeSelection.setSelection(copied)
                 }
                 override fun onAlignSelectedStrokes(ids: Set<Long>) = openAlignDistributeDialog(ids)
+                override fun onBringSelectionToFront(ids: Set<Long>) = history { it.reorderStrokes(ids, toFront = true) }
+                override fun onSendSelectionToBack(ids: Set<Long>) = history { it.reorderStrokes(ids, toFront = false) }
                 override fun onRestyleSelectedStrokes(ids: Set<Long>) =
                     history { it.restyleStrokes(ids, color = sheet.page.inkColor, size = sheet.page.penSize) }
                 override fun onMoveSelectionToLayer(ids: Set<Long>, targets: List<org.sketchfield.core.document.DocumentLayer>) =
@@ -674,6 +708,7 @@ open class EditorActivity : Activity() {
             symmetryMode = page.symmetry.mode,
             currentGrid = page.paperGrid,
             bookmarks = bookmarks,
+            pageFrames = page.pageFrames,
             canAddBookmark = bookmarks.size < ViewBookmarks.MAX_COUNT,
             document = page.document,
             visibleWorldBounds = {
@@ -1162,6 +1197,18 @@ open class EditorActivity : Activity() {
             item(R.string.shape_fill_toggle, checked = page.shapeFilled) {
                 page.shapeFilled = !page.shapeFilled
                 prefs.shapeFilled = page.shapeFilled
+            }
+            divider()
+            section(R.string.dash_pattern_title)
+            for ((pat, labelRes) in listOf(
+                DashPattern.SOLID to R.string.dash_solid,
+                DashPattern.DASHED to R.string.dash_dashed,
+                DashPattern.DOTTED to R.string.dash_dotted,
+            )) {
+                item(labelRes, checked = page.dashPattern == pat) {
+                    page.dashPattern = pat
+                    prefs.dashPattern = pat
+                }
             }
             if (page.lineTool) {
                 divider()
@@ -2062,6 +2109,89 @@ open class EditorActivity : Activity() {
             // Session refresh can run inside attach or edit. Finish on the next owner turn.
             findViewById<View>(R.id.sheet).post { finishImageImport(); finishPdfImport() }
         }
+        if (doc != null && !sharedImportConsumed) {
+            val sharedUriStr = intent?.getStringExtra(NamedEditorActivity.EXTRA_SHARED_URI)
+            val sharedMime = intent?.getStringExtra(NamedEditorActivity.EXTRA_SHARED_MIME)
+            if (sharedUriStr != null && sharedMime != null) {
+                sharedImportConsumed = true
+                val uri = Uri.parse(sharedUriStr)
+                if (sharedMime == "application/pdf") {
+                    imageLayer = doc.activeLayerId
+                    loadingImage = true
+                    val activity = WeakReference(this)
+                    PdfPageImport.inspectPageCount(contentResolver, uri) { result ->
+                        activity.get()?.receivePdfCount(uri, result)
+                    }
+                } else if (sharedMime.startsWith("image/")) {
+                    loadImage(uri, doc.activeLayerId, R.string.image_load_failed)
+                }
+            }
+        }
+    }
+
+    override fun onKeyDown(keyCode: Int, event: KeyEvent): Boolean {
+        if (namedSketch == null || activeMenu != null || layerPopup != null ||
+            (::inkPopover.isInitialized && inkPopover.isOpen) ||
+            (::viewPopover.isInitialized && viewPopover.isOpen)) {
+            return super.onKeyDown(keyCode, event)
+        }
+        val ctrl = event.isCtrlPressed || event.isMetaPressed
+        val page = sheet.page
+        if (ctrl && keyCode == KeyEvent.KEYCODE_Z) {
+            if (event.isShiftPressed) history(StrokeDocument::redo) else history(StrokeDocument::undo)
+            return true
+        }
+        if (ctrl && keyCode == KeyEvent.KEYCODE_Y) {
+            history(StrokeDocument::redo)
+            return true
+        }
+        if (!ctrl && !event.isAltPressed) {
+            when (keyCode) {
+                KeyEvent.KEYCODE_1 -> { brushes[InkStyle.FINELINER]?.performClick(); return true }
+                KeyEvent.KEYCODE_2 -> { brushes[InkStyle.PEN]?.performClick(); return true }
+                KeyEvent.KEYCODE_3 -> { brushes[InkStyle.PENCIL]?.performClick(); return true }
+                KeyEvent.KEYCODE_4 -> { brushes[InkStyle.BRUSH]?.performClick(); return true }
+                KeyEvent.KEYCODE_5 -> { brushes[InkStyle.HIGHLIGHTER]?.performClick(); return true }
+                KeyEvent.KEYCODE_E -> { inkEraser.performClick(); return true }
+                KeyEvent.KEYCODE_L -> { toolLasso.performClick(); return true }
+                KeyEvent.KEYCODE_S -> { toolLine.performClick(); return true }
+                KeyEvent.KEYCODE_T -> { toolText.performClick(); return true }
+                KeyEvent.KEYCODE_R -> {
+                    val show = !page.ruler.visible
+                    if (show) {
+                        val v = findViewById<View>(R.id.sheet)
+                        page.ruler.centerIn(v.width, v.height)
+                    }
+                    page.ruler.visible = show
+                    page.redraw()
+                    sheet.inkSettingsChanged()
+                    updatePageJumpBar()
+                    return true
+                }
+                KeyEvent.KEYCODE_F -> { setFocusMode(!focusMode); return true }
+                KeyEvent.KEYCODE_0 -> { sheet.overview(); return true }
+                KeyEvent.KEYCODE_ESCAPE -> {
+                    when {
+                        page.strokeSelection.hasSelection -> page.strokeSelection.clearSelection()
+                        page.ruler.visible -> {
+                            page.ruler.visible = false
+                            page.redraw()
+                            sheet.inkSettingsChanged()
+                            updatePageJumpBar()
+                        }
+                        page.symmetry.active -> {
+                            page.symmetry.mode = SymmetryGuide.Mode.OFF
+                            page.redraw()
+                            sheet.inkSettingsChanged()
+                        }
+                        focusMode -> setFocusMode(false)
+                        else -> return super.onKeyDown(keyCode, event)
+                    }
+                    return true
+                }
+            }
+        }
+        return super.onKeyDown(keyCode, event)
     }
 
     internal fun returnToSketchbook() {

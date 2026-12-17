@@ -31,6 +31,8 @@ internal object EditorMenus {
     interface OverflowCallbacks {
         fun onRedo()
         fun onOverview()
+        fun onFindText()
+        fun onSketchInfo()
         fun onSaveBookmark()
         fun onRestoreBookmark(bookmark: ViewBookmark)
         fun onDeleteBookmark()
@@ -42,10 +44,13 @@ internal object EditorMenus {
         fun onToggleReferencePin()
         fun onManagePageFrames()
         fun onToggleImageEdit(enable: Boolean)
+        fun onToggleDimImagesForTracing()
         fun onDeleteSelectedImage(id: Long)
         fun onPasteClipboardStrokes()
         fun onDuplicateSelectedStrokes(ids: Set<Long>)
         fun onAlignSelectedStrokes(ids: Set<Long>)
+        fun onBringSelectionToFront(ids: Set<Long>)
+        fun onSendSelectionToBack(ids: Set<Long>)
         fun onRestyleSelectedStrokes(ids: Set<Long>)
         fun onMoveSelectionToLayer(ids: Set<Long>, targets: List<DocumentLayer>)
         fun onDeleteSelectedStrokes(ids: Set<Long>)
@@ -74,6 +79,12 @@ internal object EditorMenus {
         } else {
             section(R.string.menu_section_canvas)
             item(R.string.overview, iconRes = R.drawable.ic_overview, enabled = params.overviewEnabled) { cb.onOverview() }
+            if ((params.doc?.textCount ?: 0) > 0) {
+                item(R.string.find_text_menu, iconRes = R.drawable.ic_search) { cb.onFindText() }
+            }
+            if (params.doc != null) {
+                item(R.string.sketch_info_menu, iconRes = R.drawable.ic_template_lined) { cb.onSketchInfo() }
+            }
             val saved = params.bookmarks
             subMenu(
                 labelRes = R.string.saved_views,
@@ -143,6 +154,11 @@ internal object EditorMenus {
                     item(if (editing) R.string.image_done else R.string.image_edit, iconRes = R.drawable.ic_image) {
                         cb.onToggleImageEdit(!editing)
                     }
+                    if (doc.hasImages) {
+                        item(R.string.image_dim_tracing, checked = page.dimImagesForTracing) {
+                            cb.onToggleDimImagesForTracing()
+                        }
+                    }
                 }
                 val selected = page.imageSelection.selected(doc)
                 if (selected != null) {
@@ -164,6 +180,8 @@ internal object EditorMenus {
                             cb.onAlignSelectedStrokes(ids)
                         }
                     }
+                    item(R.string.selection_bring_front, iconRes = R.drawable.ic_folder_up) { cb.onBringSelectionToFront(ids) }
+                    item(R.string.selection_send_back, iconRes = R.drawable.ic_sort) { cb.onSendSelectionToBack(ids) }
                     item(R.string.selection_restyle, iconRes = R.drawable.ic_edit) { cb.onRestyleSelectedStrokes(ids) }
                     val layerTargets = doc.layers.filter { it.id != doc.activeLayerId && it.visible && !it.locked }
                     if (layerTargets.isNotEmpty()) {

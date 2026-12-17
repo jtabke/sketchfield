@@ -231,6 +231,70 @@
                     android:tooltipText="@string/sketchbook_close_search" />
             </LinearLayout>
 
+            <LinearLayout
+                android:id="@+id/sketchbook_bulk_bar"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:background="@drawable/eink_dialog_background"
+                android:gravity="center_vertical"
+                android:orientation="horizontal"
+                android:paddingHorizontal="12dp"
+                android:paddingVertical="6dp"
+                android:layout_marginTop="6dp"
+                android:visibility="gone">
+
+                <TextView
+                    android:id="@+id/sketchbook_bulk_count"
+                    android:layout_width="0dp"
+                    android:layout_height="wrap_content"
+                    android:layout_weight="1"
+                    android:fontFamily="@font/geist"
+                    android:textColor="@color/editor_ink"
+                    android:textFontWeight="600"
+                    android:textSize="13.5sp" />
+
+                <TextView
+                    android:id="@+id/sketchbook_bulk_move"
+                    android:layout_width="wrap_content"
+                    android:layout_height="34dp"
+                    android:background="@drawable/editor_action_background"
+                    android:fontFamily="@font/geist"
+                    android:gravity="center"
+                    android:paddingHorizontal="12dp"
+                    android:text="@string/sketchbook_bulk_move"
+                    android:textColor="@color/editor_ink"
+                    android:textFontWeight="600"
+                    android:textSize="13sp" />
+
+                <TextView
+                    android:id="@+id/sketchbook_bulk_delete"
+                    android:layout_width="wrap_content"
+                    android:layout_height="34dp"
+                    android:layout_marginStart="6dp"
+                    android:background="@drawable/editor_action_background"
+                    android:fontFamily="@font/geist"
+                    android:gravity="center"
+                    android:paddingHorizontal="12dp"
+                    android:text="@string/sketchbook_delete_confirm"
+                    android:textColor="@color/editor_ink"
+                    android:textFontWeight="600"
+                    android:textSize="13sp" />
+
+                <TextView
+                    android:id="@+id/sketchbook_bulk_cancel"
+                    android:layout_width="wrap_content"
+                    android:layout_height="34dp"
+                    android:layout_marginStart="6dp"
+                    android:background="@drawable/editor_action_background"
+                    android:fontFamily="@font/geist"
+                    android:gravity="center"
+                    android:paddingHorizontal="12dp"
+                    android:text="@android:string/cancel"
+                    android:textColor="@color/editor_disabled"
+                    android:textFontWeight="500"
+                    android:textSize="13sp" />
+            </LinearLayout>
+
             <TextView
                 android:id="@+id/sketchbook_status"
                 style="@style/SketchbookStatus"

@@ -134,9 +134,11 @@ internal class CanvasImages(private val camera: Viewport) {
     private val paint = Paint(Paint.FILTER_BITMAP_FLAG)
     private val box = RectF()
 
-    fun draw(canvas: Canvas, image: DocumentImage, bounds: ImageBounds = image.bounds) {
+    fun draw(canvas: Canvas, image: DocumentImage, bounds: ImageBounds = image.bounds, alpha: Int = 255) {
         val bitmap = ImageRaster.cached(image.asset) ?: return // Recovery/import prepare before owner publication.
+        paint.alpha = alpha.coerceIn(0, 255)
         drawBitmap(canvas, bitmap, bounds)
+        paint.alpha = 255
     }
 
     /** Use only on a transfer/preview worker with a software output canvas. */

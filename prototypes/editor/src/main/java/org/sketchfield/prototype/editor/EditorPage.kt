@@ -25,6 +25,7 @@ import org.sketchfield.core.canvas.RulerGuide
 import org.sketchfield.core.canvas.SymmetryGuide
 import org.sketchfield.core.geometry.LassoSelection
 import org.sketchfield.core.ink.AnchorPoint
+import org.sketchfield.core.ink.DashPattern
 import org.sketchfield.core.ink.DiagramShapes
 import org.sketchfield.core.ink.InkColorMapper
 import org.sketchfield.core.ink.ShapeInk
@@ -130,6 +131,8 @@ internal class EditorPage(private val view: View, val redraw: () -> Unit) {
     var lineTool = false
     var shapeKind = ShapeKind.LINE
     var shapeFilled = false
+    var dashPattern = DashPattern.SOLID
+    var dimImagesForTracing = false
     var eraserRadiusDp = 10f
     var eyedropperMode = false
     var onEyedropperColor: ((InkColor?) -> Unit)? = null
@@ -666,22 +669,27 @@ internal class EditorPage(private val view: View, val redraw: () -> Unit) {
                             val committed = if (!drawingLine && rulerLockedEdge == 0 && strokeSmoothing > 0.01f && rawDraft.size >= 4) {
                                 StrokeStabilizer.smooth(rawDraft, strokeSmoothing)
                             } else rawDraft
+                            val dashed = if ((drawingLine || rulerLockedEdge != 0) && dashPattern != DashPattern.SOLID) {
+                                DiagramShapes.applyDash(committed, dashPattern, camera.worldLength(12.0 * view.resources.displayMetrics.density))
+                            } else null
+                            val finalPts = dashed?.samples ?: committed
+                            val finalBreaks = dashed?.breaks ?: emptySet()
                             if (symmetry.active) {
                                 document.addStrokeBatch(
-                                    listOf(committed, symmetry.mirrorSamples(committed)),
+                                    listOf(finalPts, symmetry.mirrorSamples(finalPts)),
                                     draftSize, draftStyle, draftColor, widthScale = draftWidthScale,
                                 )
                             } else if (drawingLine && shapeFilled && !shapeKind.isDirectional && live.size >= 2) {
                                 val fillPts = SmartConnectors.generateShapeFill(shapeKind, live.first(), live.last())
                                 if (fillPts.size >= 2) {
                                     val fillStroke = document.addStroke(fillPts, PenSize.MEDIUM, InkStyle.HIGHLIGHTER, draftColor)
-                                    val outlineStroke = document.addStroke(committed, draftSize, draftStyle, draftColor, widthScale = draftWidthScale)
+                                    val outlineStroke = document.addStroke(finalPts, draftSize, draftStyle, draftColor, breaks = finalBreaks, widthScale = draftWidthScale)
                                     document.groupStrokes(setOf(fillStroke.id, outlineStroke.id))
                                 } else {
-                                    document.addStroke(committed, draftSize, draftStyle, draftColor, widthScale = draftWidthScale)
+                                    document.addStroke(finalPts, draftSize, draftStyle, draftColor, breaks = finalBreaks, widthScale = draftWidthScale)
                                 }
                             } else {
-                                document.addStroke(committed, draftSize, draftStyle, draftColor, widthScale = draftWidthScale)
+                                document.addStroke(finalPts, draftSize, draftStyle, draftColor, breaks = finalBreaks, widthScale = draftWidthScale)
                             }
                         }
                     }
@@ -1555,7 +1563,9 @@ internal class EditorPage(private val view: View, val redraw: () -> Unit) {
                         for (image in imageRows) {
                             if (image.layerId != layer.id) continue
                             val area = imageSelection.bounds(image)
-                            if (area.intersects(bounds)) images.draw(canvas, image, area)
+                            if (area.intersects(bounds)) {
+                                images.draw(canvas, image, area, alpha = if (dimImagesForTracing) 102 else 255)
+                            }
                         }
                         for (k in layerStrokeStart until strokeIdx) {
                             val stroke = strokes[k]
@@ -1597,7 +1607,14 @@ internal class EditorPage(private val view: View, val redraw: () -> Unit) {
             val cached = !symmetry.active && hasTranslucentDraft && drawTranslucentDraft(canvas)
             if (!cached) {
                 val d = draft()
-                pen.draw(canvas, d, draftSize, style = draftStyle, color = draftColor, widthScale = draftWidthScale)
+                val dashedPreview = if ((drawingLine || rulerLockedEdge != 0) && dashPattern != DashPattern.SOLID && d.size >= 2) {
+                    DiagramShapes.applyDash(d, dashPattern, camera.worldLength(12.0 * view.resources.displayMetrics.density))
+                } else null
+                if (dashedPreview != null) {
+                    pen.draw(canvas, dashedPreview.samples, draftSize, breaks = dashedPreview.breaks, style = draftStyle, color = draftColor, widthScale = draftWidthScale)
+                } else {
+                    pen.draw(canvas, d, draftSize, style = draftStyle, color = draftColor, widthScale = draftWidthScale)
+                }
                 if (!drawingLine && shape == null && !symmetry.active && !ruler.visible && hasPenContact && d.size >= 3) {
                     val maxJump = camera.worldLength(22.0 * view.resources.displayMetrics.density)
                     val pred = StrokePredictor.predictNext(d, maxJump)

@@ -16,6 +16,13 @@ class InkBounds internal constructor(
 
     fun union(other: InkBounds): InkBounds = InkBounds(minOf(left, other.left), minOf(top, other.top),
         maxOf(right, other.right), maxOf(bottom, other.bottom))
+
+    companion object {
+        fun of(left: Double, top: Double, right: Double, bottom: Double): InkBounds {
+            require(left.isFinite() && top.isFinite() && right.isFinite() && bottom.isFinite())
+            return InkBounds(minOf(left, right), minOf(top, bottom), maxOf(left, right), maxOf(top, bottom))
+        }
+    }
 }
 
 enum class PenSize(val wire: Int, val scale: Float) {

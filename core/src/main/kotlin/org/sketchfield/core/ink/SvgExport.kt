@@ -5,6 +5,7 @@ import java.util.Base64
 import java.util.Locale
 import kotlin.math.pow
 import kotlin.math.roundToInt
+import org.sketchfield.core.canvas.PaperGrid
 import org.sketchfield.core.document.DocumentImage
 import org.sketchfield.core.document.DocumentText
 import org.sketchfield.core.document.Stroke
@@ -19,13 +20,22 @@ object SvgExport {
     private const val MARGIN = 16.0
     private const val HIGHLIGHTER_OPACITY = 100.0 / 255.0
 
-    fun write(snapshot: StrokeDocument.Snapshot, out: Writer, customBounds: InkBounds? = null) {
+    data class Options(
+        val transparentBackground: Boolean = false,
+        val paperGrid: PaperGrid = PaperGrid.NONE,
+        val customBounds: InkBounds? = null,
+    )
+
+    fun write(snapshot: StrokeDocument.Snapshot, out: Writer, customBounds: InkBounds? = null) =
+        write(snapshot, out, Options(customBounds = customBounds))
+
+    fun write(snapshot: StrokeDocument.Snapshot, out: Writer, options: Options) {
         val visibleLayers = snapshot.layers.filter { it.visible }
         val visibleStrokes = snapshot.visibleStrokes()
         val visibleImages = snapshot.images.filter { img -> visibleLayers.any { it.id == img.layerId } }
         val visibleTexts = snapshot.texts.filter { txt -> visibleLayers.any { it.id == txt.layerId } }
 
-        val contentBounds = customBounds ?: computeBounds(visibleStrokes, visibleImages, visibleTexts)
+        val contentBounds = options.customBounds ?: computeBounds(visibleStrokes, visibleImages, visibleTexts)
         val originX = if (contentBounds != null) contentBounds.left - MARGIN else 0.0
         val originY = if (contentBounds != null) contentBounds.top - MARGIN else 0.0
         val width = if (contentBounds != null) (contentBounds.right - contentBounds.left + 2 * MARGIN).coerceAtLeast(1.0) else 400.0
@@ -33,7 +43,12 @@ object SvgExport {
 
         out.append("<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n")
         out.append("<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"${fmt(width)}\" height=\"${fmt(height)}\" viewBox=\"0 0 ${fmt(width)} ${fmt(height)}\">\n")
-        out.append("  <rect width=\"100%\" height=\"100%\" fill=\"#ffffff\"/>\n")
+        if (!options.transparentBackground) {
+            out.append("  <rect width=\"100%\" height=\"100%\" fill=\"#ffffff\"/>\n")
+        }
+        if (options.paperGrid != PaperGrid.NONE) {
+            writePaperGrid(out, options.paperGrid, originX, originY, width, height)
+        }
 
         var strokeIdx = 0
         for (layer in visibleLayers) {
@@ -51,6 +66,87 @@ object SvgExport {
             out.append("  </g>\n")
         }
         out.append("</svg>\n")
+    }
+
+    private fun writePaperGrid(out: Writer, grid: PaperGrid, ox: Double, oy: Double, width: Double, height: Double) {
+        val l = ox
+        val t = oy
+        val r = ox + width
+        val b = oy + height
+        val step = PaperGrid.BASE_SPACING
+        out.append("  <g id=\"paper-grid\" stroke=\"#b8b8b8\" stroke-width=\"1\" fill=\"none\">\n")
+        when (grid) {
+            PaperGrid.NONE -> Unit
+            PaperGrid.LINED -> emitHorizontalGrid(out, t, b, width, oy, step)
+            PaperGrid.SQUARE -> {
+                emitHorizontalGrid(out, t, b, width, oy, step)
+                emitVerticalGrid(out, l, r, height, ox, step)
+            }
+            PaperGrid.DOTS -> {
+                val cols = PaperGrid.indexRange(l, r, step)
+                val rows = PaperGrid.indexRange(t, b, step)
+                if (cols != null && rows != null) {
+                    val total = (cols.last - cols.first + 1) * (rows.last - rows.first + 1)
+                    if (total in 1L..8192L) {
+                        for (row in rows) {
+                            val cy = fmt(row * step - oy)
+                            for (col in cols) {
+                                val cx = fmt(col * step - ox)
+                                out.append("    <circle cx=\"$cx\" cy=\"$cy\" r=\"1.1\" fill=\"#8c8c8c\" stroke=\"none\"/>\n")
+                            }
+                        }
+                    }
+                }
+            }
+            PaperGrid.ISOMETRIC -> {
+                val h = step * PaperGrid.SQRT3 * 0.5
+                emitHorizontalGrid(out, t, b, width, oy, h)
+                val diagStep = 2.0 * h
+                emitDiagonalGrid(out, l, t, r, b, ox, oy, diagStep, +PaperGrid.SQRT3)
+                emitDiagonalGrid(out, l, t, r, b, ox, oy, diagStep, -PaperGrid.SQRT3)
+            }
+        }
+        out.append("  </g>\n")
+    }
+
+    private fun emitHorizontalGrid(out: Writer, t: Double, b: Double, width: Double, oy: Double, step: Double) {
+        val rows = PaperGrid.indexRange(t, b, step) ?: return
+        val wStr = fmt(width)
+        for (row in rows) {
+            val y = fmt(row * step - oy)
+            out.append("    <line x1=\"0\" y1=\"$y\" x2=\"$wStr\" y2=\"$y\"/>\n")
+        }
+    }
+
+    private fun emitVerticalGrid(out: Writer, l: Double, r: Double, height: Double, ox: Double, step: Double) {
+        val cols = PaperGrid.indexRange(l, r, step) ?: return
+        val hStr = fmt(height)
+        for (col in cols) {
+            val x = fmt(col * step - ox)
+            out.append("    <line x1=\"$x\" y1=\"0\" x2=\"$x\" y2=\"$hStr\"/>\n")
+        }
+    }
+
+    private fun emitDiagonalGrid(
+        out: Writer, l: Double, t: Double, r: Double, b: Double,
+        ox: Double, oy: Double, step: Double, slope: Double,
+    ) {
+        val c0 = t - slope * l; val c1 = t - slope * r
+        val c2 = b - slope * l; val c3 = b - slope * r
+        val cMin = minOf(minOf(c0, c1), minOf(c2, c3))
+        val cMax = maxOf(maxOf(c0, c1), maxOf(c2, c3))
+        val range = PaperGrid.indexRange(cMin, cMax, step) ?: return
+        for (k in range) {
+            val c = k * step
+            val xAtT = (t - c) / slope
+            val xAtB = (b - c) / slope
+            val x0 = maxOf(l, minOf(xAtT, xAtB))
+            val x1 = minOf(r, maxOf(xAtT, xAtB))
+            if (x1 <= x0) continue
+            val y0 = slope * x0 + c
+            val y1 = slope * x1 + c
+            out.append("    <line x1=\"${fmt(x0 - ox)}\" y1=\"${fmt(y0 - oy)}\" x2=\"${fmt(x1 - ox)}\" y2=\"${fmt(y1 - oy)}\"/>\n")
+        }
     }
 
     private fun computeBounds(

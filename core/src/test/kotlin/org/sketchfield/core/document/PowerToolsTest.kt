@@ -377,4 +377,23 @@ class PowerToolsTest {
         assertEquals(1, lockedOnly.texts.size)
         assertEquals("Title Block", lockedOnly.texts[0].text)
     }
+
+    @Test fun addStrokeBatchCommitsAndUndoesSymmetryPairAtomically() {
+        val doc = StrokeDocument()
+        val pair = doc.addStrokeBatch(
+            listOf(
+                listOf(p(10.0, 20.0), p(30.0, 40.0)),
+                listOf(p(90.0, 20.0), p(70.0, 40.0)),
+            ),
+            size = PenSize.MEDIUM,
+            style = InkStyle.PEN,
+            color = InkColor.BLUE,
+        )
+        assertEquals(2, pair.size)
+        assertEquals(2, doc.strokeCount)
+        doc.undo()
+        assertEquals(0, doc.strokeCount)
+        doc.redo()
+        assertEquals(2, doc.strokeCount)
+    }
 }

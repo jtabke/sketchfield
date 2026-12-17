@@ -421,6 +421,31 @@ class StrokeDocument() {
         return stroke
     }
 
+    /** Commit multiple simultaneous strokes (e.g. Symmetry primary + mirror) as a single Undo step. */
+    fun addStrokeBatch(
+        strokesSamples: List<List<StrokeSample>>,
+        size: PenSize = PenSize.MEDIUM,
+        style: InkStyle = InkStyle.PEN,
+        color: InkColor = InkColor.BLACK,
+        widthScale: Float = 1f,
+    ): List<Stroke> {
+        require(canEditActive) { "The active layer is hidden or locked" }
+        val nonEmpty = strokesSamples.filter { it.isNotEmpty() }
+        require(nonEmpty.isNotEmpty()) { "An empty gesture is not a stroke" }
+        if (nonEmpty.size == 1) return listOf(addStroke(nonEmpty[0], size, style, color, widthScale = widthScale))
+        val budget = nonEmpty.size.toLong()
+        check(nextId <= Long.MAX_VALUE - budget) { "Stroke IDs exhausted" }
+        check(revision <= Long.MAX_VALUE - budget) { "Document revisions exhausted" }
+        var alloc = nextId
+        val placed = ArrayList<PlacedStroke>(nonEmpty.size)
+        for ((i, samples) in nonEmpty.withIndex()) {
+            val s = Stroke(alloc++, samples, size, emptySet(), style, color, activeLayerId, widthScale, 0L)
+            placed.add(PlacedStroke(revision + i, s))
+        }
+        commit(AddBatch(placed), allocated = alloc, revisionStep = budget)
+        return placed.map { it.stroke }
+    }
+
     /** Translate, uniformly scale, and/or rotate selected strokes on the active layer as one Undo step. */
     fun transformStrokes(
         ids: Set<Long>,

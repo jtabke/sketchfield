@@ -104,4 +104,28 @@ class SvgExportTest {
         assertFalse("Text-only document should compute bounds instead of empty 400x300 fallback",
             svg.contains("viewBox=\"0 0 400 300\""))
     }
+
+    @Test fun exportsTransparentBackgroundAndOptionalPaperGrid() {
+        val doc = StrokeDocument()
+        doc.addStroke(listOf(p(0.0, 0.0), p(120.0, 80.0)), PenSize.MEDIUM, InkStyle.FINELINER, InkColor.BLACK)
+
+        val transparent = StringWriter()
+        SvgExport.write(doc.snapshot(), transparent, SvgExport.Options(transparentBackground = true))
+        val transparentSvg = transparent.toString()
+        assertFalse("Transparent SVG must omit white paper rect", transparentSvg.contains("fill=\"#ffffff\""))
+        assertFalse("No paper grid requested", transparentSvg.contains("id=\"paper-grid\""))
+
+        for (grid in listOf(
+            org.sketchfield.core.canvas.PaperGrid.DOTS,
+            org.sketchfield.core.canvas.PaperGrid.SQUARE,
+            org.sketchfield.core.canvas.PaperGrid.LINED,
+            org.sketchfield.core.canvas.PaperGrid.ISOMETRIC,
+        )) {
+            val withGrid = StringWriter()
+            SvgExport.write(doc.snapshot(), withGrid, SvgExport.Options(transparentBackground = false, paperGrid = grid))
+            val svg = withGrid.toString()
+            assertTrue("Expected white background for $grid", svg.contains("fill=\"#ffffff\""))
+            assertTrue("Expected paper-grid group for $grid", svg.contains("<g id=\"paper-grid\""))
+        }
+    }
 }

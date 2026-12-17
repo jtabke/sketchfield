@@ -6,6 +6,16 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
 
+## [0.4.0-alpha] - 2026-12-16
+
+### Added
+- **Export Options Sheet & Fidelity (`SvgExport.Options`, `ViewPng`, `ViewPdf`, `EditorDialogs`):** Choose **Current view** vs. **Entire canvas**, toggle **Include paper grid** (Dot, Square, Lined, Isometric rendered cleanly in PNG, SVG, and PDF), and toggle **Transparent background** on PNG and SVG exports.
+- **Tap-to-Add Multi-Select (`StrokeSelection`):** Finger-tapping additional strokes or groups while selection is active now adds/removes them from the selection so 1-tap **Align** and **Group** work effortlessly without drawing a lasso.
+- **Live Symmetry / Mirror Guide (`SymmetryGuide`, `CanvasSymmetry`, `StrokeDocument.addStrokeBatch`):** Toggle Vertical or Horizontal mirror drawing from `ViewPopover`, drag the `⇄`/`⇅` axis handle anywhere on the canvas, tap `×` to dismiss, and commit both halves atomically in a single Undo step.
+- **Customizable Quick Brush Presets (`EditorPreferences.FavoriteBrush`, `InkPopover`):** Added 3 1-tap preset slots right inside `InkPopover` (tap to switch brush + width + color + smoothing + pressure curve immediately; long-press any slot to save your current settings).
+- **Generic Low-Latency Stylus Lookahead (`StrokePredictor`, `EditorSheet`, `EditorPage`):** Added velocity- and curvature-damped 1-frame lookahead prediction (~14 ms) for non-BOOX generic Android live preview (ephemeral only — never committed to document geometry) plus API 29 unbuffered pointer dispatch fallback.
+- **Frozen v1 Format Contract & Durability Soak (`docs/format-v1.md`, `DocumentDurabilitySoakTest`, `docs/distribution.md`):** Documented the frozen SQLite / `.sf-backup` / sidecar v1 schemas, added a 250-step randomized multi-op Undo/Redo + crash-recovery delta replay soak test, and added the IzzyOnDroid / F-Droid distribution checklist.
+
 ## [0.3.1-alpha] - 2026-12-16
 
 ### Added

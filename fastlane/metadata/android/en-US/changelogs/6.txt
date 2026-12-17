@@ -1,0 +1,6 @@
+• Export Options dialog for PNG, SVG, and PDF: choose Current view vs. Entire canvas, optional Paper Grid overlay, and Transparent background (PNG/SVG)
+• Tap-to-add multi-select: tap additional strokes/groups with a finger to toggle them into selection for 1-tap Align or Group
+• Live Symmetry / Mirror Guide (Vertical & Horizontal) with draggable axis handle, 1-tap × dismiss, and atomic single-Undo mirror strokes
+• 3 customizable Quick Brush Presets right inside Ink Popover (tap to apply, long-press to save current brush/width/color/smoothing/pressure curve)
+• Generic low-latency stylus lookahead prediction (StrokePredictor) + API 29 unbuffered dispatch for non-BOOX Android tablets
+• Frozen v1 storage & backup schema spec (docs/format-v1.md) with 250-step randomized durability & crash-recovery delta soak tests

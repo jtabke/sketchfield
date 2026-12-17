@@ -18,8 +18,8 @@ require(!inkTimings || fastInk) { "Ink timings require -PbooxFastInk=true" }
 val booxEditorLab = booxSdk && !fastInk
 val sketchbookCheck = providers.gradleProperty("sketchbookCheck").orNull == "true"
 
-val appVersionName = providers.gradleProperty("sketchfieldVersionName").orNull ?: "0.3.1-alpha"
-val appVersionCode = providers.gradleProperty("sketchfieldVersionCode").orNull?.toIntOrNull() ?: 5
+val appVersionName = providers.gradleProperty("sketchfieldVersionName").orNull ?: "0.4.0-alpha"
+val appVersionCode = providers.gradleProperty("sketchfieldVersionCode").orNull?.toIntOrNull() ?: 6
 val releaseKeystorePath = System.getenv("SKETCHFIELD_KEYSTORE_PATH")?.takeIf { it.isNotBlank() }
 val releaseKeystorePassword = System.getenv("SKETCHFIELD_KEYSTORE_PASSWORD")?.takeIf { it.isNotBlank() }
 val releaseKeyAlias = System.getenv("SKETCHFIELD_KEY_ALIAS")?.takeIf { it.isNotBlank() }
@@ -98,6 +98,10 @@ android {
     compileOptions {
         sourceCompatibility = JavaVersion.VERSION_17
         targetCompatibility = JavaVersion.VERSION_17
+    }
+    dependenciesInfo {
+        includeInApk = false
+        includeInBundle = false
     }
 }
 // Never silently package a noFastInk release when the vendor APK was requested.

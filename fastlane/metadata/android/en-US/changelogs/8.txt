@@ -1,0 +1,6 @@
+• Reusable Vector Stamps Library: save any selected stroke/group as a reusable stamp and drop built-in or custom stamps onto any canvas in 1 tap
+• Calibrated Drafting Scale & Units (px, mm, cm, in, ft, m) displayed live on the Line/Shape readout badge and Straightedge Ruler
+• Calligraphy Chisel Nib mode for Pen & Ink Brush (angle-dependent thick/thin lettering stored with zero format changes)
+• Unified E Ink Settings sheet, in-app Gestures & Shortcuts cheatsheet, and Paper Background Tones (White, Warm Cream, Cool Gray, Dark Slate with auto-inverted chalk ink)
+• Zero-dependency offline Desktop Companion Viewer (viewer/index.html) for browsing, panning/zooming, toggling layers, and exporting PNG/SVG from .sf-backup and .zip archives
+• Modularized Editor & Sketchbook UI controllers (EditorSelectionBar, EditorKeyboardShortcuts, EditorSettingsDialogs, StampStore, SketchbookBulkController)

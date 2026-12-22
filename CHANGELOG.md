@@ -6,6 +6,18 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
 
+## [0.6.0-alpha] - 2026-12-21
+
+### Added
+- **Reusable Vector Stamps Library (`StampLibrary`, `StampStore`):** Save any selected stroke/group as a centered, grouped reusable stamp (`Selection → Save selection as stamp…`) and drop built-in (*Checkmark*, *North Arrow*, *Door Swing*, *Callout Star*) or custom stamps at the viewport center (`Insert → Vector stamps…`), persisted atomically in `SFST` v1 binary format.
+- **Calibrated Drafting Scale & Units (`CanvasScale`, `EditorPage`, `CanvasRuler`):** Calibrate grid squares to `px`, `mm`, `cm`, `in`, `ft`, or `m` so the live Line/Shape measurement badge and Straightedge Ruler show real-world dimensions without modifying stored coordinates.
+- **Calligraphy Chisel Nib (`StrokeStabilizer.applyCalligraphyNib`):** Toggle direction-sensitive 40° fountain-pen chisel modulation for Pen and Ink Brush, stored as standard pressure samples with full v1 format, SVG, PDF, and desktop-viewer compatibility.
+- **Unified Settings Sheet, Gestures Cheatsheet & Paper Tones (`PaperTone`, `EditorSettingsDialogs`, `CanvasPen`, `CanvasGrid`):** Added `⋮ → Settings…` (paper tones: *White*, *Warm Cream*, *Cool Gray*, and *Dark Slate* with auto-inverted chalk ink; calibrated scale; stylus side-button action; calligraphy nib; rail side; snaps & rotation lock) plus a 1-tap `⋮ → Gestures & shortcuts…` reference sheet.
+- **Offline Single-File Desktop Companion Viewer (`viewer/index.html`, `viewer/README.md`):** Zero-dependency browser viewer for Linux/macOS/Windows that opens `.sf-backup` (`SFCP` v0–v7 with CRC-32 verification) and full Sketchbook `.zip` archives locally via drag-and-drop, with pan/zoom, layer toggles, paper tones, and desktop PNG/SVG export.
+
+### Changed
+- **Controller Modularization (`EditorSelectionBar`, `EditorKeyboardShortcuts`, `EditorSettingsDialogs`, `StampStore`, `SketchbookBulkController`):** Extracted selection-bar, floating-pill, keyboard-shortcut, settings, stamp-library, and Sketchbook bulk-select controllers out of `EditorActivity` and `SketchbookActivity`.
+
 ## [0.5.0-alpha] - 2026-12-16
 
 ### Added

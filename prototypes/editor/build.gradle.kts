@@ -18,8 +18,8 @@ require(!inkTimings || fastInk) { "Ink timings require -PbooxFastInk=true" }
 val booxEditorLab = booxSdk && !fastInk
 val sketchbookCheck = providers.gradleProperty("sketchbookCheck").orNull == "true"
 
-val appVersionName = providers.gradleProperty("sketchfieldVersionName").orNull ?: "0.5.0-alpha"
-val appVersionCode = providers.gradleProperty("sketchfieldVersionCode").orNull?.toIntOrNull() ?: 7
+val appVersionName = providers.gradleProperty("sketchfieldVersionName").orNull ?: "0.6.0-alpha"
+val appVersionCode = providers.gradleProperty("sketchfieldVersionCode").orNull?.toIntOrNull() ?: 8
 val releaseKeystorePath = System.getenv("SKETCHFIELD_KEYSTORE_PATH")?.takeIf { it.isNotBlank() }
 val releaseKeystorePassword = System.getenv("SKETCHFIELD_KEYSTORE_PASSWORD")?.takeIf { it.isNotBlank() }
 val releaseKeyAlias = System.getenv("SKETCHFIELD_KEY_ALIAS")?.takeIf { it.isNotBlank() }

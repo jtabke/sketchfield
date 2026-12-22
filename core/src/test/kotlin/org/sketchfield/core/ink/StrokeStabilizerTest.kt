@@ -42,4 +42,15 @@ class StrokeStabilizerTest {
         assertTrue(angled > 1.2f && flat > angled)
         assertEquals(2.2f, flat, 1e-4f)
     }
+
+    @Test
+    fun calligraphyNibDifferentiatesDownstrokeFromHairlineDiagonal() {
+        // Horizontal/diagonal along nib (~40°) should be thin; perpendicular (~130° downstroke) should be bold.
+        val alongNib = (0..6).map { i -> StrokeSample(i * 10.0, i * 8.4, i * 8L, 0.7f) }
+        val crossNib = (0..6).map { i -> StrokeSample(i * -8.4, i * 10.0, i * 8L, 0.7f) }
+        val thinMod = StrokeStabilizer.applyCalligraphyNib(alongNib)
+        val boldMod = StrokeStabilizer.applyCalligraphyNib(crossNib)
+        assertTrue("Expected cross-nib downstroke (${boldMod[3].pressure}) > along-nib hairline (${thinMod[3].pressure})",
+            boldMod[3].pressure > thinMod[3].pressure * 2.0f)
+    }
 }

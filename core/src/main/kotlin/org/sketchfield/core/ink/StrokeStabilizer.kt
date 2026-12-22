@@ -66,6 +66,30 @@ object StrokeStabilizer {
     }
 
     /**
+     * Modulate sample pressure by instantaneous travel direction relative to a 40° fountain-pen
+     * chisel nib angle so downstrokes are bold and thin diagonal hairlines are crisp — stored
+     * as standard pressure samples with zero format changes.
+     */
+    fun applyCalligraphyNib(samples: List<StrokeSample>, nibAngleDeg: Double = 40.0): List<StrokeSample> {
+        if (samples.size < 2) return samples
+        val nibRad = Math.toRadians(nibAngleDeg)
+        return List(samples.size) { i ->
+            val s = samples[i]
+            val prev = samples[(i - 1).coerceAtLeast(0)]
+            val next = samples[(i + 1).coerceAtMost(samples.lastIndex)]
+            val dx = next.x - prev.x
+            val dy = next.y - prev.y
+            val len = kotlin.math.hypot(dx, dy)
+            val chisel = if (len > 1e-4) {
+                val strokeAngle = kotlin.math.atan2(dy, dx)
+                (0.14 + 0.86 * kotlin.math.abs(kotlin.math.sin(strokeAngle - nibRad))).toFloat()
+            } else 0.55f
+            val blended = (chisel * (0.55f + 0.45f * s.pressure.coerceIn(0f, 1f))).coerceIn(0.08f, 1f)
+            StrokeSample(s.x, s.y, s.timeMs, blended)
+        }
+    }
+
+    /**
      * Compute a smooth width multiplier (1.0×..2.2×) for Graphite Pencil side-shading from stylus tilt
      * in radians (0 = vertical nib, ~1.0+ rad = angled shading hold).
      */

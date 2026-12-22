@@ -28,10 +28,12 @@ import kotlin.math.roundToInt
 import java.io.FileDescriptor
 import java.io.PrintWriter
 import java.lang.ref.WeakReference
+import org.sketchfield.core.canvas.CanvasScale
 import org.sketchfield.core.canvas.PageFrame
 import org.sketchfield.core.canvas.PageFrames
 import org.sketchfield.core.canvas.PageNavigator
 import org.sketchfield.core.canvas.PaperGrid
+import org.sketchfield.core.canvas.PaperTone
 import org.sketchfield.core.canvas.SymmetryGuide
 import org.sketchfield.core.canvas.ViewBookmark
 import org.sketchfield.core.canvas.ViewBookmarks
@@ -88,18 +90,7 @@ open class EditorActivity : Activity() {
     private lateinit var einkRefresh: View
     private lateinit var focusToggle: View
     private lateinit var focusRestore: View
-    private lateinit var selectionBar: View
-    private lateinit var selectionCount: TextView
-    private lateinit var selectionCopy: View
-    private lateinit var selectionPaste: View
-    private lateinit var selectionDuplicate: View
-    private lateinit var selectionGroup: TextView
-    private lateinit var selectionFlipH: View
-    private lateinit var selectionFlipV: View
-    private lateinit var selectionRestyle: View
-    private lateinit var selectionLayer: View
-    private lateinit var selectionDelete: View
-    private lateinit var selectionDone: View
+    private lateinit var selectionBarController: EditorSelectionBar
     private lateinit var sheetHost: FrameLayout
     private lateinit var hoverCursor: HoverCursorView
     private lateinit var modeHintChip: TextView
@@ -123,13 +114,6 @@ open class EditorActivity : Activity() {
     }
     private var currentTitle: String? = null
     private var lastOffscreenArrow: String? = null
-    private lateinit var floatingSelectionPill: LinearLayout
-    private lateinit var floatingEdit: TextView
-    private lateinit var floatingDup: TextView
-    private lateinit var floatingGroup: TextView
-    private lateinit var floatingFlip: TextView
-    private lateinit var floatingAlign: TextView
-    private lateinit var floatingDelete: TextView
     private lateinit var overview: View
     private lateinit var undo: View
     private lateinit var redo: View
@@ -175,19 +159,24 @@ open class EditorActivity : Activity() {
         einkRefresh = findViewById(R.id.eink_refresh)
         focusToggle = findViewById(R.id.focus_toggle)
         focusRestore = findViewById(R.id.focus_restore)
-        selectionBar = findViewById(R.id.selection_bar)
-        selectionCount = findViewById(R.id.selection_count)
-        selectionCopy = findViewById(R.id.selection_copy)
-        selectionPaste = findViewById(R.id.selection_paste)
-        selectionDuplicate = findViewById(R.id.selection_duplicate)
-        selectionGroup = findViewById(R.id.selection_group)
-        selectionFlipH = findViewById(R.id.selection_flip_h)
-        selectionFlipV = findViewById(R.id.selection_flip_v)
-        selectionRestyle = findViewById(R.id.selection_restyle)
-        selectionLayer = findViewById(R.id.selection_layer)
-        selectionDelete = findViewById(R.id.selection_delete)
-        selectionDone = findViewById(R.id.selection_done)
         sheetHost = findViewById(R.id.sheet_host)
+        selectionBarController = EditorSelectionBar(this, sheetHost, object : EditorSelectionBar.Host {
+            override val page get() = sheet.page
+            override val isNamedSketch get() = namedSketch != null
+            override val focusMode get() = this@EditorActivity.focusMode
+            override fun history(change: (StrokeDocument) -> Unit) = this@EditorActivity.history(change)
+            override fun pasteFromClipboard() = this@EditorActivity.pasteFromClipboard()
+            override fun promptMoveSelectionToLayer(ids: Set<Long>, targets: List<DocumentLayer>) =
+                this@EditorActivity.promptMoveSelectionToLayer(ids, targets)
+            override fun openAlignDistributeDialog(ids: Set<Long>) = this@EditorActivity.openAlignDistributeDialog(ids)
+            override fun showTextLabelDialog(existing: DocumentText, wx: Double, wy: Double) =
+                this@EditorActivity.showTextLabelDialog(existing, wx, wy)
+            override fun showNotice(text: CharSequence) = this@EditorActivity.showNotice(text)
+            override fun onBarVisibilityChanged() {
+                updateModeHintChip()
+                updatePageJumpBar()
+            }
+        })
         hoverCursor = findViewById(R.id.hover_cursor)
         modeHintChip = findViewById(R.id.mode_hint_chip)
         pageJumpBar = findViewById(R.id.page_jump_bar)
@@ -203,13 +192,6 @@ open class EditorActivity : Activity() {
         toastText = findViewById(R.id.editor_toast_text)
         toastDivider = findViewById(R.id.editor_toast_divider)
         toastAction = findViewById(R.id.editor_toast_action)
-        floatingSelectionPill = findViewById(R.id.floating_selection_pill)
-        floatingEdit = findViewById(R.id.floating_edit)
-        floatingDup = findViewById(R.id.floating_dup)
-        floatingGroup = findViewById(R.id.floating_group)
-        floatingFlip = findViewById(R.id.floating_flip)
-        floatingAlign = findViewById(R.id.floating_align)
-        floatingDelete = findViewById(R.id.floating_delete)
         overview = findViewById(R.id.overview)
         overview.setOnClickListener { sheet.overview() }
         undo = findViewById(R.id.undo)
@@ -269,6 +251,9 @@ open class EditorActivity : Activity() {
             sheet.page.onTextTapped = ::showTextLabelDialog
             sheet.page.shapeFilled = prefs.shapeFilled
             sheet.page.dashPattern = prefs.dashPattern
+            sheet.page.canvasScale = prefs.canvasScale
+            sheet.page.paperTone = prefs.paperTone
+            sheet.page.calligraphyNib = prefs.calligraphyNib
             sheet.page.eraserRadiusDp = prefs.eraserRadiusDp
             sheet.page.onEyedropperColor = { picked ->
                 if (picked != null) {
@@ -434,6 +419,8 @@ open class EditorActivity : Activity() {
                         onMenuVisibility = sheet::menuVisible,
                     )
                 }
+                override fun onOpenSettings() = openEditorSettings()
+                override fun onOpenGesturesGuide() = EditorSettingsDialogs.showGesturesGuide(this@EditorActivity, sheet::menuVisible)
                 override fun onSaveBookmark() { sketch?.let(::promptSaveBookmark) }
                 override fun onRestoreBookmark(bookmark: ViewBookmark) {
                     sheet.cancelGesture()
@@ -452,6 +439,7 @@ open class EditorActivity : Activity() {
                 override fun onPasteImage() = pasteImage()
                 override fun onInsertImage() = pick(INSERT_IMAGE)
                 override fun onInsertPdf() = pick(INSERT_PDF)
+                override fun onOpenStamps() = openStampsLibrary()
                 override fun onToggleReferencePin() {
                     val existing = referencePin
                     if (existing != null && existing.isVisible) {
@@ -476,6 +464,15 @@ open class EditorActivity : Activity() {
                     var copied: List<Long> = emptyList()
                     history { copied = it.duplicateStrokes(ids, 24.0, 24.0).map { s -> s.id } }
                     if (copied.isNotEmpty()) sheet.page.strokeSelection.setSelection(copied)
+                }
+                override fun onSaveSelectionAsStamp(ids: Set<Long>) {
+                    val doc = sheet.page.document ?: return
+                    val strokes = sheet.page.strokeSelection.activeStrokes(doc).filter { it.id in ids }
+                    if (strokes.isEmpty()) return
+                    EditorSettingsDialogs.showSaveStamp(this@EditorActivity, sheet::menuVisible) { name ->
+                        val saved = StampStore.saveCustom(this@EditorActivity, name, strokes)
+                        if (saved != null) showNotice(getString(R.string.stamps_saved, saved.name))
+                    }
                 }
                 override fun onAlignSelectedStrokes(ids: Set<Long>) = openAlignDistributeDialog(ids)
                 override fun onBringSelectionToFront(ids: Set<Long>) = history { it.reorderStrokes(ids, toFront = true) }
@@ -543,6 +540,93 @@ open class EditorActivity : Activity() {
             },
             onExportFramesPdf = { pick(EXPORT_FRAMES_PDF, savedRev) },
         )
+    }
+
+    private fun openEditorSettings() {
+        val page = sheet.page
+        EditorSettingsDialogs.showSettings(
+            context = this,
+            initial = EditorSettingsDialogs.SettingsState(
+                paperTone = page.paperTone,
+                canvasScale = page.canvasScale,
+                railOnRight = railOnRight,
+                calligraphyNib = page.calligraphyNib,
+                angleSnap = page.angleSnap,
+                gridSnap = page.gridSnap,
+                rotationLocked = page.rotationLocked,
+                stylusButton = page.stylusButtonAction,
+            ),
+            onMenuVisibility = sheet::menuVisible,
+            cb = object : EditorSettingsDialogs.SettingsCallbacks {
+                override fun onPaperTone(tone: PaperTone) {
+                    page.paperTone = tone
+                    prefs.paperTone = tone
+                    sheet.inkSettingsChanged()
+                }
+                override fun onCanvasScale(scale: CanvasScale) {
+                    page.canvasScale = scale
+                    prefs.canvasScale = scale
+                }
+                override fun onRailOnRight(onRight: Boolean) {
+                    if (railOnRight != onRight) {
+                        railOnRight = onRight
+                        prefs.railOnRight = onRight
+                        applyRailSide()
+                    }
+                }
+                override fun onCalligraphyNib(enabled: Boolean) {
+                    page.calligraphyNib = enabled
+                    prefs.calligraphyNib = enabled
+                    sheet.inkSettingsChanged()
+                }
+                override fun onAngleSnap(enabled: Boolean) {
+                    page.angleSnap = enabled
+                    prefs.angleSnap = enabled
+                }
+                override fun onGridSnap(enabled: Boolean) {
+                    page.gridSnap = enabled
+                    prefs.gridSnap = enabled
+                }
+                override fun onRotationLocked(locked: Boolean) {
+                    page.rotationLocked = locked
+                    prefs.rotationLocked = locked
+                }
+                override fun onStylusButton(action: EditorPage.StylusButtonAction) {
+                    page.stylusButtonAction = action
+                    prefs.stylusButtonAction = action
+                }
+                override fun onOpenGesturesGuide() {
+                    EditorSettingsDialogs.showGesturesGuide(this@EditorActivity, sheet::menuVisible)
+                }
+            },
+        )
+    }
+
+    private fun openStampsLibrary() {
+        StampStore.showLibraryDialog(this, sheet::menuVisible) { stamp ->
+            val doc = sheet.page.document ?: return@showLibraryDialog
+            if (!doc.canEditActive) {
+                message(R.string.layer_not_editable)
+                return@showLibraryDialog
+            }
+            val center = sheet.page.captureCenter()
+            val cx = center?.x ?: 0.0
+            val cy = center?.y ?: 0.0
+            var pasted: List<Long> = emptyList()
+            history { pasted = it.pasteStrokes(stamp.strokes, cx, cy) }
+            if (pasted.isNotEmpty()) {
+                val page = sheet.page
+                page.eraseWithNib = false
+                page.partialErase = false
+                page.lineTool = false
+                page.textTool = false
+                page.strokeSelection.setEnabled(true)
+                page.strokeSelection.setSelection(pasted)
+                updateInkStrip()
+                sheet.inkSettingsChanged()
+                showNotice(getString(R.string.stamps_inserted, stamp.name))
+            }
+        }
     }
 
     private fun openAlignDistributeDialog(ids: Set<Long>) {
@@ -937,209 +1021,11 @@ open class EditorActivity : Activity() {
         )
     }
 
-    private fun setupSelectionBar() {
-        selectionCopy.setOnClickListener {
-            val doc = sheet.page.document ?: return@setOnClickListener
-            val strokes = sheet.page.strokeSelection.activeStrokes(doc)
-            if (SketchClipboard.copy(strokes)) {
-                showNotice(getString(R.string.selection_copied, strokes.size))
-                updateSelectionBar()
-            }
-        }
-        selectionPaste.setOnClickListener { pasteFromClipboard() }
-        selectionDuplicate.setOnClickListener {
-            val ids = sheet.page.strokeSelection.selected.toSet()
-            if (ids.isEmpty()) return@setOnClickListener
-            var copied: List<Long> = emptyList()
-            history { copied = it.duplicateStrokes(ids, 24.0, 24.0).map { s -> s.id } }
-            if (copied.isNotEmpty()) sheet.page.strokeSelection.setSelection(copied)
-        }
-        selectionGroup.setOnClickListener {
-            val doc = sheet.page.document ?: return@setOnClickListener
-            val sel = sheet.page.strokeSelection
-            val ids = sel.selected.toSet()
-            if (ids.isEmpty()) return@setOnClickListener
-            val strokes = sel.activeStrokes(doc)
-            val anyGrouped = strokes.any { it.groupId != 0L }
-            val allSameGroup = anyGrouped && strokes.all { it.groupId == strokes.first().groupId }
-            if (allSameGroup) {
-                history { it.ungroupStrokes(ids) }
-            } else if (strokes.size >= 2) {
-                history { it.groupStrokes(ids) }
-            }
-            updateSelectionBar()
-        }
-        selectionFlipH.setOnClickListener {
-            val ids = sheet.page.strokeSelection.selected.toSet()
-            if (ids.isEmpty()) return@setOnClickListener
-            history { it.flipStrokes(ids, horizontal = true) }
-        }
-        selectionFlipV.setOnClickListener {
-            val ids = sheet.page.strokeSelection.selected.toSet()
-            if (ids.isEmpty()) return@setOnClickListener
-            history { it.flipStrokes(ids, horizontal = false) }
-        }
-        selectionRestyle.setOnClickListener {
-            val ids = sheet.page.strokeSelection.selected.toSet()
-            if (ids.isEmpty()) return@setOnClickListener
-            history { it.restyleStrokes(ids, color = sheet.page.inkColor, size = sheet.page.penSize) }
-        }
-        selectionLayer.setOnClickListener {
-            val doc = sheet.page.document ?: return@setOnClickListener
-            val ids = sheet.page.strokeSelection.selected.toSet()
-            if (ids.isEmpty()) return@setOnClickListener
-            val targets = doc.layers.filter { it.id != doc.activeLayerId && it.visible && !it.locked }
-            if (targets.isNotEmpty()) promptMoveSelectionToLayer(ids, targets)
-        }
-        selectionDelete.setOnClickListener {
-            val ids = sheet.page.strokeSelection.selected.toSet()
-            if (ids.isEmpty()) return@setOnClickListener
-            history { it.deleteStrokes(ids) }
-            sheet.page.strokeSelection.clearSelection()
-        }
-        selectionDone.setOnClickListener {
-            sheet.page.strokeSelection.clearSelection()
-        }
-        floatingEdit.setOnClickListener {
-            val doc = sheet.page.document ?: return@setOnClickListener
-            val id = sheet.page.selectedTextId ?: return@setOnClickListener
-            val item = doc.editableText(id) ?: return@setOnClickListener
-            showTextLabelDialog(item, item.x, item.y)
-        }
-        floatingDup.setOnClickListener { selectionDuplicate.performClick() }
-        floatingGroup.setOnClickListener { selectionGroup.performClick() }
-        floatingFlip.setOnClickListener { selectionFlipH.performClick() }
-        floatingAlign.setOnClickListener {
-            val ids = sheet.page.strokeSelection.selected.toSet()
-            if (ids.isNotEmpty()) openAlignDistributeDialog(ids)
-        }
-        floatingDelete.setOnClickListener {
-            val textId = sheet.page.selectedTextId
-            if (textId != null) {
-                history { it.removeText(textId) }
-                sheet.page.clearTextSelection()
-            } else {
-                selectionDelete.performClick()
-            }
-        }
-    }
+    private fun setupSelectionBar() = selectionBarController.bind()
 
-    private fun updateSelectionBar() {
-        if (namedSketch == null || focusMode) {
-            selectionBar.visibility = View.GONE
-            floatingSelectionPill.visibility = View.GONE
-            return
-        }
-        val sel = sheet.page.strokeSelection
-        val doc = sheet.page.document
-        val hasSel = sel.enabled && sel.hasSelection && doc != null
-        val showPasteOnly = sel.enabled && !sel.hasSelection && doc != null && SketchClipboard.hasContent && doc.canEditActive
-        val show = hasSel || showPasteOnly
-        selectionBar.visibility = if (show) View.VISIBLE else View.GONE
-        if (show) {
-            val selVis = if (hasSel) View.VISIBLE else View.GONE
-            selectionCopy.visibility = selVis
-            selectionDuplicate.visibility = selVis
-            selectionFlipH.visibility = selVis
-            selectionFlipV.visibility = selVis
-            selectionRestyle.visibility = selVis
-            selectionDelete.visibility = selVis
-            selectionDone.visibility = selVis
-            selectionPaste.visibility = if (SketchClipboard.hasContent && doc!!.canEditActive) View.VISIBLE else View.GONE
-            if (!hasSel) {
-                selectionCount.setText(R.string.selection_clipboard_ready)
-                selectionGroup.visibility = View.GONE
-                selectionLayer.visibility = View.GONE
-            } else {
-                selectionCount.text = getString(R.string.selection_count, sel.selected.size)
-                val active = sel.activeStrokes(doc!!)
-                val allSameGroup = active.isNotEmpty() && active.first().groupId != 0L &&
-                    active.all { it.groupId == active.first().groupId }
-                if (allSameGroup) {
-                    selectionGroup.visibility = View.VISIBLE
-                    selectionGroup.setText(R.string.selection_action_ungroup)
-                } else if (active.size >= 2) {
-                    selectionGroup.visibility = View.VISIBLE
-                    selectionGroup.setText(R.string.selection_action_group)
-                } else {
-                    selectionGroup.visibility = View.GONE
-                }
-                val hasLayerTargets = doc.layers.any { it.id != doc.activeLayerId && it.visible && !it.locked }
-                selectionLayer.visibility = if (hasLayerTargets) View.VISIBLE else View.GONE
-            }
-        }
-        updateFloatingSelectionPill()
-        updateModeHintChip()
-        updatePageJumpBar()
-    }
+    private fun updateSelectionBar() = selectionBarController.update()
 
-    private fun updateFloatingSelectionPill() {
-        if (namedSketch == null || focusMode || !::sheetHost.isInitialized || sheetHost.width <= 0 || sheetHost.height <= 0) {
-            if (::floatingSelectionPill.isInitialized) floatingSelectionPill.visibility = View.GONE
-            return
-        }
-        val doc = sheet.page.document ?: run {
-            floatingSelectionPill.visibility = View.GONE
-            return
-        }
-        val strokeBox = sheet.page.strokeSelection.selectionScreenBounds(doc)
-        val textBox = if (strokeBox == null) sheet.page.selectedTextScreenBounds(doc) else null
-        val box = strokeBox ?: textBox ?: run {
-            floatingSelectionPill.visibility = View.GONE
-            return
-        }
-        if (strokeBox != null) {
-            floatingEdit.visibility = View.GONE
-            floatingDup.visibility = View.VISIBLE
-            floatingFlip.visibility = View.VISIBLE
-            floatingAlign.visibility = if (AlignDistribute.unitCount(doc, sheet.page.strokeSelection.selected) >= 2) View.VISIBLE else View.GONE
-            floatingDelete.visibility = View.VISIBLE
-            val active = sheet.page.strokeSelection.activeStrokes(doc)
-            val allSameGroup = active.isNotEmpty() && active.first().groupId != 0L &&
-                active.all { it.groupId == active.first().groupId }
-            if (allSameGroup) {
-                floatingGroup.visibility = View.VISIBLE
-                floatingGroup.setText(R.string.selection_action_ungroup)
-            } else if (active.size >= 2) {
-                floatingGroup.visibility = View.VISIBLE
-                floatingGroup.setText(R.string.selection_action_group)
-            } else {
-                floatingGroup.visibility = View.GONE
-            }
-        } else {
-            floatingEdit.visibility = View.VISIBLE
-            floatingDup.visibility = View.GONE
-            floatingGroup.visibility = View.GONE
-            floatingFlip.visibility = View.GONE
-            floatingAlign.visibility = View.GONE
-            floatingDelete.visibility = View.VISIBLE
-        }
-        floatingSelectionPill.measure(
-            View.MeasureSpec.makeMeasureSpec(sheetHost.width, View.MeasureSpec.AT_MOST),
-            View.MeasureSpec.makeMeasureSpec(dp(44), View.MeasureSpec.AT_MOST),
-        )
-        val pw = floatingSelectionPill.measuredWidth
-        val ph = floatingSelectionPill.measuredHeight
-        val pad = dp(10)
-        val minTop = if (selectionBar.visibility == View.VISIBLE) dp(54) else pad
-        val gap = dp(14)
-        val cx = ((box.left + box.right) * 0.5f - pw * 0.5f).roundToInt()
-            .coerceIn(pad, (sheetHost.width - pw - pad).coerceAtLeast(pad))
-        val belowY = (box.bottom + gap).roundToInt()
-        val aboveY = (box.top - ph - dp(38)).roundToInt() // Clear top rotation handle stem.
-        val topY = when {
-            belowY + ph + pad <= sheetHost.height -> maxOf(minTop, belowY)
-            aboveY >= minTop -> aboveY
-            else -> (sheetHost.height - ph - pad).coerceAtLeast(minTop)
-        }
-        val lp = floatingSelectionPill.layoutParams as FrameLayout.LayoutParams
-        if (lp.leftMargin != cx || lp.topMargin != topY) {
-            lp.leftMargin = cx
-            lp.topMargin = topY
-            floatingSelectionPill.layoutParams = lp
-        }
-        floatingSelectionPill.visibility = View.VISIBLE
-    }
+    private fun updateFloatingSelectionPill() = selectionBarController.updateFloatingPill()
 
     private fun updateModeHintChip() {
         if (!::modeHintChip.isInitialized) return
@@ -2135,63 +2021,34 @@ open class EditorActivity : Activity() {
             (::viewPopover.isInitialized && viewPopover.isOpen)) {
             return super.onKeyDown(keyCode, event)
         }
-        val ctrl = event.isCtrlPressed || event.isMetaPressed
-        val page = sheet.page
-        if (ctrl && keyCode == KeyEvent.KEYCODE_Z) {
-            if (event.isShiftPressed) history(StrokeDocument::redo) else history(StrokeDocument::undo)
-            return true
-        }
-        if (ctrl && keyCode == KeyEvent.KEYCODE_Y) {
-            history(StrokeDocument::redo)
-            return true
-        }
-        if (!ctrl && !event.isAltPressed) {
-            when (keyCode) {
-                KeyEvent.KEYCODE_1 -> { brushes[InkStyle.FINELINER]?.performClick(); return true }
-                KeyEvent.KEYCODE_2 -> { brushes[InkStyle.PEN]?.performClick(); return true }
-                KeyEvent.KEYCODE_3 -> { brushes[InkStyle.PENCIL]?.performClick(); return true }
-                KeyEvent.KEYCODE_4 -> { brushes[InkStyle.BRUSH]?.performClick(); return true }
-                KeyEvent.KEYCODE_5 -> { brushes[InkStyle.HIGHLIGHTER]?.performClick(); return true }
-                KeyEvent.KEYCODE_E -> { inkEraser.performClick(); return true }
-                KeyEvent.KEYCODE_L -> { toolLasso.performClick(); return true }
-                KeyEvent.KEYCODE_S -> { toolLine.performClick(); return true }
-                KeyEvent.KEYCODE_T -> { toolText.performClick(); return true }
-                KeyEvent.KEYCODE_R -> {
-                    val show = !page.ruler.visible
-                    if (show) {
-                        val v = findViewById<View>(R.id.sheet)
-                        page.ruler.centerIn(v.width, v.height)
-                    }
-                    page.ruler.visible = show
-                    page.redraw()
-                    sheet.inkSettingsChanged()
-                    updatePageJumpBar()
-                    return true
+        val handled = EditorKeyboardShortcuts.handleKeyDown(keyCode, event, object : EditorKeyboardShortcuts.Host {
+            override val page get() = sheet.page
+            override val focusMode get() = this@EditorActivity.focusMode
+            override fun undo() = history(StrokeDocument::undo)
+            override fun redo() = history(StrokeDocument::redo)
+            override fun selectBrush(style: InkStyle) { brushes[style]?.performClick() }
+            override fun toggleEraser() { inkEraser.performClick() }
+            override fun toggleLasso() { toolLasso.performClick() }
+            override fun toggleShapeTool() { toolLine.performClick() }
+            override fun toggleTextTool() { toolText.performClick() }
+            override fun toggleRuler() {
+                val show = !sheet.page.ruler.visible
+                if (show) {
+                    val v = findViewById<View>(R.id.sheet)
+                    sheet.page.ruler.centerIn(v.width, v.height)
                 }
-                KeyEvent.KEYCODE_F -> { setFocusMode(!focusMode); return true }
-                KeyEvent.KEYCODE_0 -> { sheet.overview(); return true }
-                KeyEvent.KEYCODE_ESCAPE -> {
-                    when {
-                        page.strokeSelection.hasSelection -> page.strokeSelection.clearSelection()
-                        page.ruler.visible -> {
-                            page.ruler.visible = false
-                            page.redraw()
-                            sheet.inkSettingsChanged()
-                            updatePageJumpBar()
-                        }
-                        page.symmetry.active -> {
-                            page.symmetry.mode = SymmetryGuide.Mode.OFF
-                            page.redraw()
-                            sheet.inkSettingsChanged()
-                        }
-                        focusMode -> setFocusMode(false)
-                        else -> return super.onKeyDown(keyCode, event)
-                    }
-                    return true
-                }
+                sheet.page.ruler.visible = show
+                onRulerOrSymmetryDismissed()
             }
-        }
-        return super.onKeyDown(keyCode, event)
+            override fun setFocusMode(enabled: Boolean) = this@EditorActivity.setFocusMode(enabled)
+            override fun overview() = sheet.overview()
+            override fun onRulerOrSymmetryDismissed() {
+                sheet.page.redraw()
+                sheet.inkSettingsChanged()
+                updatePageJumpBar()
+            }
+        })
+        return if (handled) true else super.onKeyDown(keyCode, event)
     }
 
     internal fun returnToSketchbook() {

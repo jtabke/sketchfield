@@ -308,6 +308,8 @@ private class TouchHelperPen(private val sheet: EditorSheet) : EditorFastInk {
             host.width > 0 && host.height > 0 && host.width == sheet.width && host.height == sheet.height &&
             page.topDraft && !page.eraseWithNib && !page.partialErase && !page.lineTool && !page.textTool &&
             !page.eyedropperMode && !page.recognizeShapes && !page.ruler.visible && !page.symmetry.active &&
+            page.paperTone == org.sketchfield.core.canvas.PaperTone.WHITE &&
+            !(page.calligraphyNib && (page.penStyle == InkStyle.PEN || page.penStyle == InkStyle.BRUSH)) &&
             !(page.gridSnap && page.paperGrid != PaperGrid.NONE)
     }
 

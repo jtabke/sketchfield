@@ -2,6 +2,8 @@ package org.sketchfield.prototype.editor
 
 import android.content.Context
 import android.content.SharedPreferences
+import org.sketchfield.core.canvas.CanvasScale
+import org.sketchfield.core.canvas.PaperTone
 import org.sketchfield.core.ink.DashPattern
 import org.sketchfield.core.ink.InkColor
 import org.sketchfield.core.ink.InkStyle
@@ -77,6 +79,18 @@ internal class EditorPreferences(context: Context) {
     var dashPattern: DashPattern
         get() = DashPattern.decode(prefs.getInt(DASH_PATTERN, DashPattern.SOLID.wire))
         set(value) { prefs.edit().putInt(DASH_PATTERN, value.wire).apply() }
+
+    var canvasScale: CanvasScale
+        get() = CanvasScale.decode(prefs.getInt(CANVAS_SCALE, CanvasScale.PIXELS.wire))
+        set(value) { prefs.edit().putInt(CANVAS_SCALE, value.wire).apply() }
+
+    var paperTone: PaperTone
+        get() = PaperTone.decode(prefs.getInt(PAPER_TONE, PaperTone.WHITE.wire))
+        set(value) { prefs.edit().putInt(PAPER_TONE, value.wire).apply() }
+
+    var calligraphyNib: Boolean
+        get() = prefs.getBoolean(CALLIGRAPHY_NIB, false)
+        set(value) { prefs.edit().putBoolean(CALLIGRAPHY_NIB, value).apply() }
 
     var eraserRadiusDp: Float
         get() = prefs.getFloat(ERASER_RADIUS_DP, 10f).coerceIn(6f, 40f)
@@ -177,6 +191,9 @@ internal class EditorPreferences(context: Context) {
         private const val SHAPE_KIND = "shapeKind"
         private const val SHAPE_FILLED = "shapeFilled"
         private const val DASH_PATTERN = "dashPattern"
+        private const val CANVAS_SCALE = "canvasScale"
+        private const val PAPER_TONE = "paperTone"
+        private const val CALLIGRAPHY_NIB = "calligraphyNib"
         private const val ERASER_RADIUS_DP = "eraserRadiusDp"
     }
 }

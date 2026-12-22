@@ -16,11 +16,13 @@ import kotlin.math.abs
 import kotlin.math.atan2
 import kotlin.math.hypot
 import kotlin.math.roundToInt
+import org.sketchfield.core.canvas.CanvasScale
 import org.sketchfield.core.canvas.GridSnap
 import org.sketchfield.core.canvas.MultiFingerTap
 import org.sketchfield.core.canvas.OffscreenCompass
 import org.sketchfield.core.canvas.PageFrame
 import org.sketchfield.core.canvas.PaperGrid
+import org.sketchfield.core.canvas.PaperTone
 import org.sketchfield.core.canvas.RulerGuide
 import org.sketchfield.core.canvas.SymmetryGuide
 import org.sketchfield.core.geometry.LassoSelection
@@ -72,6 +74,22 @@ internal class EditorPage(private val view: View, val redraw: () -> Unit) {
                 redraw()
             }
         }
+    var paperTone = PaperTone.WHITE
+        set(value) {
+            if (field != value) {
+                field = value
+                pen.invertBlackInk = value.invertBlackInk
+                redraw()
+            }
+        }
+    var canvasScale = CanvasScale.PIXELS
+        set(value) {
+            if (field != value) {
+                field = value
+                if (ruler.visible) redraw()
+            }
+        }
+    var calligraphyNib = false
     private val navPreview = NavigationPreview()
     val isNavigating get() = navPreview.isActive
     fun navigationSnapshot(): Bitmap? = navPreview.bitmap
@@ -666,9 +684,13 @@ internal class EditorPage(private val view: View, val redraw: () -> Unit) {
                         }
                         else -> {
                             val rawDraft = draft()
-                            val committed = if (!drawingLine && rulerLockedEdge == 0 && strokeSmoothing > 0.01f && rawDraft.size >= 4) {
+                            val stabilized = if (!drawingLine && rulerLockedEdge == 0 && strokeSmoothing > 0.01f && rawDraft.size >= 4) {
                                 StrokeStabilizer.smooth(rawDraft, strokeSmoothing)
                             } else rawDraft
+                            val committed = if (calligraphyNib && !drawingLine &&
+                                (draftStyle == InkStyle.PEN || draftStyle == InkStyle.BRUSH) && stabilized.size >= 2) {
+                                StrokeStabilizer.applyCalligraphyNib(stabilized)
+                            } else stabilized
                             val dashed = if ((drawingLine || rulerLockedEdge != 0) && dashPattern != DashPattern.SOLID) {
                                 DiagramShapes.applyDash(committed, dashPattern, camera.worldLength(12.0 * view.resources.displayMetrics.density))
                             } else null
@@ -1465,7 +1487,8 @@ internal class EditorPage(private val view: View, val redraw: () -> Unit) {
 
     private fun drawCommitted(canvas: Canvas, document: StrokeDocument, sweep: EraseGesture?, insertDraftInStack: Boolean): Boolean {
         // SurfaceHolder may expand the requested damage; redraw its actual clip in painter order.
-        grid.draw(canvas, paperGrid)
+        if (paperTone != PaperTone.WHITE) canvas.drawColor(paperTone.backgroundArgb)
+        grid.draw(canvas, paperGrid, paperTone)
         if (pageFrames.isNotEmpty()) canvasFrames.draw(canvas, pageFrames, view.resources.displayMetrics.density)
         val clip = canvas.clipBounds
         val bounds = camera.worldBounds(clip.left - 1.0, clip.top - 1.0, clip.right + 1.0, clip.bottom + 1.0)
@@ -1496,7 +1519,7 @@ internal class EditorPage(private val view: View, val redraw: () -> Unit) {
                     val area = imageSelection.bounds(image)
                     if (area.intersects(bounds)) {
                         beforeLayer(image.layerId)
-                        images.draw(canvas, image, area)
+                        images.draw(canvas, image, area, alpha = if (dimImagesForTracing) 102 else 255)
                     }
                 }, { stroke ->
                     beforeLayer(stroke.layerId)
@@ -1639,7 +1662,7 @@ internal class EditorPage(private val view: View, val redraw: () -> Unit) {
         if (strokeSelection.enabled) strokeSelection.draw(canvas, document)
         if (selectedTextId != null) drawSelectedTextFrame(canvas, document)
         if (symmetry.active) canvasSymmetry.draw(canvas, symmetry, view.width, view.height)
-        if (ruler.visible) canvasRuler.draw(canvas, ruler)
+        if (ruler.visible) canvasRuler.draw(canvas, ruler, canvasScale)
     }
 
     private fun drawLineReadoutBadge(canvas: Canvas) {
@@ -1657,11 +1680,11 @@ internal class EditorPage(private val view: View, val redraw: () -> Unit) {
         val d = view.resources.displayMetrics.density
         if (viewLen < 24.0 * d) return
 
-        val worldLen = hypot(b.x - a.x, b.y - a.y).roundToInt()
+        val distText = canvasScale.formatDistance(hypot(b.x - a.x, b.y - a.y))
         val rawDeg = (-atan2(dy.toDouble(), dx.toDouble()) * 180.0 / PI + 360.0) % 180.0
         val deg = rawDeg.roundToInt().let { if (it == 180) 0 else it }
         val snapped = angleSnap && (deg % 15 == 0 || abs(rawDeg - deg) < 0.35 && deg % 15 == 0)
-        val label = if (snapped) "${deg}\u00B0 \u00B7 ${worldLen}px" else "${deg}\u00B0 \u00B7 ${worldLen}"
+        val label = if (snapped) "${deg}\u00B0 \u00B7 $distText" else "${deg}\u00B0 \u00B7 $distText"
 
         lineBadgeTextPaint.textSize = 11.5f * d
         lineBadgeTextPaint.isFakeBoldText = snapped

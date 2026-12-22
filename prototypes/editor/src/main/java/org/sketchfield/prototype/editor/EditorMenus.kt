@@ -33,6 +33,8 @@ internal object EditorMenus {
         fun onOverview()
         fun onFindText()
         fun onSketchInfo()
+        fun onOpenSettings()
+        fun onOpenGesturesGuide()
         fun onSaveBookmark()
         fun onRestoreBookmark(bookmark: ViewBookmark)
         fun onDeleteBookmark()
@@ -41,6 +43,7 @@ internal object EditorMenus {
         fun onPasteImage()
         fun onInsertImage()
         fun onInsertPdf()
+        fun onOpenStamps()
         fun onToggleReferencePin()
         fun onManagePageFrames()
         fun onToggleImageEdit(enable: Boolean)
@@ -48,6 +51,7 @@ internal object EditorMenus {
         fun onDeleteSelectedImage(id: Long)
         fun onPasteClipboardStrokes()
         fun onDuplicateSelectedStrokes(ids: Set<Long>)
+        fun onSaveSelectionAsStamp(ids: Set<Long>)
         fun onAlignSelectedStrokes(ids: Set<Long>)
         fun onBringSelectionToFront(ids: Set<Long>)
         fun onSendSelectionToBack(ids: Set<Long>)
@@ -121,6 +125,8 @@ internal object EditorMenus {
                 labelRes = if (params.railOnRight) R.string.editor_rail_to_left else R.string.editor_rail_to_right,
                 iconRes = R.drawable.ic_swap_rail,
             ) { cb.onToggleRailSide() }
+            item(R.string.settings_menu, iconRes = R.drawable.ic_edit) { cb.onOpenSettings() }
+            item(R.string.gestures_guide_menu, iconRes = R.drawable.ic_bookmark) { cb.onOpenGesturesGuide() }
         }
         if (!params.isTrial) {
             val doc = params.doc
@@ -138,6 +144,7 @@ internal object EditorMenus {
                     cb.onInsertPdf()
                 }
                 if (sketch != null) {
+                    item(R.string.stamps_menu, iconRes = R.drawable.ic_add) { cb.onOpenStamps() }
                     item(
                         labelRes = if (params.referencePinVisible) R.string.reference_pin_close_menu else R.string.reference_pin_menu,
                         iconRes = R.drawable.ic_image,
@@ -175,6 +182,9 @@ internal object EditorMenus {
                     section(R.string.menu_section_selection)
                     val ids = page.strokeSelection.selected.toSet()
                     item(R.string.selection_duplicate, iconRes = R.drawable.ic_add) { cb.onDuplicateSelectedStrokes(ids) }
+                    if (sketch != null) {
+                        item(R.string.stamps_save_menu, iconRes = R.drawable.ic_bookmark) { cb.onSaveSelectionAsStamp(ids) }
+                    }
                     if (AlignDistribute.unitCount(doc, ids) >= 2) {
                         item(R.string.selection_align, iconRes = R.drawable.ic_template_square) {
                             cb.onAlignSelectedStrokes(ids)

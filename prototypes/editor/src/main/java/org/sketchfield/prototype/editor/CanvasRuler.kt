@@ -6,6 +6,7 @@ import android.graphics.Paint
 import android.graphics.RectF
 import android.graphics.Typeface
 import java.util.Locale
+import org.sketchfield.core.canvas.CanvasScale
 import org.sketchfield.core.canvas.RulerGuide
 import org.sketchfield.core.canvas.Viewport
 import kotlin.math.ceil
@@ -46,7 +47,7 @@ internal class CanvasRuler(private val camera: Viewport) {
     private val bodyRect = RectF()
     private val pillRect = RectF()
 
-    fun draw(canvas: Canvas, ruler: RulerGuide) {
+    fun draw(canvas: Canvas, ruler: RulerGuide, scale: CanvasScale = CanvasScale.PIXELS) {
         if (!ruler.visible) return
         val cx = ruler.cx.toFloat()
         val cy = ruler.cy.toFloat()
@@ -79,9 +80,10 @@ internal class CanvasRuler(private val camera: Viewport) {
                 canvas.drawLine(tx, hw, tx, hw - tickLen, tickPaint)
             }
 
-            // Center angle readout badge
-            val label = String.format(Locale.ROOT, "%.1f°", ruler.displayDegrees())
-            val badgeW = 92f
+            // Center angle readout badge (+ calibrated unit symbol when active)
+            val degText = String.format(Locale.ROOT, "%.1f°", ruler.displayDegrees())
+            val label = if (scale == CanvasScale.PIXELS) degText else "$degText · ${scale.symbol}"
+            val badgeW = if (scale == CanvasScale.PIXELS) 92f else 128f
             val badgeH = 38f
             pillRect.set(-badgeW * 0.5f, -badgeH * 0.5f, badgeW * 0.5f, badgeH * 0.5f)
             canvas.drawRoundRect(pillRect, 19f, 19f, pillFillPaint)
@@ -90,7 +92,7 @@ internal class CanvasRuler(private val camera: Viewport) {
             canvas.drawText(label, 0f, textY, textPaint)
 
             // 1-tap `×` close button right beside the angle badge
-            val closeX = RulerGuide.CLOSE_BTN_OFFSET_X.toFloat()
+            val closeX = RulerGuide.CLOSE_BTN_OFFSET_X.toFloat() + (if (scale == CanvasScale.PIXELS) 0f else 18f)
             val closeR = RulerGuide.CLOSE_BTN_RADIUS.toFloat()
             canvas.drawCircle(closeX, 0f, closeR, pillFillPaint)
             canvas.drawCircle(closeX, 0f, closeR, pillStrokePaint)

@@ -50,7 +50,14 @@ internal class CanvasPen(private val camera: Viewport) {
     private val path = Path()
     private val clipRect = Rect()
     private val projected = FloatArray(4)
-    private var activeColor = InkColor.BLACK
+    private var activeColor: InkColor? = null
+    var invertBlackInk: Boolean = false
+        set(value) {
+            if (field != value) {
+                field = value
+                activeColor = null
+            }
+        }
     // Reusable scratch arrays for zero-GC filled tapered-ribbon outline tessellation (x, y, halfWidth).
     private var ribX = FloatArray(128)
     private var ribY = FloatArray(128)
@@ -120,7 +127,7 @@ internal class CanvasPen(private val camera: Viewport) {
 
     private fun setColor(color: InkColor) {
         if (activeColor != color) {
-            val argb = opaqueInkArgb(color)
+            val argb = if (invertBlackInk && color == InkColor.BLACK) 0xFFF2F2F2.toInt() else opaqueInkArgb(color)
             fillPaint.color = argb
             strokePaint.color = argb
             activeColor = color

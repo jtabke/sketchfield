@@ -8,8 +8,10 @@ import android.view.MotionEvent
 import android.view.View
 import android.widget.FrameLayout
 import org.sketchfield.core.canvas.PaperGrid
+import org.sketchfield.core.canvas.PaperTone
 import org.sketchfield.core.ink.BasicPen
 import org.sketchfield.core.ink.InkBounds
+import org.sketchfield.core.ink.InkStyle
 import org.sketchfield.prototype.editor.InkStageTimings.Stage.INPUT_CURRENT_AGE
 import org.sketchfield.prototype.editor.InkStageTimings.Stage.INPUT_OLDEST_AGE
 import org.sketchfield.prototype.editor.InkStageTimings.Stage.PAGE_INPUT
@@ -229,7 +231,10 @@ private class DirectPen(private val sheet: EditorSheet, private val selection: D
         val page = sheet.page
         val toolOk = if (forLasso) page.strokeSelection.enabled && !page.imageSelection.enabled && page.document?.canEditActive == true
         else page.topDraft && !page.eraseWithNib && !page.partialErase && !page.lineTool && !page.textTool &&
-            !page.eyedropperMode && !page.ruler.visible && !page.symmetry.active && !(page.gridSnap && page.paperGrid != PaperGrid.NONE) &&
+            !page.eyedropperMode && !page.ruler.visible && !page.symmetry.active &&
+            page.paperTone == PaperTone.WHITE &&
+            !(page.calligraphyNib && (page.penStyle == InkStyle.PEN || page.penStyle == InkStyle.BRUSH)) &&
+            !(page.gridSnap && page.paperGrid != PaperGrid.NONE) &&
             (!page.penStyle.isTranslucent || edge?.supportsDryMediaPreview == true)
         return resumed && !menu && host.isAttachedToWindow && host.isShown && host.hasWindowFocus() &&
             host.windowVisibility == View.VISIBLE && host.isLaidOut && !sheet.isLayoutRequested &&

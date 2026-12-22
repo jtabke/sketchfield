@@ -4,6 +4,7 @@ import android.graphics.Canvas
 import android.graphics.Paint
 import android.graphics.Rect
 import org.sketchfield.core.canvas.PaperGrid
+import org.sketchfield.core.canvas.PaperTone
 import org.sketchfield.core.canvas.Viewport
 
 /**
@@ -25,9 +26,11 @@ internal class CanvasGrid(private val camera: Viewport) {
     private val clip = Rect()
     private var buffer = FloatArray(1024)
 
-    fun draw(canvas: Canvas, grid: PaperGrid) {
+    fun draw(canvas: Canvas, grid: PaperGrid, tone: PaperTone = PaperTone.WHITE) {
         if (grid == PaperGrid.NONE) return
         if (!canvas.getClipBounds(clip) || clip.isEmpty) return
+        linePaint.color = tone.gridLineArgb
+        dotPaint.color = tone.gridDotArgb
         val bounds = camera.worldBounds(clip.left - 2.0, clip.top - 2.0, clip.right + 2.0, clip.bottom + 2.0)
         val spacing = PaperGrid.effectiveSpacing(camera.scale)
         when (grid) {

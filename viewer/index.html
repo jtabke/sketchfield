@@ -1,0 +1,685 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>Sketchfield Desktop Viewer</title>
+  <style>
+    :root {
+      --bg: #ffffff;
+      --surface: #f6f6f6;
+      --ink: #171717;
+      --muted: #666666;
+      --border: #d4d4d4;
+      --accent: #171717;
+    }
+    * { box-sizing: border-box; }
+    html, body {
+      margin: 0; padding: 0; height: 100%; width: 100%;
+      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Inter, sans-serif;
+      color: var(--ink); background: var(--bg); overflow: hidden;
+    }
+    .app { display: flex; flex-direction: column; height: 100vh; }
+    header {
+      display: flex; align-items: center; gap: 10px;
+      padding: 8px 14px; border-bottom: 1px solid var(--border);
+      background: var(--bg); flex-shrink: 0;
+    }
+    .brand { font-weight: 700; font-size: 15px; letter-spacing: -0.02em; }
+    .meta { font-size: 12px; color: var(--muted); flex: 1; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+    button, select {
+      font: inherit; font-size: 12.5px; font-weight: 500;
+      padding: 6px 11px; border: 1.5px solid var(--ink); border-radius: 7px;
+      background: var(--bg); color: var(--ink); cursor: pointer;
+    }
+    button:hover, select:hover { background: var(--surface); }
+    button.primary { background: var(--ink); color: var(--bg); }
+    button.primary:hover { opacity: 0.9; }
+    button:disabled { opacity: 0.38; cursor: default; }
+    .workspace { display: flex; flex: 1; min-height: 0; position: relative; }
+    aside {
+      width: 256px; border-right: 1px solid var(--border);
+      background: var(--surface); overflow-y: auto; padding: 12px;
+      display: flex; flex-direction: column; gap: 14px; flex-shrink: 0;
+    }
+    aside h3 { margin: 0 0 6px; font-size: 11px; text-transform: uppercase; letter-spacing: 0.06em; color: var(--muted); }
+    .list { display: flex; flex-direction: column; gap: 4px; }
+    .row {
+      display: flex; align-items: center; gap: 8px; padding: 6px 8px;
+      border-radius: 6px; background: var(--bg); border: 1px solid var(--border);
+      font-size: 13px; cursor: pointer;
+    }
+    .row.active { border-color: var(--ink); font-weight: 600; }
+    .row .sub { font-size: 11px; color: var(--muted); margin-left: auto; }
+    .stage { flex: 1; position: relative; overflow: hidden; background: #fff; }
+    canvas { display: block; width: 100%; height: 100%; cursor: grab; }
+    canvas.dragging { cursor: grabbing; }
+    .drop-empty {
+      position: absolute; inset: 0; display: flex; flex-direction: column;
+      align-items: center; justify-content: center; gap: 10px;
+      padding: 24px; text-align: center; pointer-events: none;
+    }
+    .drop-card {
+      pointer-events: auto; max-width: 440px; padding: 28px 32px;
+      border: 2px dashed var(--border); border-radius: 14px; background: var(--bg);
+    }
+    .drop-card h2 { margin: 0 0 8px; font-size: 18px; }
+    .drop-card p { margin: 0 0 16px; font-size: 13.5px; color: var(--muted); line-height: 1.5; }
+    .stage.dragover::after {
+      content: "Drop .sf-backup or Sketchbook .zip";
+      position: absolute; inset: 12px; display: flex; align-items: center; justify-content: center;
+      border: 2px dashed var(--ink); border-radius: 12px;
+      background: rgba(255, 255, 255, 0.92); font-size: 17px; font-weight: 600;
+    }
+    .hud {
+      position: absolute; right: 14px; bottom: 14px;
+      padding: 5px 10px; border-radius: 8px; border: 1.5px solid var(--ink);
+      background: rgba(255, 255, 255, 0.94); font-size: 12px; font-weight: 600;
+    }
+    .error-banner {
+      display: none; padding: 8px 14px; background: #171717; color: #fff; font-size: 13px;
+    }
+    input[type=file] { display: none; }
+  </style>
+</head>
+<body>
+<div class="app">
+  <header>
+    <span class="brand">Sketchfield Viewer</span>
+    <span id="meta" class="meta">Offline companion · Zero server · Drop any .sf-backup or .zip archive</span>
+    <input id="fileInput" type="file" accept=".sf-backup,.zip,application/zip,application/octet-stream" />
+    <button id="openBtn" class="primary">Open File…</button>
+    <select id="toneSelect" title="Paper tone">
+      <option value="white">Paper: White</option>
+      <option value="cream">Paper: Cream</option>
+      <option value="dark">Paper: Dark</option>
+    </select>
+    <button id="fitBtn" disabled>Fit All (0)</button>
+    <button id="exportPngBtn" disabled>Export PNG</button>
+    <button id="exportSvgBtn" disabled>Export SVG</button>
+  </header>
+  <div id="errorBanner" class="error-banner"></div>
+  <div class="workspace">
+    <aside id="sidebar">
+      <div id="archiveSection" style="display:none">
+        <h3>Archive Sketches</h3>
+        <div id="sketchList" class="list"></div>
+      </div>
+      <div>
+        <h3>Layers</h3>
+        <div id="layerList" class="list"><div class="row" style="color:var(--muted);cursor:default">No sketch loaded</div></div>
+      </div>
+      <div>
+        <h3>Sketch Info</h3>
+        <div id="infoBox" style="font-size:12.5px;color:var(--muted);line-height:1.6">—</div>
+      </div>
+    </aside>
+    <main id="stage" class="stage">
+      <canvas id="canvas"></canvas>
+      <div id="dropEmpty" class="drop-empty">
+        <div class="drop-card">
+          <h2>Open a Sketchfield Notebook</h2>
+          <p>Drop any <code>.sf-backup</code> or full Sketchbook <code>.zip</code> archive here to pan, zoom, toggle layers, and export PNG/SVG offline in your browser.</p>
+          <button id="dropOpenBtn" class="primary">Choose .sf-backup or .zip</button>
+        </div>
+      </div>
+      <div id="hud" class="hud" style="display:none">100%</div>
+    </main>
+  </div>
+</div>
+<script>
+(() => {
+  'use strict';
+
+  const SFCP_MAGIC = 0x53464350;
+  const PEN_SCALES = [1.0, 0.65, 1.65]; // MEDIUM=0, THIN=1, THICK=2
+  const COLORS = [
+    '#000000', '#606060', '#1757af', '#be2431',
+    '#20794d', '#e4ae00', '#d96514', '#6e38a8',
+    '#0e7c86', '#c73b78', '#7a4b2a', '#a8a8a8',
+  ];
+  const TONES = {
+    white: { bg: '#ffffff', invertBlack: false },
+    cream: { bg: '#f8f3e6', invertBlack: false },
+    dark:  { bg: '#181a1b', invertBlack: true },
+  };
+
+  // Standard IEEE CRC-32 table matching java.util.zip.CRC32
+  const CRC_TABLE = new Uint32Array(256);
+  for (let i = 0; i < 256; i++) {
+    let c = i;
+    for (let k = 0; k < 8; k++) c = (c & 1) ? (0xedb88320 ^ (c >>> 1)) : (c >>> 1);
+    CRC_TABLE[i] = c >>> 0;
+  }
+  function crc32(bytes, length) {
+    let c = 0xffffffff;
+    for (let i = 0; i < length; i++) c = CRC_TABLE[(c ^ bytes[i]) & 0xff] ^ (c >>> 8);
+    return (c ^ 0xffffffff) >>> 0;
+  }
+
+  class Reader {
+    constructor(buffer) {
+      this.u8 = new Uint8Array(buffer);
+      this.dv = new DataView(buffer);
+      this.pos = 0;
+    }
+    i32() { const v = this.dv.getInt32(this.pos, false); this.pos += 4; return v; }
+    u8v() { return this.u8[this.pos++]; }
+    i64() { const v = this.dv.getBigInt64(this.pos, false); this.pos += 8; return v.toString(); }
+    f32() { const v = this.dv.getFloat32(this.pos, false); this.pos += 4; return v; }
+    f64() { const v = this.dv.getFloat64(this.pos, false); this.pos += 8; return v; }
+    utf() {
+      const len = this.dv.getUint16(this.pos, false); this.pos += 2;
+      const slice = this.u8.subarray(this.pos, this.pos + len);
+      this.pos += len;
+      return new TextDecoder('utf-8').decode(slice);
+    }
+    bytes(n) { const out = this.u8.slice(this.pos, this.pos + n); this.pos += n; return out; }
+  }
+
+  function decodeSfcp(buffer) {
+    const r = new Reader(buffer);
+    if (r.u8.length < 28) throw new Error('File too small to be a Sketchfield backup.');
+    if (r.i32() !== SFCP_MAGIC) throw new Error('Invalid SFCP header magic.');
+    const version = r.i32();
+    if (version < 0 || version > 7) throw new Error(`Unsupported SFCP version: ${version}`);
+    const revision = r.i64();
+    const nextId = r.i64();
+
+    let layers = [{ id: '1', name: 'Layer 1', visible: true, locked: false, opacity: 1.0 }];
+    if (version >= 3) {
+      const n = r.i32();
+      layers = [];
+      for (let i = 0; i < n; i++) {
+        const id = r.i64();
+        const name = r.utf();
+        const flags = r.u8v();
+        const opacity = version >= 6 ? Math.max(0.1, Math.min(1.0, r.u8v() / 255)) : 1.0;
+        layers.push({ id, name, visible: (flags & 1) !== 0, locked: (flags & 2) !== 0, opacity });
+      }
+    }
+
+    const strokeCount = r.i32();
+    const strokes = [];
+    for (let i = 0; i < strokeCount; i++) {
+      const id = r.i64();
+      const layerId = version >= 3 ? r.i64() : '1';
+      const n = r.i32();
+      let size = 0, style = 0, color = 0, widthScale = 1.0, groupId = '0';
+      const breaks = new Set();
+      if (version >= 1) {
+        size = r.u8v();
+        if (version >= 2) {
+          style = r.u8v();
+          color = r.u8v();
+        }
+        if (version >= 5) widthScale = r.f32();
+        if (version >= 7) groupId = r.i64();
+        const bc = r.i32();
+        for (let b = 0; b < bc; b++) breaks.add(r.i32());
+      }
+      const samples = new Array(n);
+      for (let j = 0; j < n; j++) {
+        samples[j] = { x: r.f64(), y: r.f64(), t: r.i64(), p: r.f32() };
+      }
+      strokes.push({ id, layerId, size, style, color, widthScale, groupId, breaks, samples });
+    }
+
+    const images = [];
+    if (version >= 4) {
+      const n = r.i32();
+      for (let i = 0; i < n; i++) {
+        const id = r.i64();
+        const layerId = r.i64();
+        const left = r.f64(), top = r.f64(), right = r.f64(), bottom = r.f64();
+        const width = r.i32(), height = r.i32(), byteLen = r.i32();
+        const pngBytes = r.bytes(byteLen);
+        images.push({ id, layerId, left, top, right, bottom, width, height, pngBytes, bmp: null });
+      }
+    }
+
+    const texts = [];
+    if (version >= 7) {
+      const n = r.i32();
+      for (let i = 0; i < n; i++) {
+        texts.push({
+          id: r.i64(), layerId: r.i64(), x: r.f64(), y: r.f64(),
+          fontSize: r.f32(), color: r.u8v(), text: r.utf(),
+        });
+      }
+    }
+
+    const payloadEnd = r.pos;
+    const expectedCrc = crc32(r.u8, payloadEnd);
+    const storedCrc = r.i32() >>> 0;
+    if (expectedCrc !== storedCrc) {
+      throw new Error(`Checksum mismatch (expected 0x${expectedCrc.toString(16)}, got 0x${storedCrc.toString(16)}).`);
+    }
+    return { version, revision, nextId, layers, strokes, images, texts };
+  }
+
+  // Zero-dependency ZIP reader supporting stored (0) and deflate (8) entries via DecompressionStream
+  async function readZipArchive(buffer) {
+    const dv = new DataView(buffer);
+    const u8 = new Uint8Array(buffer);
+    let eocd = -1;
+    for (let i = u8.length - 22; i >= Math.max(0, u8.length - 65557); i--) {
+      if (dv.getUint32(i, true) === 0x06054b50) { eocd = i; break; }
+    }
+    if (eocd < 0) throw new Error('Invalid ZIP archive (EOCD not found).');
+    const totalEntries = dv.getUint16(eocd + 10, true);
+    let offset = dv.getUint32(eocd + 16, true);
+    const files = new Map();
+    const decoder = new TextDecoder('utf-8');
+    for (let i = 0; i < totalEntries; i++) {
+      if (dv.getUint32(offset, true) !== 0x02014b50) break;
+      const method = dv.getUint16(offset + 10, true);
+      const compSize = dv.getUint32(offset + 20, true);
+      const nameLen = dv.getUint16(offset + 28, true);
+      const extraLen = dv.getUint16(offset + 30, true);
+      const commentLen = dv.getUint16(offset + 32, true);
+      const localOffset = dv.getUint32(offset + 42, true);
+      const name = decoder.decode(u8.subarray(offset + 46, offset + 46 + nameLen));
+      offset += 46 + nameLen + extraLen + commentLen;
+
+      const lNameLen = dv.getUint16(localOffset + 26, true);
+      const lExtraLen = dv.getUint16(localOffset + 28, true);
+      const dataStart = localOffset + 30 + lNameLen + lExtraLen;
+      const raw = u8.subarray(dataStart, dataStart + compSize);
+      if (method === 0) {
+        files.set(name, raw.slice().buffer);
+      } else if (method === 8) {
+        if (typeof DecompressionStream === 'undefined') throw new Error('Browser lacks DecompressionStream for deflated ZIP.');
+        const ds = new DecompressionStream('deflate-raw');
+        const stream = new Blob([raw]).stream().pipeThrough(ds);
+        files.set(name, await new Response(stream).arrayBuffer());
+      }
+    }
+    return files;
+  }
+
+  function strokeWidth(pressure, sizeWire, styleWire, widthScale) {
+    const p = Math.max(0, Math.min(1, pressure));
+    let base = 2 + 4 * p;
+    if (styleWire === 1) base = 2.6;
+    else if (styleWire === 2) base = 14.0;
+    else if (styleWire === 3) base = 2.0 + 2.4 * p;
+    else if (styleWire === 4) base = 1.8 + 11.2 * p;
+    return base * (PEN_SCALES[sizeWire] || 1.0) * (widthScale || 1.0);
+  }
+
+  function computeDocBounds(doc) {
+    const vis = new Set(doc.layers.filter(l => l.visible).map(l => l.id));
+    let l = Infinity, t = Infinity, r = -Infinity, b = -Infinity;
+    const expand = (x, y, pad = 0) => {
+      if (x - pad < l) l = x - pad; if (x + pad > r) r = x + pad;
+      if (y - pad < t) t = y - pad; if (y + pad > b) b = y + pad;
+    };
+    for (const s of doc.strokes) {
+      if (!vis.has(s.layerId)) continue;
+      const pad = strokeWidth(1, s.size, s.style, s.widthScale) * 0.5;
+      for (const pt of s.samples) expand(pt.x, pt.y, pad);
+    }
+    for (const img of doc.images) {
+      if (!vis.has(img.layerId)) continue;
+      expand(img.left, img.top); expand(img.right, img.bottom);
+    }
+    for (const txt of doc.texts) {
+      if (!vis.has(txt.layerId)) continue;
+      expand(txt.x, txt.y); expand(txt.x + txt.text.length * txt.fontSize * 0.6, txt.y + txt.fontSize * 1.4);
+    }
+    if (!Number.isFinite(l)) return { left: 0, top: 0, right: 800, bottom: 600 };
+    return { left: l, top: t, right: r, bottom: b };
+  }
+
+  // UI state
+  const canvas = document.getElementById('canvas');
+  const ctx = canvas.getContext('2d');
+  const stage = document.getElementById('stage');
+  const dropEmpty = document.getElementById('dropEmpty');
+  const hud = document.getElementById('hud');
+  const metaEl = document.getElementById('meta');
+  const errorBanner = document.getElementById('errorBanner');
+  const layerList = document.getElementById('layerList');
+  const infoBox = document.getElementById('infoBox');
+  const archiveSection = document.getElementById('archiveSection');
+  const sketchList = document.getElementById('sketchList');
+  const toneSelect = document.getElementById('toneSelect');
+  const fitBtn = document.getElementById('fitBtn');
+  const exportPngBtn = document.getElementById('exportPngBtn');
+  const exportSvgBtn = document.getElementById('exportSvgBtn');
+  const fileInput = document.getElementById('fileInput');
+
+  let currentDoc = null;
+  let currentName = 'sketch';
+  let cam = { cx: 0, cy: 0, scale: 1 };
+  let drag = null;
+
+  function showError(msg) {
+    errorBanner.textContent = msg || '';
+    errorBanner.style.display = msg ? 'block' : 'none';
+  }
+
+  function resizeCanvas() {
+    const dpr = window.devicePixelRatio || 1;
+    canvas.width = Math.max(1, Math.floor(stage.clientWidth * dpr));
+    canvas.height = Math.max(1, Math.floor(stage.clientHeight * dpr));
+    draw();
+  }
+  window.addEventListener('resize', resizeCanvas);
+
+  function fitAll() {
+    if (!currentDoc) return;
+    const b = computeDocBounds(currentDoc);
+    const pad = 48;
+    const w = Math.max(1, stage.clientWidth - pad * 2);
+    const h = Math.max(1, stage.clientHeight - pad * 2);
+    const bw = Math.max(1, b.right - b.left);
+    const bh = Math.max(1, b.bottom - b.top);
+    cam.scale = Math.max(0.05, Math.min(16, Math.min(w / bw, h / bh)));
+    cam.cx = (b.left + b.right) * 0.5;
+    cam.cy = (b.top + b.bottom) * 0.5;
+    draw();
+  }
+
+  function renderDocToContext(targetCtx, doc, width, height, cx, cy, scale, toneKey) {
+    const tone = TONES[toneKey] || TONES.white;
+    targetCtx.save();
+    targetCtx.fillStyle = tone.bg;
+    targetCtx.fillRect(0, 0, width, height);
+    const toX = (wx) => width * 0.5 + (wx - cx) * scale;
+    const toY = (wy) => height * 0.5 + (wy - cy) * scale;
+
+    for (const layer of doc.layers) {
+      if (!layer.visible) continue;
+      targetCtx.save();
+      targetCtx.globalAlpha = layer.opacity;
+      for (const img of doc.images) {
+        if (img.layerId !== layer.id || !img.bmp) continue;
+        targetCtx.drawImage(img.bmp, toX(img.left), toY(img.top), (img.right - img.left) * scale, (img.bottom - img.top) * scale);
+      }
+      for (const s of doc.strokes) {
+        if (s.layerId !== layer.id || !s.samples.length) continue;
+        let hex = COLORS[s.color] || '#000000';
+        if (tone.invertBlack && s.color === 0) hex = '#f2f2f2';
+        targetCtx.strokeStyle = hex;
+        targetCtx.fillStyle = hex;
+        targetCtx.lineCap = 'round';
+        targetCtx.lineJoin = 'round';
+        const isHi = s.style === 2;
+        const isPen = s.style === 3;
+        const prevAlpha = targetCtx.globalAlpha;
+        if (isHi) targetCtx.globalAlpha = prevAlpha * 0.45;
+        if (s.style === 1 || isHi) {
+          const lw = Math.max(0.5, strokeWidth(0.5, s.size, s.style, s.widthScale) * scale);
+          targetCtx.lineWidth = lw;
+          targetCtx.beginPath();
+          for (let i = 0; i < s.samples.length; i++) {
+            const pt = s.samples[i];
+            const sx = toX(pt.x), sy = toY(pt.y);
+            if (i === 0 || s.breaks.has(i)) {
+              targetCtx.moveTo(sx, sy);
+              if (i === s.samples.length - 1 || s.breaks.has(i + 1)) {
+                targetCtx.arc(sx, sy, lw * 0.5, 0, Math.PI * 2);
+              }
+            } else {
+              targetCtx.lineTo(sx, sy);
+            }
+          }
+          targetCtx.stroke();
+        } else {
+          for (let i = 0; i < s.samples.length; i++) {
+            const pt = s.samples[i];
+            const sx = toX(pt.x), sy = toY(pt.y);
+            const w = Math.max(0.5, strokeWidth(pt.p, s.size, s.style, s.widthScale) * scale);
+            if (isPen) targetCtx.globalAlpha = prevAlpha * (0.14 + 0.86 * Math.pow(Math.max(0, Math.min(1, pt.p)), 0.75));
+            if (i === 0 || s.breaks.has(i)) {
+              if (i === s.samples.length - 1 || s.breaks.has(i + 1)) {
+                targetCtx.beginPath(); targetCtx.arc(sx, sy, w * 0.5, 0, Math.PI * 2); targetCtx.fill();
+              }
+            } else {
+              const prev = s.samples[i - 1];
+              targetCtx.lineWidth = w;
+              targetCtx.beginPath(); targetCtx.moveTo(toX(prev.x), toY(prev.y)); targetCtx.lineTo(sx, sy); targetCtx.stroke();
+            }
+          }
+        }
+        targetCtx.globalAlpha = prevAlpha;
+      }
+      for (const txt of doc.texts) {
+        if (txt.layerId !== layer.id) continue;
+        let hex = COLORS[txt.color] || '#000000';
+        if (tone.invertBlack && txt.color === 0) hex = '#f2f2f2';
+        const px = Math.max(6, txt.fontSize * scale);
+        targetCtx.fillStyle = hex;
+        targetCtx.font = `${px}px sans-serif`;
+        const lines = txt.text.split('\n');
+        lines.forEach((line, idx) => {
+          targetCtx.fillText(line, toX(txt.x), toY(txt.y) + px * (1 + idx * 1.3));
+        });
+      }
+      targetCtx.restore();
+    }
+    targetCtx.restore();
+  }
+
+  function draw() {
+    const dpr = window.devicePixelRatio || 1;
+    ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+    if (!currentDoc) {
+      ctx.fillStyle = '#ffffff';
+      ctx.fillRect(0, 0, stage.clientWidth, stage.clientHeight);
+      return;
+    }
+    renderDocToContext(ctx, currentDoc, stage.clientWidth, stage.clientHeight, cam.cx, cam.cy, cam.scale, toneSelect.value);
+    hud.style.display = 'block';
+    hud.textContent = `${Math.round(cam.scale * 100)}%`;
+  }
+
+  function renderSidebar() {
+    if (!currentDoc) return;
+    layerList.innerHTML = '';
+    for (let i = currentDoc.layers.length - 1; i >= 0; i--) {
+      const layer = currentDoc.layers[i];
+      const row = document.createElement('label');
+      row.className = 'row';
+      const cb = document.createElement('input');
+      cb.type = 'checkbox';
+      cb.checked = layer.visible;
+      cb.onchange = () => { layer.visible = cb.checked; draw(); };
+      const title = document.createElement('span');
+      title.textContent = layer.name;
+      const op = document.createElement('span');
+      op.className = 'sub';
+      op.textContent = `${Math.round(layer.opacity * 100)}%`;
+      row.append(cb, title, op);
+      layerList.appendChild(row);
+    }
+    const pts = currentDoc.strokes.reduce((a, s) => a + s.samples.length, 0);
+    infoBox.innerHTML = `
+      <b>${currentName}</b><br/>
+      Format: SFCP v${currentDoc.version} · r${currentDoc.revision}<br/>
+      Strokes: ${currentDoc.strokes.length} (${pts.toLocaleString()} pts)<br/>
+      Layers: ${currentDoc.layers.length} · Images: ${currentDoc.images.length} · Texts: ${currentDoc.texts.length}
+    `;
+  }
+
+  async function loadDocBuffer(name, buffer) {
+    showError('');
+    const doc = decodeSfcp(buffer);
+    for (const img of doc.images) {
+      const blob = new Blob([img.pngBytes], { type: 'image/png' });
+      img.bmp = await createImageBitmap(blob);
+    }
+    currentDoc = doc;
+    currentName = name.replace(/\.sf-backup$/i, '');
+    dropEmpty.style.display = 'none';
+    fitBtn.disabled = false;
+    exportPngBtn.disabled = false;
+    exportSvgBtn.disabled = false;
+    metaEl.textContent = `${currentName} · r${doc.revision} · ${doc.strokes.length} strokes`;
+    renderSidebar();
+    resizeCanvas();
+    fitAll();
+  }
+
+  async function handleFile(file) {
+    try {
+      showError('');
+      const buf = await file.arrayBuffer();
+      const head = new DataView(buf).getUint32(0, false);
+      if (head === SFCP_MAGIC) {
+        archiveSection.style.display = 'none';
+        await loadDocBuffer(file.name, buf);
+      } else {
+        const files = await readZipArchive(buf);
+        const manifestBuf = files.get('manifest.json');
+        const entries = [];
+        if (manifestBuf) {
+          const manifest = JSON.parse(new TextDecoder('utf-8').decode(manifestBuf));
+          for (const sk of (manifest.sketches || [])) {
+            const key = `sketches/${sk.fileName}`;
+            if (files.has(key)) entries.push({ title: sk.title, buf: files.get(key) });
+          }
+        }
+        if (entries.length === 0) {
+          for (const [k, v] of files.entries()) {
+            if (k.endsWith('.sf-backup')) entries.push({ title: k.split('/').pop(), buf: v });
+          }
+        }
+        if (entries.length === 0) throw new Error('No .sf-backup sketches found inside ZIP archive.');
+        archiveSection.style.display = 'block';
+        sketchList.innerHTML = '';
+        entries.forEach((entry, idx) => {
+          const row = document.createElement('div');
+          row.className = 'row' + (idx === 0 ? ' active' : '');
+          row.textContent = entry.title;
+          row.onclick = async () => {
+            [...sketchList.children].forEach(c => c.classList.remove('active'));
+            row.classList.add('active');
+            try { await loadDocBuffer(entry.title, entry.buf); } catch (e) { showError(e.message); }
+          };
+          sketchList.appendChild(row);
+        });
+        await loadDocBuffer(entries[0].title, entries[0].buf);
+      }
+    } catch (e) {
+      showError(e.message || String(e));
+    }
+  }
+
+  // Pan & zoom interactions
+  canvas.addEventListener('mousedown', (e) => {
+    if (!currentDoc) return;
+    drag = { x: e.clientX, y: e.clientY, cx: cam.cx, cy: cam.cy };
+    canvas.classList.add('dragging');
+  });
+  window.addEventListener('mousemove', (e) => {
+    if (!drag) return;
+    cam.cx = drag.cx - (e.clientX - drag.x) / cam.scale;
+    cam.cy = drag.cy - (e.clientY - drag.y) / cam.scale;
+    draw();
+  });
+  window.addEventListener('mouseup', () => { drag = null; canvas.classList.remove('dragging'); });
+  canvas.addEventListener('wheel', (e) => {
+    if (!currentDoc) return;
+    e.preventDefault();
+    const rect = canvas.getBoundingClientRect();
+    const mx = e.clientX - rect.left, my = e.clientY - rect.top;
+    const wx = cam.cx + (mx - stage.clientWidth * 0.5) / cam.scale;
+    const wy = cam.cy + (my - stage.clientHeight * 0.5) / cam.scale;
+    const factor = e.deltaY < 0 ? 1.12 : 1 / 1.12;
+    cam.scale = Math.max(0.05, Math.min(16, cam.scale * factor));
+    cam.cx = wx - (mx - stage.clientWidth * 0.5) / cam.scale;
+    cam.cy = wy - (my - stage.clientHeight * 0.5) / cam.scale;
+    draw();
+  }, { passive: false });
+
+  window.addEventListener('keydown', (e) => { if (e.key === '0' && currentDoc) fitAll(); });
+  toneSelect.onchange = draw;
+  fitBtn.onclick = fitAll;
+
+  exportPngBtn.onclick = () => {
+    if (!currentDoc) return;
+    const b = computeDocBounds(currentDoc);
+    const margin = 24;
+    const worldW = Math.max(1, b.right - b.left + margin * 2);
+    const worldH = Math.max(1, b.bottom - b.top + margin * 2);
+    const scale = Math.min(2.5, 2048 / Math.max(worldW, worldH));
+    const off = document.createElement('canvas');
+    off.width = Math.round(worldW * scale);
+    off.height = Math.round(worldH * scale);
+    renderDocToContext(off.getContext('2d'), currentDoc, off.width, off.height, (b.left + b.right) * 0.5, (b.top + b.bottom) * 0.5, scale, toneSelect.value);
+    const a = document.createElement('a');
+    a.download = `${currentName}.png`;
+    a.href = off.toDataURL('image/png');
+    a.click();
+  };
+
+  exportSvgBtn.onclick = () => {
+    if (!currentDoc) return;
+    const b = computeDocBounds(currentDoc);
+    const m = 16;
+    const ox = b.left - m, oy = b.top - m;
+    const w = Math.max(1, b.right - b.left + m * 2), h = Math.max(1, b.bottom - b.top + m * 2);
+    const tone = TONES[toneSelect.value] || TONES.white;
+    const esc = (s) => s.replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;').replace(/"/g,'&quot;');
+    const f = (v) => Number(v.toFixed(2));
+    const parts = [
+      `<?xml version="1.0" encoding="UTF-8"?>`,
+      `<svg xmlns="http://www.w3.org/2000/svg" width="${f(w)}" height="${f(h)}" viewBox="0 0 ${f(w)} ${f(h)}">`,
+      `  <rect width="100%" height="100%" fill="${tone.bg}"/>`,
+    ];
+    for (const layer of currentDoc.layers) {
+      if (!layer.visible) continue;
+      const op = layer.opacity < 1 ? ` opacity="${f(layer.opacity)}"` : '';
+      parts.push(`  <g data-name="${esc(layer.name)}"${op}>`);
+      for (const s of currentDoc.strokes) {
+        if (s.layerId !== layer.id || !s.samples.length) continue;
+        let hex = COLORS[s.color] || '#000000';
+        if (tone.invertBlack && s.color === 0) hex = '#f2f2f2';
+        const sw = strokeWidth(0.6, s.size, s.style, s.widthScale);
+        const hi = s.style === 2 ? ' opacity="0.45"' : '';
+        let d = '';
+        for (let i = 0; i < s.samples.length; i++) {
+          const pt = s.samples[i];
+          d += (i === 0 || s.breaks.has(i) ? 'M' : 'L') + `${f(pt.x - ox)} ${f(pt.y - oy)} `;
+        }
+        parts.push(`    <path d="${d.trim()}" fill="none" stroke="${hex}" stroke-width="${f(sw)}" stroke-linecap="round" stroke-linejoin="round"${hi}/>`);
+      }
+      for (const txt of currentDoc.texts) {
+        if (txt.layerId !== layer.id) continue;
+        let hex = COLORS[txt.color] || '#000000';
+        if (tone.invertBlack && txt.color === 0) hex = '#f2f2f2';
+        parts.push(`    <text x="${f(txt.x - ox)}" y="${f(txt.y - oy + txt.fontSize)}" font-family="sans-serif" font-size="${f(txt.fontSize)}" fill="${hex}">${esc(txt.text)}</text>`);
+      }
+      parts.push(`  </g>`);
+    }
+    parts.push(`</svg>`);
+    const blob = new Blob([parts.join('\n')], { type: 'image/svg+xml' });
+    const a = document.createElement('a');
+    a.download = `${currentName}.svg`;
+    a.href = URL.createObjectURL(blob);
+    a.click();
+    setTimeout(() => URL.revokeObjectURL(a.href), 1000);
+  };
+
+  document.getElementById('openBtn').onclick = () => fileInput.click();
+  document.getElementById('dropOpenBtn').onclick = () => fileInput.click();
+  fileInput.onchange = () => { if (fileInput.files[0]) handleFile(fileInput.files[0]); fileInput.value = ''; };
+
+  stage.addEventListener('dragover', (e) => { e.preventDefault(); stage.classList.add('dragover'); });
+  stage.addEventListener('dragleave', () => stage.classList.remove('dragover'));
+  stage.addEventListener('drop', (e) => {
+    e.preventDefault();
+    stage.classList.remove('dragover');
+    if (e.dataTransfer.files[0]) handleFile(e.dataTransfer.files[0]);
+  });
+
+  // Expose decoder for offline automated verification
+  window.__sketchfieldDecodeSfcp = decodeSfcp;
+  resizeCanvas();
+})();
+</script>
+</body>
+</html>

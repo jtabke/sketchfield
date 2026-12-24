@@ -31,6 +31,18 @@ data class NotebookMeta(
 class SqliteNotebookStore(context: Context) {
     private val rootDir = File(context.noBackupFilesDir, "v2-notebooks").apply { mkdirs() }
     private val indexDb = IndexHelper(context, File(rootDir, "index.db")).writableDatabase
+    private val dbLock = Any()
+    private var openSceneId: String? = null
+    private var openSceneDb: SQLiteDatabase? = null
+
+    fun close() {
+        synchronized(dbLock) {
+            runCatching { openSceneDb?.close() }
+            openSceneDb = null
+            openSceneId = null
+            runCatching { indexDb.close() }
+        }
+    }
 
     fun listNotebooks(): List<NotebookMeta> {
         val out = ArrayList<NotebookMeta>()
@@ -70,62 +82,65 @@ class SqliteNotebookStore(context: Context) {
     }
 
     fun deleteNotebook(id: String) {
+        synchronized(dbLock) {
+            if (openSceneId == id) {
+                runCatching { openSceneDb?.close() }
+                openSceneDb = null
+                openSceneId = null
+            }
+        }
         indexDb.delete("notebooks", "id = ?", arrayOf(id))
         File(rootDir, id).deleteRecursively()
     }
 
-    fun loadDocument(id: String): SceneDocument {
+    fun loadDocument(id: String): SceneDocument = synchronized(dbLock) {
         val file = sceneFile(id)
         if (!file.exists()) return SceneDocument()
-        val db = openSceneDb(file)
-        try {
-            var rev = 0L; var nextId = 2L
-            db.rawQuery("SELECT revision, next_id FROM meta WHERE slot = 1", null).use { c ->
-                if (c.moveToFirst()) { rev = c.getLong(0); nextId = c.getLong(1) }
+        val db = acquireSceneDb(id, file)
+        var rev = 0L; var nextId = 2L
+        db.rawQuery("SELECT revision, next_id FROM meta WHERE slot = 1", null).use { c ->
+            if (c.moveToFirst()) { rev = c.getLong(0); nextId = c.getLong(1) }
+        }
+        val layers = ArrayList<Layer>()
+        db.rawQuery("SELECT id, name, visible, locked, opacity FROM layers ORDER BY z_order ASC", null).use { c ->
+            while (c.moveToNext()) {
+                layers.add(Layer(c.getLong(0), c.getString(1), c.getInt(2) != 0, c.getInt(3) != 0, c.getFloat(4)))
             }
-            val layers = ArrayList<Layer>()
-            db.rawQuery("SELECT id, name, visible, locked, opacity FROM layers ORDER BY z_order ASC", null).use { c ->
-                while (c.moveToNext()) {
-                    layers.add(Layer(c.getLong(0), c.getString(1), c.getInt(2) != 0, c.getInt(3) != 0, c.getFloat(4)))
-                }
-            }
-            val objects = ArrayList<CanvasObject>()
-            db.rawQuery(
-                "SELECT id, layer_id, kind, brush, color, width_scale, payload, x, y, font_size, text_body FROM objects ORDER BY z_order ASC",
-                null,
-            ).use { c ->
-                while (c.moveToNext()) {
-                    val oid = c.getLong(0)
-                    val lid = c.getLong(1)
-                    when (c.getInt(2)) {
-                        KIND_STROKE -> {
-                            val samples = PackedSamples.decode(c.getBlob(6))
-                            objects.add(StrokeObject(oid, lid, ProductBrush.decode(c.getInt(3)),
-                                PaletteColor.decode(c.getInt(4)), c.getFloat(5), samples))
-                        }
-                        KIND_TEXT -> {
-                            objects.add(TextObject(oid, lid, c.getDouble(7), c.getDouble(8),
-                                c.getFloat(9), PaletteColor.decode(c.getInt(4)), c.getString(10) ?: ""))
-                        }
+        }
+        val objects = ArrayList<CanvasObject>()
+        db.rawQuery(
+            "SELECT id, layer_id, kind, brush, color, width_scale, payload, x, y, font_size, text_body FROM objects ORDER BY z_order ASC",
+            null,
+        ).use { c ->
+            while (c.moveToNext()) {
+                val oid = c.getLong(0)
+                val lid = c.getLong(1)
+                when (c.getInt(2)) {
+                    KIND_STROKE -> {
+                        val samples = PackedSamples.decode(c.getBlob(6))
+                        objects.add(StrokeObject(oid, lid, ProductBrush.decode(c.getInt(3)),
+                            PaletteColor.decode(c.getInt(4)), c.getFloat(5), samples))
+                    }
+                    KIND_TEXT -> {
+                        objects.add(TextObject(oid, lid, c.getDouble(7), c.getDouble(8),
+                            c.getFloat(9), PaletteColor.decode(c.getInt(4)), c.getString(10) ?: ""))
                     }
                 }
             }
-            return SceneDocument(
-                initialLayers = layers.ifEmpty { listOf(Layer(1L, "Layer 1")) },
-                initialObjects = objects,
-                initialRevision = rev,
-                initialNextId = nextId,
-            )
-        } finally {
-            db.close()
         }
+        return SceneDocument(
+            initialLayers = layers.ifEmpty { listOf(Layer(1L, "Layer 1")) },
+            initialObjects = objects,
+            initialRevision = rev,
+            initialNextId = nextId,
+        )
     }
 
     fun saveSnapshot(id: String, snap: SceneDocument.Snapshot) {
-        val file = sceneFile(id)
-        file.parentFile?.mkdirs()
-        val db = openSceneDb(file)
-        try {
+        synchronized(dbLock) {
+            val file = sceneFile(id)
+            file.parentFile?.mkdirs()
+            val db = acquireSceneDb(id, file)
             db.beginTransactionNonExclusive()
             try {
                 db.execSQL("DELETE FROM meta")
@@ -165,8 +180,6 @@ class SqliteNotebookStore(context: Context) {
             } finally {
                 db.endTransaction()
             }
-        } finally {
-            db.close()
         }
         indexDb.update("notebooks", ContentValues(2).apply {
             put("updated_ms", System.currentTimeMillis())
@@ -176,13 +189,20 @@ class SqliteNotebookStore(context: Context) {
 
     private fun sceneFile(id: String): File = File(File(rootDir, id), "scene.db")
 
-    private fun openSceneDb(file: File): SQLiteDatabase =
-        SQLiteDatabase.openOrCreateDatabase(file, null).apply {
+    private fun acquireSceneDb(id: String, file: File): SQLiteDatabase {
+        val cur = openSceneDb
+        if (openSceneId == id && cur != null && cur.isOpen) return cur
+        runCatching { cur?.close() }
+        val opened = SQLiteDatabase.openOrCreateDatabase(file, null).apply {
             enableWriteAheadLogging()
             execSQL("CREATE TABLE IF NOT EXISTS meta (slot INTEGER PRIMARY KEY, revision INTEGER NOT NULL, next_id INTEGER NOT NULL)")
             execSQL("CREATE TABLE IF NOT EXISTS layers (id INTEGER PRIMARY KEY, z_order INTEGER NOT NULL, name TEXT NOT NULL, visible INTEGER NOT NULL, locked INTEGER NOT NULL, opacity REAL NOT NULL)")
             execSQL("CREATE TABLE IF NOT EXISTS objects (id INTEGER PRIMARY KEY, z_order INTEGER NOT NULL, layer_id INTEGER NOT NULL, kind INTEGER NOT NULL, brush INTEGER, color INTEGER, width_scale REAL, payload BLOB, x REAL, y REAL, font_size REAL, text_body TEXT)")
         }
+        openSceneId = id
+        openSceneDb = opened
+        return opened
+    }
 
     private class IndexHelper(context: Context, file: File) :
         SQLiteOpenHelper(context, file.absolutePath, null, 1) {

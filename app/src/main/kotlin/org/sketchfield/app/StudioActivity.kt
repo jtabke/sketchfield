@@ -78,6 +78,13 @@ class StudioActivity : Activity() {
 
     private val saveExecutor = Executors.newSingleThreadExecutor()
     private val prefs by lazy { getSharedPreferences("sketchfield-v2", Context.MODE_PRIVATE) }
+    private var autosaveQueued = false
+    private val autosaveRunnable = Runnable {
+        autosaveQueued = false
+        val id = currentNotebook?.id ?: return@Runnable
+        val snap = canvasView.document.snapshot()
+        saveExecutor.execute { runCatching { store.saveSnapshot(id, snap) } }
+    }
 
     private var currentNotebook: NotebookMeta? = null
     private var focusMode = false
@@ -196,7 +203,9 @@ class StudioActivity : Activity() {
     }
 
     override fun onDestroy() {
+        canvasView.removeCallbacks(autosaveRunnable)
         saveExecutor.shutdown()
+        store.close()
         super.onDestroy()
     }
 
@@ -322,11 +331,13 @@ class StudioActivity : Activity() {
             canvasView.mode = if (canvasView.mode == EditorMode.ERASER) EditorMode.DRAW else EditorMode.ERASER
             canvasView.toolState = canvasView.toolState.copy(eraserMode = canvasView.mode == EditorMode.ERASER)
             syncRailVisuals()
+            canvasView.pulseUiView(leftRail)
         }
         lassoBtn = railToolButton(R.drawable.ic_lasso, "Lasso select") {
             canvasView.mode = if (canvasView.mode == EditorMode.LASSO) EditorMode.DRAW else EditorMode.LASSO
             canvasView.toolState = canvasView.toolState.copy(eraserMode = false)
             syncRailVisuals()
+            canvasView.pulseUiView(leftRail)
         }
         shapeBtn = railToolButton(R.drawable.ic_line, "Shapes") {
             if (canvasView.mode == EditorMode.SHAPE) {
@@ -335,12 +346,14 @@ class StudioActivity : Activity() {
                 canvasView.mode = EditorMode.SHAPE
                 canvasView.toolState = canvasView.toolState.copy(eraserMode = false)
                 syncRailVisuals()
+                canvasView.pulseUiView(leftRail)
             }
         }
         textBtn = railToolButton(R.drawable.ic_text, "Text callout") {
             canvasView.mode = if (canvasView.mode == EditorMode.TEXT) EditorMode.DRAW else EditorMode.TEXT
             canvasView.toolState = canvasView.toolState.copy(eraserMode = false)
             syncRailVisuals()
+            canvasView.pulseUiView(leftRail)
         }
 
         listOf(eraserBtn, lassoBtn, shapeBtn, textBtn).forEach {
@@ -493,6 +506,7 @@ class StudioActivity : Activity() {
             eraserMode = false,
         )
         syncRailVisuals()
+        canvasView.pulseUiView(leftRail)
     }
 
     private fun selectColor(color: PaletteColor) {
@@ -502,6 +516,7 @@ class StudioActivity : Activity() {
         if (canvasView.mode == EditorMode.ERASER) canvasView.mode = EditorMode.DRAW
         canvasView.toolState = cur.copy(color = color, eraserMode = false)
         syncRailVisuals()
+        canvasView.pulseUiView(leftRail)
     }
 
     private fun performUndo() {
@@ -1238,12 +1253,17 @@ class StudioActivity : Activity() {
     }
 
     private fun scheduleAutosave() {
-        val id = currentNotebook?.id ?: return
-        val snap = canvasView.document.snapshot()
-        saveExecutor.execute { runCatching { store.saveSnapshot(id, snap) } }
+        // Coalesce rapid consecutive strokes into one background SQLite write after 1.2s pause.
+        canvasView.removeCallbacks(autosaveRunnable)
+        autosaveQueued = true
+        canvasView.postDelayed(autosaveRunnable, 1200L)
     }
 
     private fun flushSaveSync() {
+        if (autosaveQueued) {
+            canvasView.removeCallbacks(autosaveRunnable)
+            autosaveQueued = false
+        }
         val id = currentNotebook?.id ?: return
         val snap = canvasView.document.snapshot()
         runCatching { store.saveSnapshot(id, snap) }

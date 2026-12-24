@@ -117,22 +117,10 @@ class BooxTouchHelperBridge : FastInkBridge {
         lastCamera = camera
         lastDoc = document
         this.forceBypass = forceBypass
-        // Fast path: if TouchHelper is already open and eligible, update stroke parameters in-place
-        // immediately (microseconds, zero flash). Otherwise defer open/close to next frame so the
-        // brush rail highlight paints instantly with zero UI lag.
-        val h = helper
-        if (h != null && canOwnRaw(state, document, forceBypass)) {
-            val desired = desiredBrush(state, camera)
-            if (activeBrush == desired) return
-            if (!rawContactDown) {
-                runCatching {
-                    h.setStrokeStyle(desired.sdkStyle).setStrokeWidth(desired.widthPx).setStrokeColor(desired.argb)
-                    activeBrush = desired
-                    return
-                }
-            }
-        }
-        scheduleSync()
+        // NEVER invoke TouchHelper IPC synchronously during UI clicks (rail brush/color taps):
+        // coalesce and defer until after the rail highlight has already painted on the EPD glass.
+        // If the user touches the stylus down sooner, dispatchTouch(ACTION_DOWN) flushes sync immediately.
+        scheduleSync(delayMs = 32L)
     }
 
     override fun onExternalSceneEdit(bounds: WorldBounds?) {
@@ -222,6 +210,12 @@ class BooxTouchHelperBridge : FastInkBridge {
         }
     }
 
+    override fun pulseUiView(view: View) {
+        if (!available) return
+        // Fast crisp regional EPD flip for rail/header button highlights without full-screen flash.
+        runCatching { EpdController.invalidate(view, UpdateMode.DU) }
+    }
+
     override fun fullRefresh(host: View) {
         if (!available) {
             host.invalidate()
@@ -287,12 +281,13 @@ class BooxTouchHelperBridge : FastInkBridge {
         callbacks = null
     }
 
-    private fun scheduleSync() {
+    private fun scheduleSync(delayMs: Long = 0L) {
         val v = host ?: return
-        if (!syncQueued) {
-            syncQueued = true
-            v.postOnAnimation(deferredSync)
+        if (syncQueued) {
+            v.removeCallbacks(deferredSync)
         }
+        syncQueued = true
+        if (delayMs > 0L) v.postDelayed(deferredSync, delayMs) else v.postOnAnimation(deferredSync)
     }
 
     private fun cancelDeferredSync() {

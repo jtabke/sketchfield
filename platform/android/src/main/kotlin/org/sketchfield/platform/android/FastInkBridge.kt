@@ -29,6 +29,7 @@ interface FastInkBridge {
     fun onNavigationFrame(target: View)
     fun onWysiwygContactChanged(active: Boolean, target: View)
     fun onWysiwygFramePosted(host: View, damage: Rect?, activeContact: Boolean, clearGhosting: Boolean = false)
+    fun pulseUiView(view: View)
     fun fullRefresh(host: View)
     fun dispatchTouch(event: MotionEvent, state: ToolState, camera: Camera, document: SceneDocument, forceBypass: Boolean = false): Boolean
     fun release()
@@ -53,6 +54,7 @@ class NoOpFastInkBridge : FastInkBridge {
     override fun onNavigationFrame(target: View) = Unit
     override fun onWysiwygContactChanged(active: Boolean, target: View) = Unit
     override fun onWysiwygFramePosted(host: View, damage: Rect?, activeContact: Boolean, clearGhosting: Boolean) = Unit
+    override fun pulseUiView(view: View) = Unit
     override fun fullRefresh(host: View) { host.invalidate() }
     override fun dispatchTouch(event: MotionEvent, state: ToolState, camera: Camera, document: SceneDocument, forceBypass: Boolean): Boolean = false
     override fun release() = Unit

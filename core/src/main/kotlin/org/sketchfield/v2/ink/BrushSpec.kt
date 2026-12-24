@@ -48,15 +48,15 @@ enum class ProductBrush(
         displayName = "Pencil",
         roleLabel = "Sketch & tilt shade",
         profile = BrushProfile(
-            minWidth = 1.4f,
+            minWidth = 1.1f,
             maxWidth = 6.4f,
-            pressureExp = 1.05f,
+            pressureExp = 1.55f,
             tiltWidthMax = 2.4f,
             blendKind = BlendKind.GRAPHITE_GRAIN,
             baseAlpha = 230,
-            booxLiveWidthMult = 1.04f,
+            booxLiveWidthMult = 1.15f,
             booxLiveTintWhite = 0.24f,
-            booxLiveMinPx = 5.2f,
+            booxLiveMinPx = 5.4f,
         ),
         defaultScale = 1.0f,
         pressureSensitive = true,
@@ -86,12 +86,12 @@ enum class ProductBrush(
         displayName = "Contour pen",
         roleLabel = "Line weight",
         profile = BrushProfile(
-            minWidth = 1.2f,
+            minWidth = 1.0f,
             maxWidth = 9.5f,
-            pressureExp = 1.08f,
+            pressureExp = 1.55f,
             blendKind = BlendKind.OPAQUE,
-            booxLiveWidthMult = 1.08f,
-            booxLiveMinPx = 5.6f,
+            booxLiveWidthMult = 1.15f,
+            booxLiveMinPx = 5.8f,
         ),
         defaultScale = 1.0f,
         pressureSensitive = true,
@@ -122,12 +122,12 @@ enum class ProductBrush(
         displayName = "Brush",
         roleLabel = "Bold fill & highlights",
         profile = BrushProfile(
-            minWidth = 1.4f,
+            minWidth = 1.2f,
             maxWidth = 20.0f,
-            pressureExp = 1.18f,
+            pressureExp = 1.60f,
             blendKind = BlendKind.OPAQUE,
-            booxLiveWidthMult = 1.04f,
-            booxLiveMinPx = 6.0f,
+            booxLiveWidthMult = 1.12f,
+            booxLiveMinPx = 6.2f,
         ),
         defaultScale = 1.0f,
         pressureSensitive = true,
@@ -326,6 +326,16 @@ object StylusCalibration {
 
     const val MARKER_ALPHA = 84
     const val WHITE_MARKER_ALPHA = 150
+
+    /** Shared graphite tooth floors (bands 0..3) used by StrokeRenderer and parity tests. */
+    val PENCIL_GRAIN_FLOORS = intArrayOf(185, 205, 222, 240)
+
+    /** Mean effective shader alpha in [0..1] for a given pressure band (0..3). */
+    fun expectedPencilGrainMean(band: Int): Float {
+        val floor = PENCIL_GRAIN_FLOORS[band.coerceIn(0, PENCIL_GRAIN_FLOORS.lastIndex)]
+        // Shaped xorshift tooth averages ~0.55 of the remaining [floor..255] span.
+        return (floor + (255 - floor) * 0.55f) / 255f
+    }
 }
 
 /** Single stylus measurement in double world coordinates with calibrated pressure and Wacom tilt. */

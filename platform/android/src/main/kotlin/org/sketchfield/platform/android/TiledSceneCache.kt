@@ -23,7 +23,7 @@ import kotlin.math.roundToInt
  * - Editing a stroke invalidates ONLY the 1–4 tiles intersecting its [WorldBounds].
  */
 class TiledSceneCache(private val renderer: StrokeRenderer) {
-    private val tiles = LinkedHashMap<TileKey, Bitmap>(MAX_TILES, 0.75f, true)
+    private val tiles = LinkedHashMap<TileKey, Bitmap?>(MAX_TILES, 0.75f, true)
     private val tileMatrix = Matrix()
     private val tilePaint = Paint(Paint.FILTER_BITMAP_FLAG)
     private val clipRect = Rect()
@@ -34,7 +34,7 @@ class TiledSceneCache(private val renderer: StrokeRenderer) {
     private var bakedRev: Long = -1L
 
     fun clear() {
-        for (bmp in tiles.values) bmp.recycle()
+        for (bmp in tiles.values) bmp?.recycle()
         tiles.clear()
         bakedRev = -1L
     }
@@ -110,6 +110,9 @@ class TiledSceneCache(private val renderer: StrokeRenderer) {
         // Keep pixel-snapped crispness when unrotated and near 1:1 octave scale.
         tilePaint.isFilterBitmap = !unrotated || kotlin.math.abs(ratio - 1f) > 0.02f
 
+        // Hoist per-layer object grouping once per frame instead of repeating per tile.
+        val byLayer = doc.objects.groupBy { it.layerId }
+
         for (key in needed) {
             val tb = TileGrid.tileBounds(key)
             val sx = camera.screenX(tb.left, tb.top)
@@ -120,7 +123,12 @@ class TiledSceneCache(private val renderer: StrokeRenderer) {
                     continue
                 }
             }
-            val bmp = tiles[key] ?: bakeTile(key, doc, tone, pattern).also { putTile(key, it) }
+            val bmp = if (tiles.containsKey(key)) {
+                tiles[key]
+            } else {
+                bakeTileOrEmpty(key, tb, doc, byLayer, tone, pattern).also { putTile(key, it) }
+            }
+            if (bmp == null) continue // Empty white/paper tile: zero bitmap allocation, zero GPU upload!
             if (unrotated) {
                 dstRectF.set(sx, sy, sx + tileScreenSpan, sy + tileScreenSpan)
                 target.drawBitmap(bmp, null, dstRectF, tilePaint)
@@ -134,15 +142,35 @@ class TiledSceneCache(private val renderer: StrokeRenderer) {
         }
     }
 
-    private fun bakeTile(key: TileKey, doc: SceneDocument, tone: PaperTone, pattern: PaperPattern): Bitmap {
+    private fun bakeTileOrEmpty(
+        key: TileKey,
+        tb: WorldBounds,
+        doc: SceneDocument,
+        byLayer: Map<Long, List<org.sketchfield.v2.document.CanvasObject>>,
+        tone: PaperTone,
+        pattern: PaperPattern,
+    ): Bitmap? {
+        if (pattern == PaperPattern.NONE) {
+            var hasAny = false
+            outer@ for (layer in doc.layers) {
+                if (!layer.visible) continue
+                val items = byLayer[layer.id] ?: continue
+                for (obj in items) {
+                    if (obj.bounds.intersects(tb)) {
+                        hasAny = true
+                        break@outer
+                    }
+                }
+            }
+            if (!hasAny) return null
+        }
         val bmp = Bitmap.createBitmap(TileGrid.TILE_PX, TileGrid.TILE_PX, Bitmap.Config.ARGB_8888)
         bmp.density = Bitmap.DENSITY_NONE
         val canvas = Canvas(bmp)
         canvas.drawColor(tone.bgArgb)
-        val tb = TileGrid.tileBounds(key)
         val tileCam = Camera(left = tb.left, top = tb.top, scale = TileGrid.scaleForOctave(key.octave))
         renderer.drawPaperPattern(canvas, tileCam, TileGrid.TILE_PX, TileGrid.TILE_PX, tone, pattern)
-        renderLayers(canvas, tileCam, tb, doc, tone, emptySet())
+        renderLayers(canvas, tileCam, tb, doc, byLayer, tone, emptySet())
         return bmp
     }
 
@@ -158,7 +186,7 @@ class TiledSceneCache(private val renderer: StrokeRenderer) {
     ) {
         renderer.drawPaperPattern(canvas, camera, viewW, viewH, tone, pattern)
         val vis = camera.visibleWorldBounds(viewW, viewH)
-        renderLayers(canvas, camera, vis, doc, tone, hiddenIds)
+        renderLayers(canvas, camera, vis, doc, doc.objects.groupBy { it.layerId }, tone, hiddenIds)
     }
 
     private fun renderLayers(
@@ -166,10 +194,10 @@ class TiledSceneCache(private val renderer: StrokeRenderer) {
         camera: Camera,
         area: WorldBounds,
         doc: SceneDocument,
+        byLayer: Map<Long, List<org.sketchfield.v2.document.CanvasObject>>,
         tone: PaperTone,
         hiddenIds: Set<Long>,
     ) {
-        val byLayer = doc.objects.groupBy { it.layerId }
         val clip = Rect()
         val hasClip = canvas.getClipBounds(clip)
         for (layer in doc.layers) {
@@ -194,12 +222,17 @@ class TiledSceneCache(private val renderer: StrokeRenderer) {
         }
     }
 
-    private fun putTile(key: TileKey, bmp: Bitmap) {
+    private fun putTile(key: TileKey, bmp: Bitmap?) {
         tiles[key] = bmp
-        while (tiles.size > MAX_TILES) {
-            val eldest = tiles.entries.iterator().next()
-            eldest.value.recycle()
-            tiles.remove(eldest.key)
+        var nonNull = tiles.values.count { it != null }
+        val it = tiles.entries.iterator()
+        while (nonNull > MAX_TILES && it.hasNext()) {
+            val eldest = it.next()
+            if (eldest.value != null) {
+                eldest.value?.recycle()
+                nonNull--
+            }
+            it.remove()
         }
     }
 

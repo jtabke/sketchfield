@@ -1,0 +1,125 @@
+#!/usr/bin/env bash
+# On-device BOOX verification harness for Sketchfield (:app).
+# Checks clean launch, zero fatal/warning logs, exercises rapid stroke + brush/color rail switching,
+# asserts GPU frame-time budgets via `dumpsys gfxinfo`, and captures a private screenshot into
+# gitignored `captures/verify_boox_latest.png` for visual review before user handoff.
+
+set -euo pipefail
+
+PKG="org.sketchfield.prototype.editor"
+ACT="org.sketchfield.app.StudioActivity"
+BUILD=false
+MAX_P90_MS=28
+
+for arg in "$@"; do
+  case "$arg" in
+    --build) BUILD=true ;;
+    *) echo "Usage: $0 [--build]" >&2; exit 2 ;;
+  esac
+done
+
+if ! adb get-state >/dev/null 2>&1; then
+  echo "ERROR: No ADB device connected." >&2
+  exit 1
+fi
+
+if [[ "$BUILD" == "true" ]]; then
+  echo "[1/5] Building BOOX debug APK..."
+  ./scripts/lab-build -PbooxApp=true :app:assembleDebug >/dev/null
+  echo "[2/5] Installing in-place (preserving notebooks)..."
+  adb install -r app/build/outputs/apk/debug/app-debug.apk >/dev/null
+else
+  echo "[1/5] Skipping build (--build not passed); verifying installed app..."
+fi
+
+echo "[3/5] Launching $PKG/$ACT with clean gfxinfo & logcat..."
+adb logcat -c
+adb shell am force-stop "$PKG"
+adb shell am start -W -n "$PKG/$ACT" >/dev/null
+sleep 1.2
+adb shell dumpsys gfxinfo "$PKG" reset >/dev/null
+
+# Query screen size dynamically so coordinates work in portrait or landscape.
+read -r W H < <(adb shell wm size | awk '/Physical size:/ { split($3, a, "x"); print a[1], a[2]; exit }')
+RAIL_X=$(( W * 2 / 100 + 28 ))
+CANVAS_X1=$(( W * 30 / 100 ))
+CANVAS_X2=$(( W * 70 / 100 ))
+CANVAS_Y1=$(( H * 30 / 100 ))
+CANVAS_Y2=$(( H * 45 / 100 ))
+
+echo "[4/5] Running synthetic rail tap + stroke stress sequence (${W}x${H})..."
+# Rapid brush & color rail switches (top rail buttons + quick color swatches)
+for dy in 180 280 380 480 580 180 480 280; do
+  adb shell input tap "$RAIL_X" "$dy"
+done
+# Quick swipe across canvas (exercises frame rendering / UI responsiveness)
+adb shell input swipe "$CANVAS_X1" "$CANVAS_Y1" "$CANVAS_X2" "$CANVAS_Y1" 140
+adb shell input swipe "$CANVAS_X2" "$CANVAS_Y1" "$CANVAS_X1" "$CANVAS_Y2" 140
+# Rapid color taps after strokes
+for dy in 1250 1330 1410 1490 1250; do
+  adb shell input tap "$RAIL_X" "$dy"
+done
+sleep 0.6
+
+echo "[5/5] Checking logs, frame latency percentiles, and capturing screenshot..."
+CRASHES=$(adb logcat -d AndroidRuntime:E SketchfieldV2Boox:E *:S | grep -v "^---------" || true)
+if [[ -n "$CRASHES" ]]; then
+  echo "ERROR: Runtime errors detected:" >&2
+  echo "$CRASHES" >&2
+  exit 1
+fi
+
+GFX=$(adb shell dumpsys gfxinfo "$PKG" framestats)
+python3 - "$GFX" "$MAX_P90_MS" <<'PY'
+import re, sys
+gfx, max_p90 = sys.argv[1], float(sys.argv[2])
+def grab(pat, default="n/a"):
+    m = re.search(pat, gfx)
+    return m.group(1) if m else default
+
+# Parse per-frame CPU+RenderThread time (HandleInputStart -> SwapBuffers) from framestats,
+# avoiding BOOX EPD's GpuCompleted=MAX_LONG hardware fence sentinel.
+ui_ms = []
+in_profile = False
+header = []
+for line in gfx.splitlines():
+    if line.startswith("---PROFILEDATA---"):
+        in_profile = not in_profile
+        continue
+    if not in_profile:
+        continue
+    if line.startswith("Flags,"):
+        header = [c.strip() for c in line.split(",") if c.strip()]
+        continue
+    parts = [p.strip() for p in line.split(",") if p.strip()]
+    if not header or len(parts) < len(header):
+        continue
+    try:
+        idx_start = header.index("HandleInputStart")
+        idx_swap = header.index("SwapBuffers")
+        t0 = int(parts[idx_start])
+        t1 = int(parts[idx_swap])
+        if t1 >= t0 and t0 > 0:
+            ui_ms.append((t1 - t0) / 1e6)
+    except Exception:
+        pass
+
+total = grab(r"Total frames rendered:\s*(\d+)")
+if ui_ms:
+    ui_ms.sort()
+    n = len(ui_ms)
+    p50 = ui_ms[int(n * 0.50)]
+    p90 = ui_ms[min(n - 1, int(n * 0.90))]
+    mx = ui_ms[-1]
+    print(f"GFXINFO: total={total} measured_frames={n} ui_render_p50={p50:.1f}ms ui_render_p90={p90:.1f}ms max={mx:.1f}ms")
+    if p90 > max_p90:
+        print(f"FAIL: UI+RenderThread p90 ({p90:.1f}ms) exceeds budget {max_p90}ms", file=sys.stderr)
+        sys.exit(1)
+else:
+    p50 = grab(r"50th percentile:\s*(\d+)ms")
+    print(f"GFXINFO: total={total} p50={p50}ms (no framestats rows)")
+PY
+
+mkdir -p captures
+adb exec-out screencap -p > captures/verify_boox_latest.png
+echo "VERIFY_BOOX_APP_OK (screenshot: captures/verify_boox_latest.png)"

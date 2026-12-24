@@ -1,0 +1,122 @@
+package org.sketchfield.v2
+
+import kotlin.math.abs
+import kotlin.math.pow
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertTrue
+import org.junit.Test
+import org.sketchfield.v2.canvas.Camera
+import org.sketchfield.v2.canvas.TileGrid
+import org.sketchfield.v2.document.SceneDocument
+import org.sketchfield.v2.document.WorldBounds
+import org.sketchfield.v2.ink.BlendKind
+import org.sketchfield.v2.ink.InputPoint
+import org.sketchfield.v2.ink.PackedSamples
+import org.sketchfield.v2.ink.PaletteColor
+import org.sketchfield.v2.ink.PressureFeel
+import org.sketchfield.v2.ink.ProductBrush
+import org.sketchfield.v2.ink.StylusCalibration
+import org.sketchfield.v2.ink.StylusProfile
+
+/**
+ * Automated guardrails preventing live-vs-rerender drift, low-end pressure dropouts,
+ * top-end clipping, and rotated-viewport tile-culling regressions BEFORE any APK reaches hardware.
+ */
+class BrushParityGuardTest {
+
+    @Test fun allPressureCurvesStayContinuousWithWideDynamicRange() {
+        val sampleForces = floatArrayOf(0.01f, 0.05f, 0.15f, 0.30f, 0.50f, 0.70f, 0.85f, 0.95f, 1.00f)
+        val profiles = listOf(
+            StylusProfile.DEFAULT,
+            StylusProfile(minForce = 0.005f, midForce = 0.12f, maxForce = 0.55f), // light hand
+            StylusProfile(minForce = 0.015f, midForce = 0.32f, maxForce = 0.90f), // heavy hand
+        )
+        for (profile in profiles) {
+            for (feel in PressureFeel.entries) {
+                var prev = 0f
+                for (raw in sampleForces) {
+                    val cal = feel.calibrate(raw, profile)
+                    assertTrue("Expected $feel($raw) > $prev, got $cal", cal > prev)
+                    prev = cal
+                }
+                val feather = feel.calibrate(0.01f, profile)
+                assertTrue("Feather touch dropped too low for $feel: $feather", feather >= 0.02f)
+                val spread = feel.calibrate(0.60f, profile) - feel.calibrate(0.03f, profile)
+                assertTrue("Dynamic spread too narrow for $feel/$profile: $spread", spread >= 0.40f)
+            }
+        }
+    }
+
+    @Test fun booxLiveTintMatchesRerenderedDensityForAllBrushes() {
+        for (brush in ProductBrush.entries) {
+            val booxEffectiveDensity = 1f - brush.profile.booxLiveTintWhite
+            val rerenderDensity = when (brush.profile.blendKind) {
+                BlendKind.OPAQUE -> 1.0f
+                BlendKind.GRAPHITE_GRAIN -> {
+                    val alpha = StylusCalibration.pencilAlpha(0.50f) / 255f
+                    val grain = StylusCalibration.expectedPencilGrainMean(band = 1)
+                    alpha * grain
+                }
+                BlendKind.MULTIPLY_BUILDUP -> StylusCalibration.MARKER_ALPHA / 255f
+            }
+            val diff = abs(booxEffectiveDensity - rerenderDensity)
+            assertTrue(
+                "Tone mismatch on ${brush.displayName}: BOOX live=$booxEffectiveDensity vs rerender=$rerenderDensity (diff=$diff)",
+                diff <= 0.06f,
+            )
+        }
+    }
+
+    @Test fun booxLiveWidthsMatchRerenderedWidthsWithoutLowEndDrop() {
+        // Empirical BOOX Note Air 3 C TouchHelper FOUNTAIN response fraction across raw Wacom force.
+        fun booxFountainFrac(raw: Float): Float = (0.16 + 0.84 * raw.toDouble().pow(0.85)).toFloat()
+
+        for (brush in ProductBrush.entries) {
+            if (!brush.supportsHardwareRawInk(PaletteColor.BLACK)) continue
+            val p = brush.profile
+            val booxNominalPx = p.maxWidth * p.booxLiveWidthMult
+            if (brush.pressureSensitive) {
+                assertTrue(
+                    "${brush.displayName} BOOX live floor too small (< 5 px) — risks FOUNTAIN low-end skips",
+                    p.booxLiveMinPx >= 5.0f,
+                )
+                for (raw in floatArrayOf(0.20f, 0.55f)) {
+                    val cal = PressureFeel.BALANCED.calibrate(raw)
+                    val rerenderW = brush.widthAt(cal)
+                    val booxLiveW = booxNominalPx * booxFountainFrac(raw)
+                    val relDiff = abs(rerenderW - booxLiveW) / rerenderW.coerceAtLeast(1f)
+                    assertTrue(
+                        "Width mismatch on ${brush.displayName} at raw=$raw: live=${"%.2f".format(booxLiveW)}px vs rerender=${"%.2f".format(rerenderW)}px (${(relDiff * 100).toInt()}%)",
+                        relDiff <= 0.22f,
+                    )
+                }
+            } else {
+                // Constant-width brushes (Fineliner) must match 1:1.
+                assertEquals(brush.widthAt(0.5f), booxNominalPx, 0.05f)
+            }
+        }
+    }
+
+    @Test fun rotatedRegionalTileQueryStaysTightAndDocumentDamageIsLocalized() {
+        val cam = Camera(left = 500.0, top = 500.0, scale = 1.0, angleRad = Math.toRadians(37.0))
+        val l = 400.0; val t = 400.0; val r = 460.0; val b = 460.0
+        val x0 = cam.worldX(l, t); val y0 = cam.worldY(l, t)
+        val x1 = cam.worldX(r, t); val y1 = cam.worldY(r, t)
+        val x2 = cam.worldX(l, b); val y2 = cam.worldY(l, b)
+        val x3 = cam.worldX(r, b); val y3 = cam.worldY(r, b)
+        val clipWorld = WorldBounds(
+            minOf(x0, x1, x2, x3), minOf(y0, y1, y2, y3),
+            maxOf(x0, x1, x2, x3), maxOf(y0, y1, y2, y3),
+        )
+        val tiles = TileGrid.tilesFor(clipWorld, TileGrid.octaveFor(cam.scale))
+        assertTrue("Expected tight rotated clip hit (<= 4 tiles), got ${tiles.size}", tiles.size <= 4)
+
+        val doc = SceneDocument()
+        val added = doc.addStroke(
+            ProductBrush.PENCIL, PaletteColor.GRAY_DARK, 1f,
+            PackedSamples.from(listOf(InputPoint(10.0, 10.0, 1L, 0.3f), InputPoint(80.0, 20.0, 8L, 0.5f))),
+        )
+        assertTrue(added != null && doc.lastDamageBounds != null)
+        assertTrue(doc.lastDamageBounds!!.width < 200.0)
+    }
+}

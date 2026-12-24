@@ -52,6 +52,13 @@ class AppArchitectureInvariantsTest(unittest.TestCase):
         self.assertIn("acquireSceneDb(", src)
         self.assertIn("openSceneDb", src)
 
+    def test_async_tile_prebake_and_zero_disappear_navigation(self) -> None:
+        canvas = self._read("app/src/main/kotlin/org/sketchfield/app/SketchCanvasView.kt")
+        boox = self._read("platform/boox/src/main/kotlin/org/sketchfield/platform/boox/BooxTouchHelperBridge.kt")
+        self.assertIn("tileCache.prebakeAsync(", canvas)
+        self.assertIn("allowSyncBake = false", canvas)
+        self.assertIn("closeHelper(flush = hasPendingRawInk)", boox)
+
     def test_generic_release_apk_blocks_vendor_sdk_in_gradle(self) -> None:
         src = self._read("app/build.gradle.kts")
         self.assertIn('if (booxApp) androidComponents.beforeVariants', src)

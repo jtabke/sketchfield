@@ -47,16 +47,22 @@ CANVAS_X2=$(( W * 70 / 100 ))
 CANVAS_Y1=$(( H * 30 / 100 ))
 CANVAS_Y2=$(( H * 45 / 100 ))
 
+# Normalize starting tool (select Black + Brush) before resetting gfxinfo so we measure pure switching.
+adb shell input tap "$RAIL_X" 605
+adb shell input tap "$RAIL_X" 1060
+sleep 0.3
+adb shell dumpsys gfxinfo "$PKG" reset >/dev/null
+
 echo "[4/5] Running synthetic rail tap + stroke stress sequence (${W}x${H})..."
-# Rapid brush & color rail switches (top rail buttons + quick color swatches)
-for dy in 180 280 380 480 580 180 480 280; do
+# Rapid distinct brush switches (Pencil, Fineliner, Contour, Brush, Fineliner, Contour, Pencil)
+for dy in 225 320 415 605 320 415 225; do
   adb shell input tap "$RAIL_X" "$dy"
 done
 # Quick swipe across canvas (exercises frame rendering / UI responsiveness)
 adb shell input swipe "$CANVAS_X1" "$CANVAS_Y1" "$CANVAS_X2" "$CANVAS_Y1" 140
 adb shell input swipe "$CANVAS_X2" "$CANVAS_Y1" "$CANVAS_X1" "$CANVAS_Y2" 140
-# Rapid color taps after strokes
-for dy in 1250 1330 1410 1490 1250; do
+# Rapid color taps after strokes (Gray 7, Gray 2, Black, Gray 7, Black)
+for dy in 1135 1210 1060 1135 1060; do
   adb shell input tap "$RAIL_X" "$dy"
 done
 sleep 0.6

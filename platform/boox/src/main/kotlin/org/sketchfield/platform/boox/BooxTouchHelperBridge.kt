@@ -137,7 +137,9 @@ class BooxTouchHelperBridge : FastInkBridge {
         if (active) {
             exitFastWysiwyg()
             cancelDeferredSync()
-            if (helper != null) closeHelper(flush = false)
+            // Flush pending raw strokes into the GPU View BEFORE releasing TouchHelper so
+            // freshly drawn strokes NEVER vanish when starting a pan or zoom!
+            if (helper != null) closeHelper(flush = hasPendingRawInk)
             if (!inFastNav) {
                 inFastNav = true
                 runCatching {
@@ -268,7 +270,8 @@ class BooxTouchHelperBridge : FastInkBridge {
         }
 
         if (!hasStylus && event.pointerCount >= 2 && helper != null) {
-            closeHelper(flush = false)
+            // Flush pending raw ink immediately when two fingers touch down so strokes never vanish!
+            closeHelper(flush = hasPendingRawInk)
         }
         return false
     }

@@ -30,6 +30,7 @@ import org.sketchfield.platform.android.StrokeRenderer
 import org.sketchfield.platform.android.TiledSceneCache
 import org.sketchfield.v2.canvas.Camera
 import org.sketchfield.v2.canvas.PaperPattern
+import org.sketchfield.v2.canvas.TileGrid
 import org.sketchfield.v2.document.SceneDocument
 import org.sketchfield.v2.document.WorldBounds
 import org.sketchfield.v2.ink.InputPoint
@@ -220,6 +221,9 @@ class SketchCanvasView(
                 if (added != null) {
                     tileCache.invalidate(added.bounds)
                     sceneNodeDirty = true
+                    // Silently pre-bake the 1–4 touched tiles on a background thread (0 ms UI cost,
+                    // 0 E Ink lift flash) so panning/zooming immediately shows every stroke with zero pop!
+                    tileCache.prebakeAsync(document, added.bounds, camera, toolState.paperTone, paperPattern)
                     onDocumentMutated?.invoke()
                 }
             }
@@ -365,7 +369,7 @@ class SketchCanvasView(
         viewReady = false
         sceneNode.discardDisplayList()
         fastInk.release()
-        tileCache.clear()
+        tileCache.shutdown()
         super.onDetachedFromWindow()
     }
 
@@ -773,12 +777,9 @@ class SketchCanvasView(
 
     private fun beginNav() {
         navActive = true
-        // Ensure GPU RenderNode is recorded once at the start of pan/zoom/spin (zero CPU bitmap copy!).
-        if (width > 0 && height > 0) {
-            ensureSceneNodeRecorded(emptySet())
-            navStartCam = camera.copy()
-        }
+        navStartCam = camera.copy()
         fastInk.onNavigationChanged(true, this)
+        requestRedraw(null)
     }
 
     private fun endNav() {
@@ -885,22 +886,22 @@ class SketchCanvasView(
         dirtyFull = false
         dirtyRect.setEmpty()
 
-        val startCam = navStartCam
-        if (navActive && startCam != null && canvas.isHardwareAccelerated && sceneNode.hasDisplayList()) {
-            // Instant 0.08 ms GPU VRAM transform of RenderNode during pan/zoom/spin!
-            canvas.drawColor(toolState.paperTone.bgArgb)
-            val ox = camera.screenX(startCam.left, startCam.top)
-            val oy = camera.screenY(startCam.left, startCam.top)
-            val scaleRatio = (camera.scale / startCam.scale).toFloat()
-            val dDeg = Math.toDegrees(camera.angleRad - startCam.angleRad).toFloat()
-            navMatrix.reset()
-            navMatrix.postScale(scaleRatio, scaleRatio)
-            navMatrix.postRotate(dDeg)
-            navMatrix.postTranslate(ox, oy)
-            canvas.save()
-            canvas.concat(navMatrix)
-            canvas.drawRenderNode(sceneNode)
-            canvas.restore()
+        if (navActive) {
+            // Live infinite-canvas GPU tile panning & zooming!
+            // Keep the starting octave pinned during moderate pinch zooms so already-cached tiles
+            // stay continuously visible (zero octave-crossing blink), while newly-revealed tiles
+            // stream in asynchronously on the background tile baker without blocking the UI thread.
+            val startCam = navStartCam
+            val navOctave = if (startCam != null && (camera.scale / startCam.scale) in 0.45..2.2) {
+                TileGrid.octaveFor(startCam.scale)
+            } else null
+            tileCache.drawCommitted(
+                canvas, camera, width, height, document, toolState.paperTone, paperPattern,
+                hiddenIds = emptySet(),
+                allowSyncBake = false,
+                preferredOctave = navOctave,
+                onTileReady = { postInvalidate() },
+            )
             fastInk.onNavigationFrame(this)
             return
         }

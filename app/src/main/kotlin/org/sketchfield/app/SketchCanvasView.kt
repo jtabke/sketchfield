@@ -9,15 +9,12 @@ import android.graphics.DashPathEffect
 import android.graphics.Matrix
 import android.graphics.Paint
 import android.graphics.Path
-import android.graphics.PixelFormat
 import android.graphics.Rect
 import android.graphics.RectF
 import android.os.Build
-import android.os.SystemClock
 import android.view.InputDevice
 import android.view.MotionEvent
-import android.view.SurfaceHolder
-import android.view.SurfaceView
+import android.view.View
 import kotlin.math.PI
 import kotlin.math.abs
 import kotlin.math.atan2
@@ -28,7 +25,6 @@ import kotlin.math.hypot
 import kotlin.math.roundToInt
 import kotlin.math.sin
 import org.sketchfield.platform.android.FastInkBridge
-import org.sketchfield.platform.android.MarkerDraftBuffer
 import org.sketchfield.platform.android.StrokeRenderer
 import org.sketchfield.platform.android.TiledSceneCache
 import org.sketchfield.v2.canvas.Camera
@@ -53,16 +49,18 @@ import org.sketchfield.v2.tools.ToolState
 enum class EditorMode { DRAW, ERASER, LASSO, SHAPE, TEXT }
 
 /**
- * Clean v2 SurfaceView canvas combining:
+ * Hardware-accelerated GPU canvas View combining:
  * - Zero-flash BOOX TouchHelper raw ink (~15 ms) for opaque brushes on white paper
- * - O(1) 512x512 TiledSceneCache + regional ANIMATION_QUALITY updates for Copic Marker, White highlights, & Tilt Pencil
- * - Instant snapshot-blitted 2-finger Pan + Pinch-Zoom + Canvas Spin (with 5° deadzone, 90° snap, and post-nav anti-ghosting settle!)
+ * - GPU-accelerated O(1) 512x512 TiledSceneCache + true transient BSR ANIMATION_X for multi-pass
+ *   Copic Marker buildup, White highlights, & Tilt Pencil (fast even when the canvas is rotated!)
+ * - Instant GPU snapshot-blitted 2-finger Pan + Pinch-Zoom + Canvas Spin (with 6° deadzone, 90° snap,
+ *   and post-nav anti-ghosting settle!)
  * - Clean product-sketching tools: Lasso Select & Move, Shapes, Floating Ruler, Symmetry Mirror, and Text Callouts.
  */
 class SketchCanvasView(
     context: Context,
     private val fastInk: FastInkBridge,
-) : SurfaceView(context), SurfaceHolder.Callback {
+) : View(context) {
 
     val camera = Camera()
     val renderer = StrokeRenderer()
@@ -72,7 +70,6 @@ class SketchCanvasView(
 
     private val freehandTool = FreehandTool()
     private val eraserTool = EraserTool()
-    private val markerDraft = MarkerDraftBuffer()
 
     var mode: EditorMode = EditorMode.DRAW
         set(value) {
@@ -130,7 +127,7 @@ class SketchCanvasView(
     var onTextTap: ((wx: Double, wy: Double) -> Unit)? = null
     var onGuidesChanged: (() -> Unit)? = null
 
-    private var surfaceReady = false
+    private var viewReady = false
     private var activeTool: CanvasTool? = null
     private var activePointerId = MotionEvent.INVALID_POINTER_ID
     private var rulerLockedEdge = 0
@@ -175,10 +172,8 @@ class SketchCanvasView(
     private var tapStartX = 0f; private var tapStartY = 0f
     private var lastStylusUpMs = 0L
 
-    private var frameQueued = false
     private var dirtyFull = true
     private val dirtyRect = Rect()
-    private var lastImmediateRenderMs = 0L
 
     // Overlay paints (selection box, lasso, ruler, symmetry, shape readout)
     private val guideStrokePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
@@ -199,14 +194,8 @@ class SketchCanvasView(
         textAlign = Paint.Align.CENTER
     }
 
-    private val postFrame = Runnable {
-        frameQueued = false
-        renderSurface()
-    }
-
     init {
-        holder.setFormat(PixelFormat.RGBA_8888)
-        holder.addCallback(this)
+        setWillNotDraw(false)
         fastInk.bind(this, object : FastInkBridge.Callbacks {
             override fun onRawStrokeCommitted(brush: ProductBrush, color: PaletteColor, widthScale: Float, samples: PackedSamples) {
                 val added = document.addStroke(brush, color, widthScale, samples)
@@ -340,22 +329,19 @@ class SketchCanvasView(
         fastInk.onWindowFocus(hasWindowFocus)
     }
 
-    override fun surfaceCreated(holder: SurfaceHolder) = Unit
-
-    override fun surfaceChanged(holder: SurfaceHolder, format: Int, width: Int, height: Int) {
-        surfaceReady = width > 0 && height > 0
+    override fun onSizeChanged(w: Int, h: Int, oldw: Int, oldh: Int) {
+        super.onSizeChanged(w, h, oldw, oldh)
+        viewReady = w > 0 && h > 0
         requestRedraw(null)
         syncFastInk()
     }
 
-    override fun surfaceDestroyed(holder: SurfaceHolder) {
-        surfaceReady = false
-        removeCallbacks(postFrame)
-        frameQueued = false
+    override fun onDetachedFromWindow() {
+        viewReady = false
         recycleNavSnapshot()
-        markerDraft.release()
         fastInk.release()
         tileCache.clear()
+        super.onDetachedFromWindow()
     }
 
     @SuppressLint("ClickableViewAccessibility")
@@ -434,20 +420,8 @@ class SketchCanvasView(
                             rulerLockedEdge = 0
                             activeTool = freehandTool
                             val pt = sampleFrom(event, idx, applyRuler = true)
-                            if (toolState.brush == ProductBrush.MARKER && !symmetry.active) {
-                                val sw = (toolState.brush.widthAt(0.5f, toolState.widthScale) * camera.scale).toFloat()
-                                markerDraft.begin(
-                                    width, height,
-                                    camera.screenX(pt.x, pt.y), camera.screenY(pt.x, pt.y),
-                                    sw, toolState.color, toolState.paperTone,
-                                )
-                            } else {
-                                markerDraft.end()
-                            }
                             fastInk.onWysiwygContactChanged(true, this)
-                            freehandTool.onDown(pt, toolState, camera, document)?.let {
-                                requestRedraw(it, immediate = true)
-                            }
+                            freehandTool.onDown(pt, toolState, camera, document)?.let(::requestRedraw)
                         }
                     }
                 }
@@ -476,16 +450,14 @@ class SketchCanvasView(
                         for (h in 0 until event.historySize) {
                             val pt = sampleFromHistory(event, pi, h, applyRuler = true)
                             tool.onMove(pt, toolState, camera, document)?.let {
-                                if (markerDraft.isActive) markerDraft.append(camera.screenX(pt.x, pt.y), camera.screenY(pt.x, pt.y))
                                 dmg = dmg?.union(it) ?: it
                             }
                         }
                         val pt = sampleFrom(event, pi, applyRuler = true)
                         tool.onMove(pt, toolState, camera, document)?.let {
-                            if (markerDraft.isActive) markerDraft.append(camera.screenX(pt.x, pt.y), camera.screenY(pt.x, pt.y))
                             dmg = dmg?.union(it) ?: it
                         }
-                        if (dmg != null) requestRedraw(if (symmetry.active) null else dmg, immediate = markerDraft.isActive)
+                        if (dmg != null) requestRedraw(if (symmetry.active) null else dmg)
                     }
                 }
             }
@@ -534,7 +506,6 @@ class SketchCanvasView(
                         activeTool = null
                         val pt = sampleFrom(event, idx, applyRuler = true)
                         rulerLockedEdge = 0
-                        markerDraft.end()
                         fastInk.onWysiwygContactChanged(false, this)
                         if (tool === freehandTool && symmetry.active) {
                             val draftPts = freehandTool.draftPoints.toMutableList().apply { add(pt) }
@@ -552,7 +523,7 @@ class SketchCanvasView(
                                 tileCache.invalidate(dmg)
                                 onDocumentMutated?.invoke()
                             }
-                            requestRedraw(dmg, immediate = true)
+                            requestRedraw(dmg)
                             syncFastInk()
                         }
                     }
@@ -561,7 +532,6 @@ class SketchCanvasView(
             MotionEvent.ACTION_CANCEL -> {
                 activePointerId = MotionEvent.INVALID_POINTER_ID
                 activeTool?.onCancel(); activeTool = null
-                markerDraft.end()
                 fastInk.onWysiwygContactChanged(false, this)
                 shapeStart = null; shapeEnd = null
                 lassoPoly.clear()
@@ -843,28 +813,15 @@ class SketchCanvasView(
         return InputPoint(camera.worldX(sx, sy), camera.worldY(sx, sy), e.getHistoricalEventTime(histIdx), toolState.pressureFeel.calibrate(rawP), tilt)
     }
 
-    fun requestRedraw(bounds: WorldBounds?, immediate: Boolean = false) {
-        if (!surfaceReady) return
+    fun requestRedraw(bounds: WorldBounds?) {
+        if (!viewReady) return
         if (bounds == null) {
             dirtyFull = true
         } else if (!dirtyFull) {
             val r = projectBounds(bounds)
             if (!r.isEmpty) dirtyRect.union(r)
         }
-        val now = SystemClock.uptimeMillis()
-        if (immediate && now - lastImmediateRenderMs >= 10L) {
-            if (frameQueued) {
-                removeCallbacks(postFrame)
-                frameQueued = false
-            }
-            lastImmediateRenderMs = now
-            renderSurface()
-            return
-        }
-        if (!frameQueued) {
-            frameQueued = true
-            postOnAnimation(postFrame)
-        }
+        invalidate()
     }
 
     private fun projectBounds(b: WorldBounds): Rect {
@@ -883,50 +840,46 @@ class SketchCanvasView(
         return r
     }
 
-    private fun renderSurface() {
-        if (!surfaceReady || width <= 0 || height <= 0) return
-        if (!dirtyFull && dirtyRect.isEmpty) return
-        val reqRect = if (dirtyFull) null else Rect(dirtyRect)
+    override fun onDraw(canvas: Canvas) {
+        if (width <= 0 || height <= 0) return
+        val reqRect = if (dirtyFull) null else if (!dirtyRect.isEmpty) Rect(dirtyRect) else null
         dirtyFull = false
         dirtyRect.setEmpty()
 
-        val lockRect = reqRect?.let { Rect(it) }
-        val canvas = try { holder.lockCanvas(lockRect) } catch (_: Exception) { null } ?: return
-        try {
-            val snap = navSnapshot
-            val startCam = navStartCam
-            if (navActive && snap != null && startCam != null) {
-                // Ultra-fast 60fps transformed snapshot during pan/zoom/spin!
-                canvas.drawColor(toolState.paperTone.bgArgb)
-                val ox = camera.screenX(startCam.left, startCam.top)
-                val oy = camera.screenY(startCam.left, startCam.top)
-                val scaleRatio = (camera.scale / startCam.scale).toFloat()
-                val dDeg = Math.toDegrees(camera.angleRad - startCam.angleRad).toFloat()
-                navMatrix.reset()
-                navMatrix.postScale(width.toFloat() / snap.width, height.toFloat() / snap.height)
-                navMatrix.postScale(scaleRatio, scaleRatio)
-                navMatrix.postRotate(dDeg)
-                navMatrix.postTranslate(ox, oy)
-                canvas.drawBitmap(snap, navMatrix, navPaint)
-            } else {
-                val hidden = if (dragSelection) selectedIds else eraserTool.pendingRemovedIds
-                tileCache.drawCommitted(canvas, camera, width, height, document, toolState.paperTone, paperPattern, hidden)
-                drawOverlaysAndDrafts(canvas, reqRect)
-            }
-        } finally {
-            try { holder.unlockCanvasAndPost(canvas) } catch (_: Exception) { }
+        val snap = navSnapshot
+        val startCam = navStartCam
+        if (navActive && snap != null && startCam != null) {
+            // Ultra-fast GPU-accelerated transformed snapshot during pan/zoom/spin!
+            canvas.drawColor(toolState.paperTone.bgArgb)
+            val ox = camera.screenX(startCam.left, startCam.top)
+            val oy = camera.screenY(startCam.left, startCam.top)
+            val scaleRatio = (camera.scale / startCam.scale).toFloat()
+            val dDeg = Math.toDegrees(camera.angleRad - startCam.angleRad).toFloat()
+            navMatrix.reset()
+            navMatrix.postScale(width.toFloat() / snap.width, height.toFloat() / snap.height)
+            navMatrix.postScale(scaleRatio, scaleRatio)
+            navMatrix.postRotate(dDeg)
+            navMatrix.postTranslate(ox, oy)
+            canvas.drawBitmap(snap, navMatrix, navPaint)
+            fastInk.onNavigationFrame(this)
+            return
         }
 
-        if (navActive) {
-            fastInk.onNavigationFrame(this)
-        } else {
-            val settle = pendingAntiGhostSettle
-            pendingAntiGhostSettle = false
-            fastInk.onWysiwygFramePosted(this, reqRect, activeContact = activeTool != null || shapeStart != null || lassoPoly.isNotEmpty(), clearGhosting = settle)
-        }
+        val hidden = if (dragSelection) selectedIds else eraserTool.pendingRemovedIds
+        tileCache.drawCommitted(canvas, camera, width, height, document, toolState.paperTone, paperPattern, hidden)
+        drawOverlaysAndDrafts(canvas)
+
+        val settle = pendingAntiGhostSettle
+        pendingAntiGhostSettle = false
+        fastInk.onWysiwygFramePosted(
+            this,
+            reqRect,
+            activeContact = activeTool != null || shapeStart != null || lassoPoly.isNotEmpty(),
+            clearGhosting = settle,
+        )
     }
 
-    private fun drawOverlaysAndDrafts(canvas: Canvas, clipRect: Rect?) {
+    private fun drawOverlaysAndDrafts(canvas: Canvas) {
         val d = resources.displayMetrics.density
 
         // 1. Dragged selection preview
@@ -938,19 +891,15 @@ class SketchCanvasView(
             }
         }
 
-        // 2. Live Freehand (O(1) MarkerDraftBuffer for Copic Marker, vector replay for symmetry/variable brushes)
+        // 2. Live Freehand (GPU multi-pass Copic Marker buildup, symmetry mirror, & variable brushes)
         if (freehandTool.active) {
-            if (markerDraft.isActive) {
-                markerDraft.composite(canvas, clipRect)
-            } else {
-                val pts = freehandTool.draftPoints
-                if (symmetry.active) {
-                    for (batch in symmetry.mirrorBatches(PackedSamples.from(pts))) {
-                        renderer.drawStroke(canvas, batch, freehandTool.draftBrush, freehandTool.draftColor, freehandTool.draftWidthScale, camera, toolState.paperTone)
-                    }
-                } else {
-                    renderer.drawDraft(canvas, pts, freehandTool.draftBrush, freehandTool.draftColor, freehandTool.draftWidthScale, camera, toolState.paperTone)
+            val pts = freehandTool.draftPoints
+            if (symmetry.active) {
+                for (batch in symmetry.mirrorBatches(PackedSamples.from(pts))) {
+                    renderer.drawStroke(canvas, batch, freehandTool.draftBrush, freehandTool.draftColor, freehandTool.draftWidthScale, camera, toolState.paperTone)
                 }
+            } else {
+                renderer.drawDraft(canvas, pts, freehandTool.draftBrush, freehandTool.draftColor, freehandTool.draftWidthScale, camera, toolState.paperTone)
             }
         }
 

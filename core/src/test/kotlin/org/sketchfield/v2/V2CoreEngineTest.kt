@@ -43,8 +43,8 @@ class V2CoreEngineTest {
         val angled = ProductBrush.PENCIL.widthAt(0.5f, scale = 1f, tiltRad = 1.0f)
         assertTrue("Expected angled pencil ($angled) > upright ($upright)", angled > upright * 1.6f)
         assertTrue(StylusCalibration.pencilAlpha(0.5f, 1.0f) < StylusCalibration.pencilAlpha(0.5f, 0.0f))
-        // White highlight never claims BOOX raw ink; dark/colored brushes (including hardware-tracked Marker) do.
-        assertTrue(ProductBrush.MARKER.supportsHardwareRawInk(PaletteColor.GRAY_LIGHT))
+        // Marker (multi-pass GPU MULTIPLY wash) and White never claim BOOX raw ink; opaque dark brushes do.
+        assertFalse(ProductBrush.MARKER.supportsHardwareRawInk(PaletteColor.GRAY_LIGHT))
         assertFalse(ProductBrush.MARKER.supportsHardwareRawInk(PaletteColor.WHITE))
         assertFalse(ProductBrush.BRUSH.supportsHardwareRawInk(PaletteColor.WHITE))
         assertTrue(ProductBrush.CONTOUR.supportsHardwareRawInk(PaletteColor.BLACK))

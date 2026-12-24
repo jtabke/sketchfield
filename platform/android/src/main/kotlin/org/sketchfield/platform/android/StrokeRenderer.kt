@@ -7,13 +7,10 @@ import android.graphics.Canvas
 import android.graphics.Color
 import android.graphics.Paint
 import android.graphics.Path
-import android.graphics.PorterDuff
-import android.graphics.PorterDuffXfermode
 import android.graphics.Rect
 import android.graphics.Shader
 import java.nio.ByteBuffer
 import kotlin.math.abs
-import kotlin.math.ceil
 import kotlin.math.floor
 import kotlin.math.hypot
 import kotlin.math.roundToInt
@@ -212,43 +209,41 @@ class StrokeRenderer {
         val argb = resolveArgb(color, tone)
         val hasClip = canvas.getClipBounds(clipRect)
 
-        // Constant-width strokes (Fineliner & Copic Marker) batch into one crisp Path draw call.
+        // Constant-width strokes:
+        // - Copic Marker splits into overlapping MULTIPLY passes on direction reversals and
+        //   self-crossings so shading back and forth in one stroke darkens naturally like real
+        //   alcohol ink, with tight per-pass saveLayer bounds for fast GPU rendering.
+        // - Fineliner batches into a single crisp Path draw call.
         if (!brush.pressureSensitive) {
-            val layer = if (brush == ProductBrush.MARKER) {
-                val paint = if (color == PaletteColor.WHITE) whiteMarkerLayer else markerMultiplyLayer
-                if (hasClip) canvas.saveLayer(clipRect.left.toFloat(), clipRect.top.toFloat(),
-                    clipRect.right.toFloat(), clipRect.bottom.toFloat(), paint)
-                else canvas.saveLayer(null, paint)
-            } else -1
-            try {
-                val w = (brush.widthAt(0.5f, widthScale) * camera.scale).toFloat().coerceAtLeast(0.8f)
-                strokePaint.color = argb
-                strokePaint.strokeWidth = w
-                fillPaint.shader = null
-                fillPaint.alpha = 255
-                fillPaint.color = argb
-                val x0 = camera.screenX(samples.x(0), samples.y(0))
-                val y0 = camera.screenY(samples.x(0), samples.y(0))
-                if (n == 1) {
-                    canvas.drawCircle(x0, y0, w * 0.5f, fillPaint)
-                    return
-                }
-                path.rewind()
-                path.moveTo(x0, y0)
-                var lx = x0; var ly = y0
-                var moved = false
-                for (i in 1 until n) {
-                    val sx = camera.screenX(samples.x(i), samples.y(i))
-                    val sy = camera.screenY(samples.x(i), samples.y(i))
-                    if (i < n - 1 && abs(sx - lx) < 0.5f && abs(sy - ly) < 0.5f) continue
-                    path.lineTo(sx, sy)
-                    lx = sx; ly = sy; moved = true
-                }
-                if (moved) canvas.drawPath(path, strokePaint)
-                else canvas.drawCircle(x0, y0, w * 0.5f, fillPaint)
-            } finally {
-                if (layer >= 0) canvas.restoreToCount(layer)
+            val w = (brush.widthAt(0.5f, widthScale) * camera.scale).toFloat().coerceAtLeast(0.8f)
+            strokePaint.color = argb
+            strokePaint.strokeWidth = w
+            fillPaint.shader = null
+            fillPaint.alpha = 255
+            fillPaint.color = argb
+            if (brush == ProductBrush.MARKER) {
+                drawMarkerWithBuildup(canvas, samples, w, color, camera, hasClip)
+                return
             }
+            val x0 = camera.screenX(samples.x(0), samples.y(0))
+            val y0 = camera.screenY(samples.x(0), samples.y(0))
+            if (n == 1) {
+                canvas.drawCircle(x0, y0, w * 0.5f, fillPaint)
+                return
+            }
+            path.rewind()
+            path.moveTo(x0, y0)
+            var lx = x0; var ly = y0
+            var moved = false
+            for (i in 1 until n) {
+                val sx = camera.screenX(samples.x(i), samples.y(i))
+                val sy = camera.screenY(samples.x(i), samples.y(i))
+                if (i < n - 1 && abs(sx - lx) < 0.5f && abs(sy - ly) < 0.5f) continue
+                path.lineTo(sx, sy)
+                lx = sx; ly = sy; moved = true
+            }
+            if (moved) canvas.drawPath(path, strokePaint)
+            else canvas.drawCircle(x0, y0, w * 0.5f, fillPaint)
             return
         }
 
@@ -378,6 +373,134 @@ class StrokeRenderer {
         }
     }
 
+    /**
+     * Renders a Copic alcohol-marker wash with authentic back-and-forth buildup inside a single
+     * continuous stroke. Smooth forward sweeps stay uniform (zero vertex dots); direction
+     * reversals (> 102 deg) and self-crossings split cleanly into stacked MULTIPLY passes so
+     * shading back and forth over the same area darkens smoothly in real time.
+     */
+    private fun drawMarkerWithBuildup(
+        canvas: Canvas,
+        samples: PackedSamples,
+        w: Float,
+        color: PaletteColor,
+        camera: Camera,
+        hasClip: Boolean,
+    ) {
+        val n = samples.size
+        val layerPaint = if (color == PaletteColor.WHITE) whiteMarkerLayer else markerMultiplyLayer
+        val pad = w * 0.5f + 2f
+
+        // Project screen-space polyline into reusable buffers (ribX, ribY, ribR=cumulative arc).
+        var m = 0
+        fun ensureCap(need: Int) {
+            if (need <= ribX.size) return
+            var next = ribX.size
+            while (next < need) next *= 2
+            ribX = ribX.copyOf(next); ribY = ribY.copyOf(next); ribR = ribR.copyOf(next)
+            ribLx = ribLx.copyOf(next); ribLy = ribLy.copyOf(next)
+            ribRx = ribRx.copyOf(next); ribRy = ribRy.copyOf(next)
+        }
+        val x0 = camera.screenX(samples.x(0), samples.y(0))
+        val y0 = camera.screenY(samples.x(0), samples.y(0))
+        ensureCap(1)
+        ribX[0] = x0; ribY[0] = y0; ribR[0] = 0f; m = 1
+        for (i in 1 until n) {
+            val sx = camera.screenX(samples.x(i), samples.y(i))
+            val sy = camera.screenY(samples.x(i), samples.y(i))
+            val d = hypot((sx - ribX[m - 1]).toDouble(), (sy - ribY[m - 1]).toDouble()).toFloat()
+            if (i < n - 1 && d < 1.0f) continue
+            ensureCap(m + 1)
+            ribX[m] = sx; ribY[m] = sy; ribR[m] = ribR[m - 1] + d
+            m++
+        }
+
+        fun flushPass(startIdx: Int, endIdx: Int) {
+            var minX = Float.POSITIVE_INFINITY; var minY = Float.POSITIVE_INFINITY
+            var maxX = Float.NEGATIVE_INFINITY; var maxY = Float.NEGATIVE_INFINITY
+            for (k in startIdx..endIdx) {
+                val px = ribX[k]; val py = ribY[k]
+                if (px < minX) minX = px; if (px > maxX) maxX = px
+                if (py < minY) minY = py; if (py > maxY) maxY = py
+            }
+            var l = minX - pad; var t = minY - pad; var r = maxX + pad; var b = maxY + pad
+            if (hasClip) {
+                if (l < clipRect.left) l = clipRect.left.toFloat()
+                if (t < clipRect.top) t = clipRect.top.toFloat()
+                if (r > clipRect.right) r = clipRect.right.toFloat()
+                if (b > clipRect.bottom) b = clipRect.bottom.toFloat()
+                if (l >= r || t >= b) return
+            }
+            val saved = canvas.saveLayer(l, t, r, b, layerPaint)
+            try {
+                if (endIdx <= startIdx) {
+                    canvas.drawCircle(ribX[startIdx], ribY[startIdx], w * 0.5f, fillPaint)
+                } else {
+                    path.rewind()
+                    path.moveTo(ribX[startIdx], ribY[startIdx])
+                    for (k in startIdx + 1..endIdx) path.lineTo(ribX[k], ribY[k])
+                    canvas.drawPath(path, strokePaint)
+                }
+            } finally {
+                canvas.restoreToCount(saved)
+            }
+        }
+
+        if (m == 1) {
+            flushPass(0, 0)
+            return
+        }
+
+        var passStart = 0
+        var refDx = 0f; var refDy = 0f; var hasRef = false
+        val minTurnArc = (w * 0.50f).coerceAtLeast(6f)
+        val minCrossArc = (w * 2.0f).coerceAtLeast(24f)
+        val crossRadSq = (w * 0.58f) * (w * 0.58f)
+
+        for (i in 1 until m) {
+            val dx = ribX[i] - ribX[i - 1]
+            val dy = ribY[i] - ribY[i - 1]
+            val segLen = hypot(dx.toDouble(), dy.toDouble()).toFloat()
+            if (segLen < 0.5f) continue
+            val ux = dx / segLen; val uy = dy / segLen
+            val passArc = ribR[i] - ribR[passStart]
+
+            var shouldSplit = false
+            if (hasRef && passArc >= minTurnArc && (refDx * ux + refDy * uy) < -0.20f) {
+                shouldSplit = true
+            } else if (passArc >= minCrossArc && i - passStart >= 6) {
+                val curX = ribX[i]; val curY = ribY[i]; val curArc = ribR[i]
+                var checks = 0
+                var j = i - 4
+                while (j >= passStart && checks < 64) {
+                    if (curArc - ribR[j] >= minCrossArc) {
+                        val ex = curX - ribX[j]; val ey = curY - ribY[j]
+                        if (ex * ex + ey * ey < crossRadSq) {
+                            shouldSplit = true
+                            break
+                        }
+                        checks++
+                    }
+                    j -= 2
+                }
+            }
+
+            if (shouldSplit && i - 1 > passStart) {
+                flushPass(passStart, i - 1)
+                passStart = i - 1
+                refDx = ux; refDy = uy; hasRef = true
+            } else if (!hasRef) {
+                refDx = ux; refDy = uy; hasRef = true
+            } else {
+                val bx = refDx * 0.72f + ux * 0.28f
+                val by = refDy * 0.72f + uy * 0.28f
+                val bl = hypot(bx.toDouble(), by.toDouble()).toFloat()
+                if (bl > 1e-4f) { refDx = bx / bl; refDy = by / bl }
+            }
+        }
+        flushPass(passStart, m - 1)
+    }
+
     private companion object {
         fun grainBand(p: Float): Int = when {
             p < 0.30f -> 0
@@ -419,129 +542,5 @@ class StrokeRenderer {
                 BitmapShader(bmp, Shader.TileMode.REPEAT, Shader.TileMode.REPEAT)
             }
         }
-    }
-}
-
-/**
- * O(1) incremental offscreen draft buffer for translucent Copic Marker & White highlight washes.
- *
- * Instead of allocating `PackedSamples`, opening a `saveLayer`, and replaying all 500+ stroke
- * points on every single `ACTION_MOVE`, this buffer draws ONLY the newly arrived segment opaque
- * into one reusable bitmap, then composites ONLY the tiny dirty `lockRect` onto the SurfaceView
- * with `BlendMode.MULTIPLY` (or `SRC_OVER` for White). Result: < 0.5 ms per move and pixel-identical
- * self-overlap blending to the committed `StrokeRenderer.drawStroke()` path.
- */
-class MarkerDraftBuffer {
-    private var bitmap: Bitmap? = null
-    private var bufCanvas: Canvas? = null
-    private val usedRect = Rect()
-    private val compRect = Rect()
-    private var active = false
-    private var activeColor: PaletteColor = PaletteColor.GRAY_LIGHT
-    private var radiusPx: Float = 9f
-    private var lastSx = Float.NaN
-    private var lastSy = Float.NaN
-
-    private val strokePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-        style = Paint.Style.STROKE
-        strokeCap = Paint.Cap.ROUND
-        strokeJoin = Paint.Join.ROUND
-    }
-    private val dotPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.FILL }
-    private val clearPaint = Paint().apply { xfermode = PorterDuffXfermode(PorterDuff.Mode.CLEAR) }
-    private val multiplyPaint = Paint().apply {
-        alpha = StylusCalibration.MARKER_ALPHA
-        blendMode = BlendMode.MULTIPLY
-    }
-    private val whitePaint = Paint().apply {
-        alpha = StylusCalibration.WHITE_MARKER_ALPHA
-    }
-
-    val isActive: Boolean get() = active
-
-    fun begin(
-        viewW: Int,
-        viewH: Int,
-        sx: Float,
-        sy: Float,
-        strokeWidthPx: Float,
-        color: PaletteColor,
-        tone: PaperTone,
-    ) {
-        if (viewW <= 0 || viewH <= 0) return
-        val bmp = ensureBitmap(viewW, viewH)
-        val c = bufCanvas ?: return
-        if (!usedRect.isEmpty) {
-            c.drawRect(usedRect, clearPaint)
-            usedRect.setEmpty()
-        }
-        val argb = if (tone.invertBlackInk && color == PaletteColor.BLACK) 0xFFF2F2F2.toInt() else color.argb
-        val w = strokeWidthPx.coerceAtLeast(1f)
-        radiusPx = w * 0.5f
-        activeColor = color
-        strokePaint.color = argb
-        strokePaint.strokeWidth = w
-        dotPaint.color = argb
-        c.drawCircle(sx, sy, radiusPx, dotPaint)
-        expandUsed(sx, sy, sx, sy, bmp.width, bmp.height)
-        lastSx = sx
-        lastSy = sy
-        active = true
-    }
-
-    fun append(sx: Float, sy: Float) {
-        if (!active) return
-        val bmp = bitmap ?: return
-        val c = bufCanvas ?: return
-        if (abs(sx - lastSx) < 0.4f && abs(sy - lastSy) < 0.4f) return
-        c.drawLine(lastSx, lastSy, sx, sy, strokePaint)
-        expandUsed(lastSx, lastSy, sx, sy, bmp.width, bmp.height)
-        lastSx = sx
-        lastSy = sy
-    }
-
-    fun composite(target: Canvas, clip: Rect?) {
-        if (!active || usedRect.isEmpty) return
-        val bmp = bitmap ?: return
-        compRect.set(usedRect)
-        if (clip != null && !compRect.intersect(clip)) return
-        if (compRect.isEmpty) return
-        val paint = if (activeColor == PaletteColor.WHITE) whitePaint else multiplyPaint
-        target.drawBitmap(bmp, compRect, compRect, paint)
-    }
-
-    fun end() {
-        active = false
-        lastSx = Float.NaN
-        lastSy = Float.NaN
-    }
-
-    fun release() {
-        active = false
-        usedRect.setEmpty()
-        bufCanvas = null
-        bitmap?.recycle()
-        bitmap = null
-    }
-
-    private fun ensureBitmap(w: Int, h: Int): Bitmap {
-        val cur = bitmap
-        if (cur != null && !cur.isRecycled && cur.width == w && cur.height == h) return cur
-        cur?.recycle()
-        val created = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888)
-        created.density = Bitmap.DENSITY_NONE
-        bitmap = created
-        bufCanvas = Canvas(created)
-        usedRect.setEmpty()
-        return created
-    }
-
-    private fun expandUsed(x0: Float, y0: Float, x1: Float, y1: Float, maxW: Int, maxH: Int) {
-        val pad = radiusPx + 3f
-        val l = floor(minOf(x0, x1) - pad).toInt().coerceIn(0, maxW)
-        val t = floor(minOf(y0, y1) - pad).toInt().coerceIn(0, maxH)
-        val r = ceil(maxOf(x0, x1) + pad).toInt().coerceIn(0, maxW)
-        val b = ceil(maxOf(y0, y1) + pad).toInt().coerceIn(0, maxH)
-        if (usedRect.isEmpty) usedRect.set(l, t, r, b) else usedRect.union(l, t, r, b)
     }
 }

@@ -40,6 +40,7 @@ import org.sketchfield.v2.export.V2SvgExport
 import org.sketchfield.v2.ink.PaletteColor
 import org.sketchfield.v2.ink.PressureFeel
 import org.sketchfield.v2.ink.ProductBrush
+import org.sketchfield.v2.ink.StylusProfile
 import org.sketchfield.v2.ink.StylusCalibration
 import org.sketchfield.v2.tools.ShapeKind
 import org.sketchfield.v2.tools.SymmetryGuide
@@ -84,6 +85,8 @@ class StudioActivity : Activity() {
     private val brushColors = HashMap<ProductBrush, PaletteColor>()
     private val brushScales = HashMap<ProductBrush, Float>()
     private val brushSmooth = HashMap<ProductBrush, Float>()
+    private val brushFlows = HashMap<ProductBrush, Float>()
+    private var stylusProfile: StylusProfile = StylusProfile.DEFAULT
 
     // Cached rail button state so tapping a brush never rebuilds unchanged drawables (zero UI lag!).
     private data class BrushVisualKey(val brush: ProductBrush, val color: PaletteColor, val selected: Boolean)
@@ -441,7 +444,13 @@ class StudioActivity : Activity() {
             brushColors[b] = PaletteColor.decode(prefs.getInt("col_${b.wire}", defColor.wire))
             brushScales[b] = prefs.getFloat("scale_${b.wire}", b.defaultScale).coerceIn(0.4f, 3.0f)
             brushSmooth[b] = prefs.getFloat("smooth_${b.wire}", defSmooth).coerceIn(0f, 1f)
+            brushFlows[b] = prefs.getFloat("flow_${b.wire}", 1.0f).coerceIn(0.5f, 1.6f)
         }
+        stylusProfile = StylusProfile(
+            minForce = prefs.getFloat("stylus_min", StylusProfile.DEFAULT_MIN_FORCE),
+            midForce = prefs.getFloat("stylus_mid", StylusProfile.DEFAULT_MID_FORCE),
+            maxForce = prefs.getFloat("stylus_max", StylusProfile.DEFAULT_MAX_FORCE),
+        )
     }
 
     private fun applyInitialState() {
@@ -450,12 +459,16 @@ class StudioActivity : Activity() {
         val tone = PaperTone.decode(prefs.getInt("paper_tone", PaperTone.WHITE.wire))
         val pattern = PaperPattern.decode(prefs.getInt("paper_pattern", PaperPattern.NONE.wire))
         canvasView.paperPattern = pattern
+        canvasView.renderer.markerFlow = brushFlows[ProductBrush.MARKER] ?: 1.0f
+        canvasView.renderer.pencilDensity = brushFlows[ProductBrush.PENCIL] ?: 1.0f
         canvasView.toolState = ToolState(
             brush = brush,
             color = brushColors[brush] ?: PaletteColor.BLACK,
             widthScale = brushScales[brush] ?: 1f,
             smoothing = brushSmooth[brush] ?: 0f,
+            flow = brushFlows[brush] ?: 1f,
             pressureFeel = feel,
+            stylusProfile = stylusProfile,
             paperTone = tone,
         )
         syncRailVisuals()
@@ -476,6 +489,7 @@ class StudioActivity : Activity() {
             color = brushColors[brush] ?: PaletteColor.BLACK,
             widthScale = brushScales[brush] ?: 1f,
             smoothing = brushSmooth[brush] ?: 0f,
+            flow = brushFlows[brush] ?: 1f,
             eraserMode = false,
         )
         syncRailVisuals()
@@ -651,6 +665,28 @@ class StudioActivity : Activity() {
             }
         }, LinearLayout.LayoutParams(-1, dp(38)))
 
+        if (brush == ProductBrush.MARKER || brush == ProductBrush.PENCIL) {
+            var curFlow = brushFlows[brush] ?: 1.0f
+            val flowTitle = if (brush == ProductBrush.MARKER) "Wash opacity" else "Graphite density"
+            fun fmtFlow(f: Float): String = if (brush == ProductBrush.MARKER) {
+                "$flowTitle: ${(f * 33f).roundToInt()}%"
+            } else {
+                "$flowTitle: ${(f * 85f).roundToInt().coerceIn(45, 100)}%"
+            }
+            val flowLabel = sectionHint(fmtFlow(curFlow))
+            box.addView(flowLabel)
+            val initProg = ((curFlow - 0.5f) * 10f).roundToInt().coerceIn(0, 11)
+            box.addView(einkSlider(max = 11, progress = initProg) { v, fromUser ->
+                curFlow = (5 + v) / 10f
+                flowLabel.text = fmtFlow(curFlow)
+                if (fromUser) {
+                    brushFlows[brush] = curFlow
+                    prefs.edit().putFloat("flow_${brush.wire}", curFlow).apply()
+                    canvasView.toolState = canvasView.toolState.copy(flow = curFlow)
+                }
+            }, LinearLayout.LayoutParams(-1, dp(38)))
+        }
+
         box.addView(sectionHint("Pressure feel"))
         val feelRow = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
         val feelBtns = ArrayList<TextView>()
@@ -670,7 +706,13 @@ class StudioActivity : Activity() {
             feelRow.addView(b, LinearLayout.LayoutParams(0, dp(34), 1f).apply { if (idx > 0) marginStart = dp(6) })
         }
         refreshFeel()
-        box.addView(feelRow, LinearLayout.LayoutParams(-1, -2).apply { bottomMargin = dp(8) })
+        box.addView(feelRow, LinearLayout.LayoutParams(-1, -2).apply { bottomMargin = dp(6) })
+
+        val calLabel = if (stylusProfile.isDefault) "Calibrate pen nib…" else {
+            "Pen calibrated (${(stylusProfile.minForce * 100).roundToInt()}–${(stylusProfile.maxForce * 100).roundToInt()}%) · Recalibrate"
+        }
+        box.addView(chipButton(calLabel) { showPenCalibrationOverlay() }.apply { textSize = 12f },
+            LinearLayout.LayoutParams(-1, dp(34)).apply { bottomMargin = dp(8) })
 
         val colorHeading = sectionHint("Color: ${curColor.label}")
         box.addView(colorHeading)
@@ -769,6 +811,10 @@ class StudioActivity : Activity() {
             showOverflowOverlay()
         }, LinearLayout.LayoutParams(-1, dp(42)).apply { bottomMargin = dp(5) })
 
+        box.addView(menuRow("Calibrate Pen Nib", if (stylusProfile.isDefault) "Default" else "Custom", !stylusProfile.isDefault) {
+            showPenCalibrationOverlay()
+        }, LinearLayout.LayoutParams(-1, dp(42)).apply { bottomMargin = dp(5) })
+
         box.addView(menuRow("Tool Rail Side", if (railOnRight) "Right" else "Left", false) {
             railOnRight = !railOnRight
             prefs.edit().putBoolean("rail_right", railOnRight).apply()
@@ -779,6 +825,117 @@ class StudioActivity : Activity() {
         }, LinearLayout.LayoutParams(-1, dp(42)))
 
         overlayHost.showCard(box, gravity = Gravity.END or Gravity.TOP, maxWidthDp = 320, marginTopDp = 54, marginEndDp = 10)
+    }
+
+    private fun showPenCalibrationOverlay() {
+        var candidate: StylusProfile? = null
+        val box = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(dp(16), dp(14), dp(16), dp(14))
+        }
+        box.addView(sheetTitle("Calibrate Pen Pressure"))
+        val readout = TextView(this).apply {
+            text = "Draw one smooth line below from feather-light to firm press."
+            textSize = 13f
+            setTextColor(getColor(R.color.editor_disabled))
+            setPadding(0, dp(2), 0, dp(10))
+        }
+        box.addView(readout)
+
+        val applyBtn = chipButton("Apply") {
+            val fit = candidate ?: return@chipButton
+            stylusProfile = fit
+            prefs.edit()
+                .putFloat("stylus_min", fit.minForce)
+                .putFloat("stylus_mid", fit.midForce)
+                .putFloat("stylus_max", fit.maxForce)
+                .apply()
+            canvasView.toolState = canvasView.toolState.copy(stylusProfile = fit)
+            Toast.makeText(this, "Pen calibrated for all brushes", Toast.LENGTH_SHORT).show()
+            overlayHost.dismiss()
+        }.apply { isEnabled = false; markActive(true) }
+
+        val pad = object : View(this) {
+            private val xs = ArrayList<Float>(128)
+            private val ys = ArrayList<Float>(128)
+            private val ps = ArrayList<Float>(128)
+            private val borderPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+                style = Paint.Style.STROKE
+                strokeWidth = dp(1).toFloat()
+                color = getColor(R.color.editor_divider)
+            }
+            private val guidePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+                textSize = dp(11).toFloat()
+                color = getColor(R.color.editor_disabled)
+            }
+            private val inkPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+                style = Paint.Style.STROKE
+                strokeCap = Paint.Cap.ROUND
+                color = getColor(R.color.editor_ink)
+            }
+
+            override fun onTouchEvent(event: android.view.MotionEvent): Boolean {
+                when (event.actionMasked) {
+                    android.view.MotionEvent.ACTION_DOWN -> {
+                        xs.clear(); ys.clear(); ps.clear()
+                        xs.add(event.x); ys.add(event.y); ps.add(event.pressure.coerceIn(0f, 1f))
+                        invalidate()
+                        return true
+                    }
+                    android.view.MotionEvent.ACTION_MOVE -> {
+                        for (h in 0 until event.historySize) {
+                            xs.add(event.getHistoricalX(h)); ys.add(event.getHistoricalY(h))
+                            ps.add(event.getHistoricalPressure(h).coerceIn(0f, 1f))
+                        }
+                        xs.add(event.x); ys.add(event.y); ps.add(event.pressure.coerceIn(0f, 1f))
+                        invalidate()
+                        return true
+                    }
+                    android.view.MotionEvent.ACTION_UP -> {
+                        xs.add(event.x); ys.add(event.y); ps.add(event.pressure.coerceIn(0f, 1f))
+                        val fitted = StylusProfile.fitFromSamples(ps.toFloatArray())
+                        candidate = fitted
+                        if (fitted != null) {
+                            readout.text = "Measured range: Feather ${(fitted.minForce * 100).roundToInt()}% · Mid ${(fitted.midForce * 100).roundToInt()}% · Firm ${(fitted.maxForce * 100).roundToInt()}%"
+                            applyBtn.isEnabled = true
+                        } else {
+                            readout.text = "Sweep a bit longer from very soft to firm so we capture full range."
+                            applyBtn.isEnabled = false
+                        }
+                        invalidate()
+                        return true
+                    }
+                }
+                return super.onTouchEvent(event)
+            }
+
+            override fun onDraw(canvas: Canvas) {
+                canvas.drawColor(Color.WHITE)
+                canvas.drawRect(1f, 1f, width - 1f, height - 1f, borderPaint)
+                canvas.drawText("LIGHT", dp(10).toFloat(), dp(18).toFloat(), guidePaint)
+                canvas.drawText("FIRM", width - dp(38).toFloat(), dp(18).toFloat(), guidePaint)
+                for (i in 1 until xs.size) {
+                    val p = candidate?.let { PressureFeel.BALANCED.calibrate(ps[i], it) }
+                        ?: PressureFeel.BALANCED.calibrate(ps[i])
+                    inkPaint.strokeWidth = (1.5f + p * 14f) * resources.displayMetrics.density * 0.5f
+                    canvas.drawLine(xs[i - 1], ys[i - 1], xs[i], ys[i], inkPaint)
+                }
+            }
+        }
+        box.addView(pad, LinearLayout.LayoutParams(-1, dp(130)).apply { bottomMargin = dp(10) })
+
+        val btns = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
+        btns.addView(chipButton("Reset Default") {
+            stylusProfile = StylusProfile.DEFAULT
+            prefs.edit().remove("stylus_min").remove("stylus_mid").remove("stylus_max").apply()
+            canvasView.toolState = canvasView.toolState.copy(stylusProfile = StylusProfile.DEFAULT)
+            Toast.makeText(this, "Reset to default EMR calibration", Toast.LENGTH_SHORT).show()
+            overlayHost.dismiss()
+        }, LinearLayout.LayoutParams(0, dp(40), 1f).apply { marginEnd = dp(8) })
+        btns.addView(applyBtn, LinearLayout.LayoutParams(0, dp(40), 1f))
+        box.addView(btns, LinearLayout.LayoutParams(-1, -2))
+
+        overlayHost.showCard(box, gravity = Gravity.CENTER, maxWidthDp = 420)
     }
 
     private fun showSymmetryOverlay() {

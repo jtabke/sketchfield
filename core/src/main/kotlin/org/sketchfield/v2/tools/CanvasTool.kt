@@ -11,6 +11,7 @@ import org.sketchfield.v2.ink.PackedSamples
 import org.sketchfield.v2.ink.PaletteColor
 import org.sketchfield.v2.ink.PressureFeel
 import org.sketchfield.v2.ink.ProductBrush
+import org.sketchfield.v2.ink.StylusProfile
 
 /** Active tool configuration shared by UI, CanvasTool implementations, and BOOX raw ink adapter. */
 data class ToolState(
@@ -18,7 +19,9 @@ data class ToolState(
     val color: PaletteColor = PaletteColor.GRAY_DARK,
     val widthScale: Float = 1.0f,
     val smoothing: Float = 0.15f,
+    val flow: Float = 1.0f,
     val pressureFeel: PressureFeel = PressureFeel.BALANCED,
+    val stylusProfile: StylusProfile = StylusProfile.DEFAULT,
     val eraserMode: Boolean = false,
     val eraserRadiusPx: Float = 14f,
     val paperTone: PaperTone = PaperTone.WHITE,

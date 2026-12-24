@@ -4,21 +4,39 @@ import java.nio.ByteBuffer
 import kotlin.math.hypot
 import kotlin.math.pow
 
+/** Rendering blend pipeline shared across the brush engine. */
+enum class BlendKind { OPAQUE, GRAPHITE_GRAIN, MULTIPLY_BUILDUP }
+
+/**
+ * Unified data-driven physics profile for a brush: controls width dynamics, per-brush taper,
+ * tilt shading, pigment blending, and calibrated BOOX hardware raw-ink parameters from one place.
+ */
+data class BrushProfile(
+    val minWidth: Float,
+    val maxWidth: Float,
+    val pressureExp: Float = 1.0f,
+    val tiltWidthMax: Float = 1.0f,
+    val blendKind: BlendKind = BlendKind.OPAQUE,
+    val baseAlpha: Int = 255,
+    val booxLiveWidthMult: Float = 1.0f,
+    val booxLiveTintWhite: Float = 0f,
+    val booxLiveMinPx: Float = 1.2f,
+)
+
 /**
  * Product-sketching brush lineup designed from Day 1 around E Ink physics and Wacom EMR.
  *
  * - Opaque line brushes (PENCIL, FINELINER, CONTOUR, BRUSH) use BOOX zero-flash raw ink on
  *   white paper for ~15 ms latency with zero post-lift repaint flash.
- * - MARKER (Copic MULTIPLY wash) and WHITE highlight ink render directly over the O(1) tiled
- *   viewport cache with regional ANIMATION_QUALITY updates for 100% WYSIWYG color layering.
+ * - MARKER (Copic multi-pass MULTIPLY wash) and WHITE highlight ink render on the hardware GPU
+ *   backing layer with transient BSR ANIMATION_X for 100% WYSIWYG buildup with zero lift jump.
  */
 enum class ProductBrush(
     val wire: Int,
     val shortLabel: String,
     val displayName: String,
     val roleLabel: String,
-    val minWidth: Float,
-    val maxWidth: Float,
+    val profile: BrushProfile,
     val defaultScale: Float,
     val pressureSensitive: Boolean,
     val translucent: Boolean,
@@ -29,8 +47,17 @@ enum class ProductBrush(
         shortLabel = "Pencil",
         displayName = "Pencil",
         roleLabel = "Sketch & tilt shade",
-        minWidth = 1.4f,
-        maxWidth = 7.2f,
+        profile = BrushProfile(
+            minWidth = 1.4f,
+            maxWidth = 7.2f,
+            pressureExp = 0.88f,
+            tiltWidthMax = 2.4f,
+            blendKind = BlendKind.GRAPHITE_GRAIN,
+            baseAlpha = 230,
+            booxLiveWidthMult = 1.28f,
+            booxLiveTintWhite = 0.26f,
+            booxLiveMinPx = 6.0f,
+        ),
         defaultScale = 1.0f,
         pressureSensitive = true,
         translucent = true,
@@ -41,8 +68,13 @@ enum class ProductBrush(
         shortLabel = "Fine",
         displayName = "Fineliner",
         roleLabel = "Technical Micron",
-        minWidth = 2.2f,
-        maxWidth = 2.2f,
+        profile = BrushProfile(
+            minWidth = 2.2f,
+            maxWidth = 2.2f,
+            blendKind = BlendKind.OPAQUE,
+            booxLiveWidthMult = 1.00f,
+            booxLiveMinPx = 1.2f,
+        ),
         defaultScale = 1.0f,
         pressureSensitive = false,
         translucent = false,
@@ -53,8 +85,14 @@ enum class ProductBrush(
         shortLabel = "Contour",
         displayName = "Contour pen",
         roleLabel = "Line weight",
-        minWidth = 1.2f,
-        maxWidth = 10.5f,
+        profile = BrushProfile(
+            minWidth = 1.2f,
+            maxWidth = 10.5f,
+            pressureExp = 0.96f,
+            blendKind = BlendKind.OPAQUE,
+            booxLiveWidthMult = 1.24f,
+            booxLiveMinPx = 6.0f,
+        ),
         defaultScale = 1.0f,
         pressureSensitive = true,
         translucent = false,
@@ -65,8 +103,14 @@ enum class ProductBrush(
         shortLabel = "Marker",
         displayName = "Marker",
         roleLabel = "Copic wash",
-        minWidth = 18.0f,
-        maxWidth = 18.0f,
+        profile = BrushProfile(
+            minWidth = 18.0f,
+            maxWidth = 18.0f,
+            blendKind = BlendKind.MULTIPLY_BUILDUP,
+            baseAlpha = 84,
+            booxLiveWidthMult = 1.00f,
+            booxLiveTintWhite = 0.62f,
+        ),
         defaultScale = 1.0f,
         pressureSensitive = false,
         translucent = true,
@@ -77,30 +121,39 @@ enum class ProductBrush(
         shortLabel = "Brush",
         displayName = "Brush",
         roleLabel = "Bold fill & highlights",
-        minWidth = 1.4f,
-        maxWidth = 22.0f,
+        profile = BrushProfile(
+            minWidth = 1.4f,
+            maxWidth = 22.0f,
+            pressureExp = 1.18f,
+            blendKind = BlendKind.OPAQUE,
+            booxLiveWidthMult = 1.18f,
+            booxLiveMinPx = 6.5f,
+        ),
         defaultScale = 1.0f,
         pressureSensitive = true,
         translucent = false,
         tiltSensitive = false,
     );
 
+    val minWidth: Float get() = profile.minWidth
+    val maxWidth: Float get() = profile.maxWidth
+
     /** World-space diameter for a calibrated [pressure] in [0..1] and [tiltRad] in [0..PI/2]. */
     fun widthAt(pressure: Float, scale: Float = 1f, tiltRad: Float = 0f): Float {
         val base = if (!pressureSensitive) {
-            minWidth
+            profile.minWidth
         } else {
-            val p = pressure.coerceIn(0f, 1f)
-            minWidth + (maxWidth - minWidth) * p
+            val p = pressure.coerceIn(0f, 1f).toDouble().pow(profile.pressureExp.toDouble()).toFloat()
+            profile.minWidth + (profile.maxWidth - profile.minWidth) * p
         }
-        val tiltMult = if (tiltSensitive) StylusCalibration.pencilTiltMultiplier(tiltRad) else 1f
+        val tiltMult = if (tiltSensitive) StylusCalibration.pencilTiltMultiplier(tiltRad, profile.tiltWidthMax) else 1f
         return base * scale.coerceIn(0.3f, 3.5f) * tiltMult
     }
 
     /** Worst-case radius for spatial culling and bounding boxes. */
     fun maxRadius(scale: Float = 1f): Double {
-        val tiltMax = if (tiltSensitive) StylusCalibration.MAX_TILT_MULT else 1f
-        return maxWidth * scale.coerceIn(0.3f, 3.5f) * tiltMax * 0.5
+        val tiltMax = if (tiltSensitive) profile.tiltWidthMax else 1f
+        return profile.maxWidth * scale.coerceIn(0.3f, 3.5f) * tiltMax * 0.5
     }
 
     /**
@@ -151,6 +204,68 @@ enum class PaletteColor(val wire: Int, val rgb: Int, val label: String) {
 }
 
 /**
+ * User-calibrated physical stylus force profile (fitted from a single light-to-heavy sweep).
+ * Adapts Sketchfield cleanly to any Wacom EMR nib stiffness (BOOX, Lamy, Staedtler, Wacom One)
+ * and personal hand pressure.
+ */
+data class StylusProfile(
+    val minForce: Float = DEFAULT_MIN_FORCE,
+    val midForce: Float = DEFAULT_MID_FORCE,
+    val maxForce: Float = DEFAULT_MAX_FORCE,
+) {
+    /** Map raw linear EMR force [0..1] into ergonomic normalized [0..1] matching this user's nib. */
+    fun normalize(rawForce: Float): Float {
+        if (!rawForce.isFinite()) return 0.5f
+        val r = rawForce.coerceIn(0f, 1f)
+        if (r <= 0f) return 0f
+        if (r >= 1f) return 1f
+        val lo = minForce.coerceIn(0.001f, 0.10f)
+        val hi = maxForce.coerceIn(lo + 0.25f, 1.0f)
+        // Soft knee above maxForce so heavy deliberate presses keep growing smoothly up to 1.0.
+        val scaled = if (r <= hi) {
+            ((r - lo * 0.5f) / (hi - lo * 0.5f)).coerceIn(0.01f, 0.94f)
+        } else {
+            0.94f + 0.06f * ((r - hi) / (1f - hi).coerceAtLeast(0.05f)).coerceIn(0f, 1f)
+        }
+        // Shift midpoint smoothly so the user's comfortable midForce lands near ~0.35 before feel curve.
+        val midFrac = ((midForce - lo * 0.5f) / (hi - lo * 0.5f)).coerceIn(0.12f, 0.65f)
+        val exp = (kotlin.math.ln(0.35) / kotlin.math.ln(midFrac.toDouble())).coerceIn(0.55, 1.80)
+        return scaled.toDouble().pow(exp).toFloat().coerceIn(0f, 1f)
+    }
+
+    /** Hardware live-width compensation multiplier for BOOX TouchHelper based on user hand lightness. */
+    fun booxHandCompensation(): Float =
+        (DEFAULT_MID_FORCE / midForce.coerceIn(0.08f, 0.45f)).toDouble().pow(0.28).toFloat().coerceIn(0.85f, 1.22f)
+
+    val isDefault: Boolean
+        get() = kotlin.math.abs(minForce - DEFAULT_MIN_FORCE) < 0.002f &&
+            kotlin.math.abs(midForce - DEFAULT_MID_FORCE) < 0.005f &&
+            kotlin.math.abs(maxForce - DEFAULT_MAX_FORCE) < 0.01f
+
+    companion object {
+        const val DEFAULT_MIN_FORCE = 0.006f
+        const val DEFAULT_MID_FORCE = 0.20f
+        const val DEFAULT_MAX_FORCE = 0.80f
+
+        val DEFAULT = StylusProfile()
+
+        /** Fit an ergonomic profile from a single light-to-heavy calibration stroke's raw samples. */
+        fun fitFromSamples(rawSamples: FloatArray): StylusProfile? {
+            val valid = rawSamples.filter { it.isFinite() && it > 0.0005f }.sorted()
+            if (valid.size < 12) return null
+            val p05 = valid[(valid.size * 0.05).toInt().coerceIn(0, valid.lastIndex)]
+            val p50 = valid[(valid.size * 0.50).toInt().coerceIn(0, valid.lastIndex)]
+            val p95 = valid[(valid.size * 0.95).toInt().coerceIn(0, valid.lastIndex)]
+            if (p95 - p05 < 0.08f) return null
+            val minF = p05.coerceIn(0.002f, 0.08f)
+            val maxF = p95.coerceIn(minF + 0.25f, 0.98f)
+            val midF = p50.coerceIn(minF + 0.05f, maxF - 0.10f)
+            return StylusProfile(minForce = minF, midForce = midF, maxForce = maxF)
+        }
+    }
+}
+
+/**
  * Wacom EMR ergonomic pressure calibration and tilt math.
  * Real 12-bit Wacom EMR digitizers report linear physical force over 0..4095 where feather touch
  * sits at 0.01..0.05, comfortable sketching at 0.08..0.30, and firm accents at 0.45..0.85+.
@@ -165,9 +280,10 @@ enum class PressureFeel(val wire: Int, val label: String) {
     BALANCED(1, "Balanced"),
     FIRM(2, "Firm");
 
-    fun calibrate(rawNormalized: Float): Float {
+    fun calibrate(rawNormalized: Float, stylus: StylusProfile = StylusProfile.DEFAULT): Float {
         if (!rawNormalized.isFinite()) return 0.5f
-        val p = rawNormalized.coerceIn(0f, 1f).toDouble()
+        val base = if (stylus.isDefault) rawNormalized.coerceIn(0f, 1f) else stylus.normalize(rawNormalized)
+        val p = base.toDouble()
         if (p <= 0.0) return 0f
         if (p >= 1.0) return 1f
         val (gamma, k) = when (this) {
@@ -189,21 +305,21 @@ object StylusCalibration {
     const val TILT_FULL_RAD = 1.12f  // ~64 deg shading hold
     const val MAX_TILT_MULT = 2.4f
 
-    fun pencilTiltMultiplier(tiltRad: Float): Float {
+    fun pencilTiltMultiplier(tiltRad: Float, maxMult: Float = MAX_TILT_MULT): Float {
         if (!tiltRad.isFinite() || tiltRad <= TILT_START_RAD) return 1f
         val t = ((tiltRad - TILT_START_RAD) / (TILT_FULL_RAD - TILT_START_RAD)).coerceIn(0f, 1f)
-        return 1f + t * t * (MAX_TILT_MULT - 1f)
+        return 1f + t * t * (maxMult - 1f)
     }
 
-    fun pencilAlpha(pressure: Float, tiltRad: Float = 0f): Int {
+    fun pencilAlpha(pressure: Float, tiltRad: Float = 0f, densityScale: Float = 1f): Int {
         val p = pressure.coerceIn(0f, 1f).toDouble()
-        val base = 96.0 + 159.0 * p.pow(0.60)
+        val base = (96.0 + 159.0 * p.pow(0.60)) * densityScale.coerceIn(0.5f, 1.25f)
         // Side-shading lowers density slightly so wide graphite strokes layer softly like a real 2B pencil.
         val tiltSoften = if (tiltRad > TILT_START_RAD) {
             val t = ((tiltRad - TILT_START_RAD) / (TILT_FULL_RAD - TILT_START_RAD)).coerceIn(0f, 1f)
             1.0 - 0.25 * t
         } else 1.0
-        return (base * tiltSoften).toInt().coerceIn(72, 255)
+        return (base * tiltSoften).toInt().coerceIn(64, 255)
     }
 
     const val MARKER_ALPHA = 84

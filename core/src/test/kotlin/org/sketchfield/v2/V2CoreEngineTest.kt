@@ -36,6 +36,15 @@ class V2CoreEngineTest {
         assertTrue(PressureFeel.BALANCED.calibrate(0.18f) > PressureFeel.FIRM.calibrate(0.18f))
         assertTrue(PressureFeel.BALANCED.calibrate(0.18f) in 0.44f..0.56f)
         assertTrue(PressureFeel.BALANCED.calibrate(0.55f) in 0.78f..0.88f)
+
+        // Fit custom StylusProfile from a light-handed user's single sweep (0.01..0.50).
+        val sweep = FloatArray(40) { i -> 0.01f + (i / 39f) * 0.49f }
+        val fitted = org.sketchfield.v2.ink.StylusProfile.fitFromSamples(sweep)
+        assertNotNull(fitted)
+        assertTrue(fitted!!.midForce in 0.20f..0.30f)
+        assertTrue(fitted.maxForce in 0.44f..0.52f)
+        assertTrue(PressureFeel.BALANCED.calibrate(0.25f, fitted) > 0.55f)
+        assertTrue(PressureFeel.BALANCED.calibrate(0.95f, fitted) > PressureFeel.BALANCED.calibrate(0.50f, fitted))
     }
 
     @Test fun pencilTiltBroadensWidthAndSoftensAlpha() {

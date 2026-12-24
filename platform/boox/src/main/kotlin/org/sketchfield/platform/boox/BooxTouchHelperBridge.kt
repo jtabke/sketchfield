@@ -316,23 +316,17 @@ class BooxTouchHelperBridge : FastInkBridge {
             PressureFeel.BALANCED -> 1.00f
             PressureFeel.FIRM -> 0.84f
         }
-        // Calibrate BOOX TouchHelper live widths against the smooth ergonomic PressureFeel curve:
-        // FOUNTAIN computes width roughly linearly from raw force and drops below 1 px on feather
-        // touches if strokeWidth is too narrow. Scaling width slightly upward (1.18–1.28x) with a
-        // solid floor eliminates soft-touch skips and aligns normal/firm sketching closely with
-        // StrokeRenderer's post-lift ribbons.
-        val (sdkStyle, widthMult, tintWhite) = when (state.brush) {
-            ProductBrush.FINELINER -> Triple(TouchHelper.STROKE_STYLE_PENCIL, 1.00f, 0f)
-            ProductBrush.CONTOUR -> Triple(TouchHelper.STROKE_STYLE_FOUNTAIN, 1.24f * curveScale, 0f)
-            ProductBrush.PENCIL -> Triple(TouchHelper.STROKE_STYLE_FOUNTAIN, 1.28f * curveScale, 0.26f)
-            ProductBrush.BRUSH -> Triple(TouchHelper.STROKE_STYLE_FOUNTAIN, 1.18f * curveScale, 0f)
-            // 0.62 tint toward white matches StylusCalibration.MARKER_ALPHA (98/255 = 0.384)
-            // over white paper so live hardware ink matches the settled Copic MULTIPLY tone!
-            ProductBrush.MARKER -> Triple(TouchHelper.STROKE_STYLE_MARKER, 1.00f, 0.62f)
+        val profile = state.brush.profile
+        val handComp = if (state.brush.pressureSensitive) state.stylusProfile.booxHandCompensation() else 1f
+        val sdkStyle = when (state.brush) {
+            ProductBrush.FINELINER -> TouchHelper.STROKE_STYLE_PENCIL
+            ProductBrush.MARKER -> TouchHelper.STROKE_STYLE_MARKER
+            else -> TouchHelper.STROKE_STYLE_FOUNTAIN
         }
-        val minLivePx = if (state.brush.pressureSensitive && camera.scale >= 0.45) 6.0f else 1.2f
-        val w = (state.brush.maxWidth * state.widthScale * widthMult * camera.scale).toFloat().coerceAtLeast(minLivePx)
-        val argb = if (tintWhite > 0f) blendWhite(state.color.argb, tintWhite) else state.color.argb
+        val mult = if (state.brush.pressureSensitive) profile.booxLiveWidthMult * curveScale * handComp else profile.booxLiveWidthMult
+        val minLivePx = if (state.brush.pressureSensitive && camera.scale >= 0.45) profile.booxLiveMinPx else 1.2f
+        val w = (profile.maxWidth * state.widthScale * mult * camera.scale).toFloat().coerceAtLeast(minLivePx)
+        val argb = if (profile.booxLiveTintWhite > 0f) blendWhite(state.color.argb, profile.booxLiveTintWhite) else state.color.argb
         return NativeBrush(sdkStyle, w, argb)
     }
 
@@ -407,7 +401,7 @@ class BooxTouchHelperBridge : FastInkBridge {
                     val wx = cam.worldX(q.x.toDouble(), q.y.toDouble())
                     val wy = cam.worldY(q.x.toDouble(), q.y.toDouble())
                     if (!wx.isFinite() || !wy.isFinite()) continue
-                    pts.add(InputPoint(wx, wy, q.timestamp, st.pressureFeel.calibrate(normP), tiltRad = 0f))
+                    pts.add(InputPoint(wx, wy, q.timestamp, st.pressureFeel.calibrate(normP, st.stylusProfile), tiltRad = 0f))
                     lastX = q.x; lastY = q.y; lastP = normP
                 }
                 if (pts.isEmpty()) return

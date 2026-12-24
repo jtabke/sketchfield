@@ -1,0 +1,74 @@
+import org.jetbrains.kotlin.gradle.dsl.JvmTarget
+
+plugins {
+    id("com.android.application")
+    kotlin("android")
+}
+
+val booxApp = providers.gradleProperty("booxApp").orNull == "true"
+
+android {
+    namespace = "org.sketchfield.app"
+    compileSdk = 35
+    buildToolsVersion = "35.0.0"
+
+    defaultConfig {
+        applicationId = "org.sketchfield.app"
+        minSdk = 29
+        targetSdk = 34
+        versionCode = 1
+        versionName = "2.0.0-alpha.1"
+    }
+
+    buildTypes {
+        getByName("release") {
+            isMinifyEnabled = true
+            isShrinkResources = true
+            proguardFiles(getDefaultProguardFile("proguard-android-optimize.txt"), "proguard-rules.pro")
+        }
+    }
+
+    sourceSets["main"].java.srcDirs(
+        "src/main/kotlin",
+        rootProject.file("platform/android/src/main/kotlin"),
+    )
+    if (booxApp) {
+        sourceSets["debug"].java.srcDirs(
+            "src/boox/kotlin",
+            rootProject.file("platform/boox/src/main/kotlin"),
+        )
+    } else {
+        sourceSets["debug"].java.srcDir("src/generic/kotlin")
+    }
+    sourceSets["release"].java.srcDir("src/generic/kotlin")
+
+    compileOptions {
+        sourceCompatibility = JavaVersion.VERSION_17
+        targetCompatibility = JavaVersion.VERSION_17
+    }
+
+    dependenciesInfo {
+        includeInApk = false
+        includeInBundle = false
+    }
+}
+
+// Never accidentally assemble a generic release APK when -PbooxApp=true is requested.
+if (booxApp) androidComponents.beforeVariants(androidComponents.selector().withBuildType("release")) { it.enable = false }
+
+kotlin.compilerOptions { jvmTarget.set(JvmTarget.JVM_17) }
+
+dependencies {
+    implementation(project(":core"))
+    if (booxApp) {
+        val onyx = listOf("pen:1.5.9", "device:1.3.7", "base:1.8.10", "baselite:1.1.2", "penbrush:1.1.2", "geometry:1.1.8")
+        onyx.forEach {
+            debugImplementation("com.onyx.android.sdk:onyxsdk-$it") { isTransitive = false }
+        }
+        debugImplementation("org.lsposed.hiddenapibypass:hiddenapibypass:6.1") { isTransitive = false }
+        debugImplementation("org.greenrobot:eventbus:3.0.0")
+        debugImplementation("io.reactivex.rxjava2:rxjava:2.2.0")
+        debugImplementation("io.reactivex.rxjava2:rxandroid:2.1.0")
+        debugImplementation("com.alibaba.fastjson2:fastjson2:2.0.48.android8")
+    }
+}

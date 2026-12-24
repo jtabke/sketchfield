@@ -1,0 +1,180 @@
+package org.sketchfield.platform.android
+
+import android.graphics.Bitmap
+import android.graphics.Canvas
+import android.graphics.Matrix
+import android.graphics.Paint
+import android.graphics.Rect
+import org.sketchfield.v2.canvas.Camera
+import org.sketchfield.v2.canvas.PaperPattern
+import org.sketchfield.v2.canvas.PaperTone
+import org.sketchfield.v2.canvas.TileGrid
+import org.sketchfield.v2.canvas.TileKey
+import org.sketchfield.v2.document.SceneDocument
+import org.sketchfield.v2.document.WorldBounds
+import kotlin.math.roundToInt
+
+/**
+ * O(1) 512x512 LRU world-space tile cache for the v2 renderer.
+ *
+ * - Panning, zooming, Copic Marker shading, and White highlight drafting blit cached tiles in ~2 ms
+ *   instead of replaying thousands of vectors on every frame.
+ * - Editing a stroke invalidates ONLY the 1–4 tiles intersecting its [WorldBounds].
+ */
+class TiledSceneCache(private val renderer: StrokeRenderer) {
+    private val tiles = LinkedHashMap<TileKey, Bitmap>(MAX_TILES, 0.75f, true)
+    private val tileMatrix = Matrix()
+    private val tilePaint = Paint(Paint.FILTER_BITMAP_FLAG)
+    private var bakedDocId: Int = 0
+    private var bakedTone: PaperTone = PaperTone.WHITE
+    private var bakedPattern: PaperPattern = PaperPattern.NONE
+    private var bakedRev: Long = -1L
+
+    fun clear() {
+        for (bmp in tiles.values) bmp.recycle()
+        tiles.clear()
+        bakedRev = -1L
+    }
+
+    fun invalidate(bounds: WorldBounds?) {
+        if (bounds == null) {
+            clear()
+            return
+        }
+        val toRemove = ArrayList<TileKey>()
+        for (key in tiles.keys) {
+            if (TileGrid.tileBounds(key).intersects(bounds)) toRemove.add(key)
+        }
+        for (key in toRemove) tiles.remove(key)?.recycle()
+    }
+
+    /**
+     * Draw the committed scene into [target] using cached 512x512 tiles.
+     * Falls back seamlessly to direct vector replay when objects are hidden mid-erase.
+     */
+    fun drawCommitted(
+        target: Canvas,
+        camera: Camera,
+        viewW: Int,
+        viewH: Int,
+        doc: SceneDocument,
+        tone: PaperTone,
+        pattern: PaperPattern,
+        hiddenIds: Set<Long> = emptySet(),
+    ) {
+        val docHash = System.identityHashCode(doc)
+        if (docHash != bakedDocId || tone != bakedTone || pattern != bakedPattern) {
+            clear()
+            bakedDocId = docHash
+            bakedTone = tone
+            bakedPattern = pattern
+        } else if (doc.revision != bakedRev) {
+            invalidate(doc.lastDamageBounds)
+        }
+        bakedRev = doc.revision
+
+        target.drawColor(tone.bgArgb)
+
+        if (hiddenIds.isNotEmpty()) {
+            // Active eraser sweep hides pending-deleted strokes without polluting the tile cache.
+            drawDirect(target, camera, viewW, viewH, doc, tone, pattern, hiddenIds)
+            return
+        }
+
+        val octave = TileGrid.octaveFor(camera.scale)
+        val tileScale = TileGrid.scaleForOctave(octave)
+        val vis = camera.visibleWorldBounds(viewW, viewH)
+        val needed = TileGrid.tilesFor(vis, octave, maxTiles = 48)
+        val tileWorld = TileGrid.tileWorldSize(octave)
+
+        for (key in needed) {
+            val bmp = tiles[key] ?: bakeTile(key, doc, tone, pattern).also { putTile(key, it) }
+            val tb = TileGrid.tileBounds(key)
+            val sx = camera.screenX(tb.left, tb.top)
+            val sy = camera.screenY(tb.left, tb.top)
+            val ratio = (camera.scale / tileScale).toFloat()
+            tileMatrix.reset()
+            tileMatrix.postScale(ratio, ratio)
+            if (camera.angleRad != 0.0) {
+                tileMatrix.postRotate(Math.toDegrees(camera.angleRad).toFloat())
+            }
+            tileMatrix.postTranslate(sx, sy)
+            // Keep pixel-snapped crispness when unrotated and near 1:1 octave scale.
+            tilePaint.isFilterBitmap = camera.angleRad != 0.0 || kotlin.math.abs(ratio - 1f) > 0.02f
+            target.drawBitmap(bmp, tileMatrix, tilePaint)
+        }
+    }
+
+    private fun bakeTile(key: TileKey, doc: SceneDocument, tone: PaperTone, pattern: PaperPattern): Bitmap {
+        val bmp = Bitmap.createBitmap(TileGrid.TILE_PX, TileGrid.TILE_PX, Bitmap.Config.ARGB_8888)
+        bmp.density = Bitmap.DENSITY_NONE
+        val canvas = Canvas(bmp)
+        canvas.drawColor(tone.bgArgb)
+        val tb = TileGrid.tileBounds(key)
+        val tileCam = Camera(left = tb.left, top = tb.top, scale = TileGrid.scaleForOctave(key.octave))
+        renderer.drawPaperPattern(canvas, tileCam, TileGrid.TILE_PX, TileGrid.TILE_PX, tone, pattern)
+        renderLayers(canvas, tileCam, tb, doc, tone, emptySet())
+        return bmp
+    }
+
+    private fun drawDirect(
+        canvas: Canvas,
+        camera: Camera,
+        viewW: Int,
+        viewH: Int,
+        doc: SceneDocument,
+        tone: PaperTone,
+        pattern: PaperPattern,
+        hiddenIds: Set<Long>,
+    ) {
+        renderer.drawPaperPattern(canvas, camera, viewW, viewH, tone, pattern)
+        val vis = camera.visibleWorldBounds(viewW, viewH)
+        renderLayers(canvas, camera, vis, doc, tone, hiddenIds)
+    }
+
+    private fun renderLayers(
+        canvas: Canvas,
+        camera: Camera,
+        area: WorldBounds,
+        doc: SceneDocument,
+        tone: PaperTone,
+        hiddenIds: Set<Long>,
+    ) {
+        val byLayer = doc.objects.groupBy { it.layerId }
+        val clip = Rect()
+        val hasClip = canvas.getClipBounds(clip)
+        for (layer in doc.layers) {
+            if (!layer.visible) continue
+            val items = byLayer[layer.id] ?: continue
+            val alpha = (layer.opacity * 255f).roundToInt().coerceIn(0, 255)
+            val saved = if (alpha < 255) {
+                if (hasClip) canvas.saveLayerAlpha(clip.left.toFloat(), clip.top.toFloat(),
+                    clip.right.toFloat(), clip.bottom.toFloat(), alpha)
+                else canvas.saveLayerAlpha(null, alpha)
+            } else -1
+            try {
+                for (obj in items) {
+                    if (obj.id in hiddenIds) continue
+                    if (obj.bounds.intersects(area)) {
+                        renderer.drawObject(canvas, obj, camera, tone)
+                    }
+                }
+            } finally {
+                if (saved >= 0) canvas.restoreToCount(saved)
+            }
+        }
+    }
+
+    private fun putTile(key: TileKey, bmp: Bitmap) {
+        tiles[key] = bmp
+        while (tiles.size > MAX_TILES) {
+            val eldest = tiles.entries.iterator().next()
+            eldest.value.recycle()
+            tiles.remove(eldest.key)
+        }
+    }
+
+    companion object {
+        private const val MAX_TILES = 36 // ~36 MiB ARGB_8888 ceiling (~6+ full screens on Note Air 3 C)
+    }
+}

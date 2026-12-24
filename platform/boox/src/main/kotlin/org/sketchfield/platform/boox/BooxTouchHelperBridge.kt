@@ -1,0 +1,374 @@
+package org.sketchfield.platform.boox
+
+import android.graphics.Rect
+import android.graphics.RectF
+import android.os.Build
+import android.util.Log
+import android.view.MotionEvent
+import android.view.View
+import com.onyx.android.sdk.api.device.epd.EpdController
+import com.onyx.android.sdk.api.device.epd.UpdateMode
+import com.onyx.android.sdk.data.note.TouchPoint
+import com.onyx.android.sdk.pen.RawInputCallback
+import com.onyx.android.sdk.pen.TouchHelper
+import com.onyx.android.sdk.pen.data.TouchPointList
+import com.onyx.android.sdk.rx.RxManager
+import kotlin.math.abs
+import org.lsposed.hiddenapibypass.HiddenApiBypass
+import org.sketchfield.platform.android.FastInkBridge
+import org.sketchfield.v2.canvas.Camera
+import org.sketchfield.v2.canvas.PaperTone
+import org.sketchfield.v2.document.SceneDocument
+import org.sketchfield.v2.document.WorldBounds
+import org.sketchfield.v2.ink.InputPoint
+import org.sketchfield.v2.ink.PackedSamples
+import org.sketchfield.v2.ink.PaletteColor
+import org.sketchfield.v2.ink.PressureFeel
+import org.sketchfield.v2.ink.ProductBrush
+import org.sketchfield.v2.tools.ToolState
+
+/**
+ * Clean v2 BOOX TouchHelper adapter built from all Note Air 3 C hardware lessons:
+ * - Zero post-lift repaint flash (`setPenUpRefreshEnabled(false)`, no idle handoff timer).
+ * - In-place live brush/color/width updates without closing raw drawing or flashing.
+ * - Tight `hasPendingRawInk` tracking: menus/tool switches with no pending ink do zero repaint.
+ * - Regional `ANIMATION_QUALITY` BSR updates for WYSIWYG Copic Marker & White highlights.
+ * - Ergonomic Wacom EMR pressure calibration baked into raw point collection.
+ */
+class BooxTouchHelperBridge : FastInkBridge {
+    private data class NativeBrush(val sdkStyle: Int, val widthPx: Float, val argb: Int)
+
+    private val isBoox = listOf(Build.MANUFACTURER, Build.BRAND).any {
+        it.contains("onyx", ignoreCase = true) || it.contains("boox", ignoreCase = true)
+    }
+
+    private var host: View? = null
+    private var callbacks: FastInkBridge.Callbacks? = null
+    private var helper: TouchHelper? = null
+    private var activeBrush: NativeBrush? = null
+    private var failed = false
+    private var resumed = false
+    private var focused = true
+    private var overlayVisible = false
+    private var navigating = false
+    private var inFastNav = false
+    private var hasPendingRawInk = false
+    private var rawContactDown = false
+    private var pressureMax = 4096f
+
+    // Frozen stroke state captured at BEGIN so mid-stroke UI changes cannot corrupt an in-flight stroke.
+    private var draftCam: Camera? = null
+    private var draftState: ToolState? = null
+    private val draftMoves = ArrayList<TouchPoint>(256)
+    private var draftList: List<TouchPoint>? = null
+    private var lastToolState = ToolState()
+    private var lastCamera = Camera()
+    private var lastDoc: SceneDocument? = null
+
+    override val available: Boolean get() = isBoox && !failed
+    override val rawActive: Boolean get() = available && helper != null && !navigating && !overlayVisible
+
+    override fun bind(host: View, callbacks: FastInkBridge.Callbacks) {
+        this.host = host
+        this.callbacks = callbacks
+        if (!isBoox) return
+        try {
+            HiddenApiBypass.addHiddenApiExemptions("")
+            RxManager.Builder.initAppContext(host.context.applicationContext)
+            pressureMax = EpdController.getMaxTouchPressure().takeIf { it.isFinite() && it > 0f } ?: 4096f
+        } catch (e: Throwable) {
+            Log.w(TAG, "BOOX init unavailable; using portable path", e)
+            failed = true
+        }
+    }
+
+    override fun onResumed(resumed: Boolean) {
+        this.resumed = resumed
+        if (!resumed) closeHelper(flush = true) else trySync()
+    }
+
+    override fun onWindowFocus(hasFocus: Boolean) {
+        this.focused = hasFocus
+        if (!hasFocus) closeHelper(flush = true) else trySync()
+    }
+
+    override fun onOverlayVisible(visible: Boolean) {
+        this.overlayVisible = visible
+        if (visible) closeHelper(flush = hasPendingRawInk) else trySync()
+    }
+
+    override fun onToolStateChanged(state: ToolState, camera: Camera, document: SceneDocument) {
+        lastToolState = state
+        lastCamera = camera
+        lastDoc = document
+        trySync()
+    }
+
+    override fun onExternalSceneEdit(bounds: WorldBounds?) {
+        if (helper != null) {
+            closeHelper(flush = true)
+            host?.postOnAnimation { trySync() }
+        }
+        callbacks?.onRequestRepaint(bounds)
+    }
+
+    override fun onNavigationChanged(active: Boolean, target: View) {
+        navigating = active
+        if (!available) return
+        if (active) {
+            if (helper != null) closeHelper(flush = false)
+            if (!inFastNav) {
+                inFastNav = true
+                runCatching {
+                    EpdController.enableA2ForSpecificView(target)
+                    EpdController.setViewDefaultUpdateMode(target, UpdateMode.ANIMATION_X)
+                    EpdController.applyTransientUpdate(UpdateMode.ANIMATION_X)
+                    EpdController.invalidate(target, UpdateMode.ANIMATION_X)
+                }
+            }
+        } else if (inFastNav) {
+            inFastNav = false
+            runCatching {
+                EpdController.disableA2ForSpecificView(target)
+                EpdController.resetViewUpdateMode(target)
+                EpdController.clearTransientUpdate(false)
+            }
+            callbacks?.onRequestRepaint(null)
+            host?.postOnAnimation { trySync() }
+        }
+    }
+
+    override fun onNavigationFrame(target: View) {
+        if (inFastNav && available) {
+            runCatching { EpdController.invalidate(target, UpdateMode.ANIMATION_X) }
+        }
+    }
+
+    override fun onWysiwygFramePosted(host: View, damage: Rect?, activeContact: Boolean) {
+        hasPendingRawInk = false
+        if (!available || inFastNav || !activeContact || damage == null || damage.isEmpty) return
+        runCatching {
+            EpdController.invalidate(host, damage.left, damage.top, damage.right, damage.bottom, UpdateMode.ANIMATION_QUALITY)
+        }
+    }
+
+    override fun fullRefresh(host: View) {
+        if (!available) {
+            host.invalidate()
+            return
+        }
+        closeHelper(flush = false)
+        callbacks?.onRequestRepaint(null)
+        runCatching { EpdController.invalidate(host, UpdateMode.GC) }
+        host.postOnAnimation { trySync() }
+    }
+
+    override fun dispatchTouch(event: MotionEvent, state: ToolState, camera: Camera, document: SceneDocument): Boolean {
+        lastToolState = state
+        lastCamera = camera
+        lastDoc = document
+        if (!available) return false
+
+        val action = event.actionMasked
+        val idx = event.actionIndex
+        fun isStylus(i: Int) = event.getToolType(i) == MotionEvent.TOOL_TYPE_STYLUS ||
+            event.getToolType(i) == MotionEvent.TOOL_TYPE_ERASER
+        val hasStylus = (0 until event.pointerCount).any(::isStylus)
+
+        if (action == MotionEvent.ACTION_DOWN && hasStylus) {
+            trySync()
+        }
+
+        val h = helper
+        if (hasStylus && h != null && canOwnRaw(state, document)) {
+            val isEraserTip = event.getToolType(idx) == MotionEvent.TOOL_TYPE_ERASER ||
+                (event.buttonState and MotionEvent.BUTTON_STYLUS_PRIMARY) != 0
+            if (action == MotionEvent.ACTION_DOWN && isEraserTip) {
+                closeHelper(flush = hasPendingRawInk)
+                return false
+            }
+            if (action == MotionEvent.ACTION_DOWN || action == MotionEvent.ACTION_POINTER_DOWN) rawContactDown = true
+            if (action == MotionEvent.ACTION_UP || action == MotionEvent.ACTION_POINTER_UP || action == MotionEvent.ACTION_CANCEL) {
+                rawContactDown = false
+            }
+            h.onTouchEvent(event)
+            return true
+        }
+
+        if (!hasStylus && event.pointerCount >= 2 && helper != null) {
+            closeHelper(flush = false)
+        }
+        return false
+    }
+
+    override fun release() {
+        closeHelper(flush = false)
+        host = null
+        callbacks = null
+    }
+
+    private fun canOwnRaw(state: ToolState, doc: SceneDocument?): Boolean {
+        val v = host ?: return false
+        return available && resumed && focused && !overlayVisible && !navigating && doc != null &&
+            v.isAttachedToWindow && v.isLaidOut && v.width > 0 && v.height > 0 &&
+            !state.eraserMode && state.paperTone == PaperTone.WHITE &&
+            state.brush.supportsHardwareRawInk(state.color) && doc.topLayerIsActiveOpaque
+    }
+
+    private fun desiredBrush(state: ToolState, camera: Camera): NativeBrush {
+        val curveScale = when (state.pressureFeel) {
+            PressureFeel.SOFT -> 1.08f
+            PressureFeel.BALANCED -> 1.00f
+            PressureFeel.FIRM -> 0.86f
+        }
+        val (sdkStyle, widthMult, tintWhite) = when (state.brush) {
+            ProductBrush.FINELINER -> Triple(TouchHelper.STROKE_STYLE_PENCIL, 1.00f, 0f)
+            ProductBrush.CONTOUR -> Triple(TouchHelper.STROKE_STYLE_FOUNTAIN, 1.08f * curveScale, 0f)
+            ProductBrush.PENCIL -> Triple(TouchHelper.STROKE_STYLE_FOUNTAIN, 1.14f * curveScale, 0.22f)
+            ProductBrush.BRUSH -> Triple(TouchHelper.STROKE_STYLE_FOUNTAIN, 1.03f * curveScale, 0f)
+            ProductBrush.MARKER -> Triple(TouchHelper.STROKE_STYLE_MARKER, 1.00f, 0.50f)
+        }
+        val w = (state.brush.maxWidth * state.widthScale * widthMult * camera.scale).toFloat().coerceAtLeast(1f)
+        val argb = if (tintWhite > 0f) blendWhite(state.color.argb, tintWhite) else state.color.argb
+        return NativeBrush(sdkStyle, w, argb)
+    }
+
+    private fun trySync() {
+        val doc = lastDoc
+        if (!canOwnRaw(lastToolState, doc)) {
+            if (helper != null) closeHelper(flush = hasPendingRawInk)
+            return
+        }
+        val desired = desiredBrush(lastToolState, lastCamera)
+        val h = helper
+        if (h != null) {
+            if (activeBrush == desired) return
+            if (!rawContactDown) {
+                runCatching {
+                    h.setStrokeStyle(desired.sdkStyle).setStrokeWidth(desired.widthPx).setStrokeColor(desired.argb)
+                    activeBrush = desired
+                    return
+                }
+            }
+            closeHelper(flush = hasPendingRawInk)
+        }
+        openHelper(checkNotNull(host), desired)
+    }
+
+    private fun openHelper(v: View, brush: NativeBrush) {
+        val limit = Rect()
+        if (!v.getLocalVisibleRect(limit) || limit.isEmpty) return
+        val cb = object : RawInputCallback() {
+            override fun onBeginRawDrawing(flag: Boolean, pt: TouchPoint?) {
+                draftCam = lastCamera.copy()
+                draftState = lastToolState
+                draftMoves.clear()
+                draftList = null
+                if (pt != null) draftMoves.add(TouchPoint(pt.x, pt.y, pt.pressure, pt.size, pt.timestamp))
+            }
+
+            override fun onRawDrawingTouchPointMoveReceived(pt: TouchPoint?) {
+                if (pt != null) draftMoves.add(TouchPoint(pt.x, pt.y, pt.pressure, pt.size, pt.timestamp))
+            }
+
+            override fun onRawDrawingTouchPointListReceived(list: TouchPointList?) {
+                list?.points?.takeIf { it.isNotEmpty() }?.let { pts ->
+                    draftList = pts.map { TouchPoint(it.x, it.y, it.pressure, it.size, it.timestamp) }
+                }
+            }
+
+            override fun onEndRawDrawing(outside: Boolean, pt: TouchPoint?) {
+                val cam = draftCam ?: return
+                val st = draftState ?: return
+                val raw = ArrayList<TouchPoint>()
+                val src = draftList ?: draftMoves
+                raw.addAll(src)
+                if (pt != null && (raw.isEmpty() || raw.last().x != pt.x || raw.last().y != pt.y)) {
+                    raw.add(TouchPoint(pt.x, pt.y, pt.pressure, pt.size, pt.timestamp))
+                }
+                draftCam = null; draftState = null; draftMoves.clear(); draftList = null
+                if (outside || raw.isEmpty()) return
+
+                val pts = ArrayList<InputPoint>(raw.size)
+                var lastX = Float.NaN; var lastY = Float.NaN; var lastP = Float.NaN
+                for (i in raw.indices) {
+                    val q = raw[i]
+                    if (!q.x.isFinite() || !q.y.isFinite()) continue
+                    val normP = (q.pressure / pressureMax).coerceIn(0f, 1f)
+                    val isEnd = i == 0 || i == raw.lastIndex
+                    if (!isEnd && lastX.isFinite()) {
+                        val dx = q.x - lastX; val dy = q.y - lastY
+                        if (dx * dx + dy * dy < 0.56f && abs(normP - lastP) < 0.015f) continue
+                    }
+                    val wx = cam.worldX(q.x.toDouble(), q.y.toDouble())
+                    val wy = cam.worldY(q.x.toDouble(), q.y.toDouble())
+                    if (!wx.isFinite() || !wy.isFinite()) continue
+                    val calP = st.pressureFeel.calibrate(normP)
+                    pts.add(InputPoint(wx, wy, q.timestamp, calP, tiltRad = 0f))
+                    lastX = q.x; lastY = q.y; lastP = normP
+                }
+                if (pts.isEmpty()) return
+                val packed = PackedSamples.from(pts).let {
+                    if (st.smoothing > 0.01f && it.size >= 4) it.smoothed(st.smoothing) else it
+                }
+                hasPendingRawInk = true
+                callbacks?.onRawStrokeCommitted(st.brush, st.color, st.widthScale, packed)
+            }
+
+            override fun onPenUpRefresh(refreshRect: RectF?) {
+                // Intentionally no-op: keep raw firmware ink live on screen with zero lift flash.
+            }
+
+            override fun onBeginRawErasing(flag: Boolean, pt: TouchPoint?) = Unit
+            override fun onRawErasingTouchPointMoveReceived(pt: TouchPoint?) = Unit
+            override fun onRawErasingTouchPointListReceived(list: TouchPointList?) = Unit
+            override fun onEndRawErasing(outside: Boolean, pt: TouchPoint?) = Unit
+        }
+
+        try {
+            val h = TouchHelper.create(v, TouchHelper.FEATURE_ALL_TOUCH_RENDER, cb, false)
+            helper = h
+            h.setStrokeWidth(brush.widthPx)
+            h.enableFingerTouch(false)
+            h.onlyEnableFingerTouch(false)
+            h.setStrokeColor(brush.argb).setLimitRect(limit, emptyList()).openRawDrawing()
+            h.setStrokeStyle(brush.sdkStyle).setStrokeWidth(brush.widthPx).setStrokeColor(brush.argb)
+            @Suppress("DEPRECATION")
+            h.setPenUpRefreshEnabled(false)
+            h.setRawDrawingRenderEnabled(false)
+            h.setRawDrawingEnabled(true)
+            activeBrush = brush
+        } catch (e: Throwable) {
+            Log.w(TAG, "Failed to open TouchHelper; falling back", e)
+            closeHelper(flush = false)
+            failed = true
+        }
+    }
+
+    private fun closeHelper(flush: Boolean) {
+        val h = helper ?: return
+        helper = null
+        activeBrush = null
+        rawContactDown = false
+        runCatching { h.setRawDrawingEnabled(false) }
+        runCatching { h.closeRawDrawing() }
+        if (flush) {
+            hasPendingRawInk = false
+            callbacks?.onRequestRepaint(null)
+        }
+    }
+
+    private fun blendWhite(argb: Int, amt: Float): Int {
+        val r = (argb ushr 16) and 0xFF
+        val g = (argb ushr 8) and 0xFF
+        val b = argb and 0xFF
+        return (0xFF shl 24) or
+            ((r + ((255 - r) * amt)).toInt().coerceIn(0, 255) shl 16) or
+            ((g + ((255 - g) * amt)).toInt().coerceIn(0, 255) shl 8) or
+            (b + ((255 - b) * amt)).toInt().coerceIn(0, 255)
+    }
+
+    companion object {
+        private const val TAG = "SketchfieldV2Boox"
+    }
+}

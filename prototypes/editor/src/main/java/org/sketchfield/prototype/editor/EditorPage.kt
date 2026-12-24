@@ -1616,6 +1616,33 @@ internal class EditorPage(private val view: View, val redraw: () -> Unit) {
     fun drawNavigationPreview(canvas: Canvas, width: Int, height: Int): Boolean =
         navPreview.isActive && navPreview.draw(canvas, width, height, camera)
 
+    /** Draw only the in-progress stroke over an already-blitted committed scene cache (O(1) WYSIWYG). */
+    fun drawActiveDraft(canvas: Canvas) {
+        if (live.isEmpty()) return
+        val cached = !symmetry.active && hasTranslucentDraft && drawTranslucentDraft(canvas)
+        if (!cached) {
+            val d = draft()
+            val dashedPreview = if ((drawingLine || rulerLockedEdge != 0) && dashPattern != DashPattern.SOLID && d.size >= 2) {
+                DiagramShapes.applyDash(d, dashPattern, camera.worldLength(12.0 * view.resources.displayMetrics.density))
+            } else null
+            if (dashedPreview != null) {
+                pen.draw(canvas, dashedPreview.samples, draftSize, breaks = dashedPreview.breaks, style = draftStyle, color = draftColor, widthScale = draftWidthScale)
+            } else {
+                pen.draw(canvas, d, draftSize, style = draftStyle, color = draftColor, widthScale = draftWidthScale)
+            }
+            if (!drawingLine && shape == null && !symmetry.active && !ruler.visible && hasPenContact && d.size >= 3) {
+                val maxJump = camera.worldLength(22.0 * view.resources.displayMetrics.density)
+                val pred = StrokePredictor.predictNext(d, maxJump)
+                if (pred != null) {
+                    pen.draw(canvas, listOf(d.last(), pred), draftSize, style = draftStyle, color = draftColor, widthScale = draftWidthScale)
+                }
+            }
+            if (symmetry.active) {
+                pen.draw(canvas, symmetry.mirrorSamples(d), draftSize, style = draftStyle, color = draftColor, widthScale = draftWidthScale)
+            }
+        }
+    }
+
     fun draw(canvas: Canvas, showDraft: Boolean = true) {
         val document = document ?: return
         if (navPreview.isActive && navPreview.draw(canvas, view.width, view.height, camera)) return

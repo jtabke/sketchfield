@@ -83,18 +83,40 @@
         android:background="@color/editor_divider"
         android:importantForAccessibility="no" />
 
-    <Button
-        android:id="@+id/layer_add"
-        style="@style/SketchbookControl"
+    <LinearLayout
         android:layout_width="match_parent"
         android:layout_height="wrap_content"
-        android:layout_marginHorizontal="10dp"
-        android:layout_marginVertical="8dp"
-        android:background="@drawable/editor_pill_background"
-        android:drawablePadding="8dp"
-        android:drawableStart="@drawable/ic_add"
-        android:gravity="start|center_vertical"
-        android:minHeight="44dp"
-        android:paddingHorizontal="14dp"
-        android:text="@string/layer_new" />
+        android:gravity="center_vertical"
+        android:orientation="horizontal"
+        android:paddingHorizontal="10dp"
+        android:paddingVertical="8dp">
+
+        <Button
+            android:id="@+id/layer_add"
+            style="@style/SketchbookControl"
+            android:layout_width="0dp"
+            android:layout_height="wrap_content"
+            android:layout_weight="1"
+            android:background="@drawable/editor_pill_background"
+            android:drawablePadding="8dp"
+            android:drawableStart="@drawable/ic_add"
+            android:gravity="start|center_vertical"
+            android:minHeight="44dp"
+            android:paddingHorizontal="12dp"
+            android:text="@string/layer_new" />
+
+        <Button
+            android:id="@+id/layer_clear_active"
+            style="@style/SketchbookControl"
+            android:layout_width="wrap_content"
+            android:layout_height="wrap_content"
+            android:layout_marginStart="8dp"
+            android:background="@drawable/editor_pill_background"
+            android:drawablePadding="6dp"
+            android:drawableStart="@drawable/ic_eraser"
+            android:gravity="center"
+            android:minHeight="44dp"
+            android:paddingHorizontal="12dp"
+            android:text="@string/layer_clear" />
+    </LinearLayout>
 </merge>

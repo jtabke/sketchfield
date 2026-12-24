@@ -97,11 +97,19 @@ internal class EditorPreferences(context: Context) {
         set(value) { prefs.edit().putFloat(ERASER_RADIUS_DP, value.coerceIn(6f, 40f)).apply() }
 
     fun defaultPreset(style: InkStyle): Pair<PenSize, InkColor> = when (style) {
-        InkStyle.PEN -> PenSize.MEDIUM to InkColor.BLACK
-        InkStyle.FINELINER -> PenSize.THIN to InkColor.BLACK
-        InkStyle.HIGHLIGHTER -> PenSize.THICK to InkColor.YELLOW
         InkStyle.PENCIL -> PenSize.MEDIUM to InkColor.GRAY
+        InkStyle.FINELINER -> PenSize.MEDIUM to InkColor.BLACK
+        InkStyle.PEN -> PenSize.MEDIUM to InkColor.BLACK
+        InkStyle.HIGHLIGHTER -> PenSize.MEDIUM to InkColor.LIGHT_GRAY
         InkStyle.BRUSH -> PenSize.MEDIUM to InkColor.BLACK
+    }
+
+    fun defaultWidthMultiplier(style: InkStyle): Float = when (style) {
+        InkStyle.PENCIL -> 1.3f      // ~2.6–5.7 px sketching graphite
+        InkStyle.FINELINER -> 0.9f   // ~2.3 px crisp technical Micron
+        InkStyle.PEN -> 1.2f         // ~2.4–7.2 px dynamic contour pen
+        InkStyle.HIGHLIGHTER -> 1.3f // ~18.2 px Copic chisel marker
+        InkStyle.BRUSH -> 1.2f       // ~2.2–15.6 px bold fill / highlights
     }
 
     fun loadBrushPreset(style: InkStyle): BrushPreset {
@@ -116,7 +124,7 @@ internal class EditorPreferences(context: Context) {
         else if (style == InkStyle.PEN) prefs.getInt(INK_COLOR, defColor.wire) else defColor.wire
         val size = PenSize.entries.firstOrNull { it.wire == sizeWire } ?: defSize
         val color = InkColor.entries.firstOrNull { it.wire == colorWire } ?: defColor
-        val mult = prefs.getFloat(multKey, 1f).coerceIn(0.4f, 3.0f)
+        val mult = prefs.getFloat(multKey, defaultWidthMultiplier(style)).coerceIn(0.4f, 3.0f)
         val smoothing = prefs.getFloat(smoothKey, 0f).coerceIn(0f, 1f)
         return BrushPreset(size, color, mult, smoothing)
     }
@@ -144,9 +152,9 @@ internal class EditorPreferences(context: Context) {
 
     fun loadFavoriteBrush(slotIndex: Int): FavoriteBrush {
         val fallback = when (slotIndex) {
-            0 -> FavoriteBrush(InkStyle.FINELINER, PenSize.THIN, InkColor.BLACK, 1f, 0f, PressureCurve.LINEAR)
-            1 -> FavoriteBrush(InkStyle.PENCIL, PenSize.MEDIUM, InkColor.GRAY, 1f, 0.2f, PressureCurve.SOFT)
-            else -> FavoriteBrush(InkStyle.HIGHLIGHTER, PenSize.THICK, InkColor.YELLOW, 1f, 0f, PressureCurve.LINEAR)
+            0 -> FavoriteBrush(InkStyle.PENCIL, PenSize.THIN, InkColor.GRAY, 1.3f, 0.1f, PressureCurve.SOFT)
+            1 -> FavoriteBrush(InkStyle.FINELINER, PenSize.MEDIUM, InkColor.BLACK, 0.9f, 0f, PressureCurve.LINEAR)
+            else -> FavoriteBrush(InkStyle.HIGHLIGHTER, PenSize.MEDIUM, InkColor.LIGHT_GRAY, 1.3f, 0f, PressureCurve.LINEAR)
         }
         val prefix = "${FAV_BRUSH_PREFIX}${slotIndex}_"
         if (!prefs.contains("${prefix}style")) return fallback

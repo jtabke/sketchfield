@@ -29,6 +29,7 @@ internal class LayerPanel(
 ) : LinearLayout(context) {
     private val rows: ListView
     private val add: Button
+    private val clearActive: Button
     private val opacityLabel: TextView
     private val opacitySlider: SeekBar
     private val adapter = LayerRows()
@@ -47,6 +48,11 @@ internal class LayerPanel(
         findViewById<View>(R.id.layer_close).setOnClickListener { close() }
         opacityLabel = findViewById(R.id.layer_opacity_label)
         opacitySlider = findViewById(R.id.layer_opacity_slider)
+        clearActive = findViewById(R.id.layer_clear_active)
+        clearActive.setOnClickListener {
+            val layer = document.activeLayer
+            if (!layer.locked) edit { it.clearLayer(layer.id) }
+        }
         opacitySlider.setOnSeekBarChangeListener(object : SeekBar.OnSeekBarChangeListener {
             private var dragging = false
             override fun onStartTrackingTouch(view: SeekBar) { dragging = true }
@@ -100,6 +106,7 @@ internal class LayerPanel(
         syncingOpacity = false
         opacitySlider.isEnabled = !layer.locked
         opacityLabel.alpha = if (layer.locked) 0.5f else 1f
+        clearActive.isEnabled = !layer.locked
     }
 
     private fun showOpacity(percent: Int) {

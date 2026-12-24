@@ -3,22 +3,17 @@
     android:height="24dp"
     android:viewportWidth="24"
     android:viewportHeight="24">
-    <path
-        android:pathData="M12,2.4 L17.2,11.2 L14.8,17.2 H9.2 L6.8,11.2 Z"
-        android:strokeColor="@color/editor_ink"
-        android:strokeLineJoin="round"
-        android:strokeWidth="1.7" />
-    <path
-        android:pathData="M12,2.6 V10.2"
-        android:strokeColor="@color/editor_ink"
-        android:strokeLineCap="round"
-        android:strokeWidth="1.5" />
+    <!-- Bold tapered Contour / Sharpie-style bullet nib -->
     <path
         android:fillColor="@color/editor_ink"
-        android:pathData="M12,10.15 A1.45,1.45 0 1,0 12,13.05 A1.45,1.45 0 1,0 12,10.15 Z" />
+        android:pathData="M12,2.2 C10.4,4.2 9.4,6.4 9.2,8.8 H14.8 C14.6,6.4 13.6,4.2 12,2.2 Z" />
     <path
-        android:pathData="M8.4,17.2 H15.6 V21.2 H8.4 Z"
+        android:pathData="M8.4,8.8 H15.6 L16.8,13.0 V21.2 H7.2 V13.0 Z"
         android:strokeColor="@color/editor_ink"
         android:strokeLineJoin="round"
-        android:strokeWidth="1.7" />
+        android:strokeWidth="1.75" />
+    <path
+        android:pathData="M7.4,13.2 H16.6"
+        android:strokeColor="@color/editor_ink"
+        android:strokeWidth="1.6" />
 </vector>

@@ -97,6 +97,21 @@ internal class InkPopover(private val content: FrameLayout, private val visible:
         body.addView(widthControls, if (inline) LinearLayout.LayoutParams(0, -2, 1f)
             else LinearLayout.LayoutParams(-1, -2))
         val ink = context.getColor(R.color.editor_ink)
+        val roleTitleRes = when (style) {
+            InkStyle.PENCIL -> R.string.brush_role_pencil
+            InkStyle.FINELINER -> R.string.brush_role_fineliner
+            InkStyle.PEN -> R.string.brush_role_contour
+            InkStyle.HIGHLIGHTER -> R.string.brush_role_marker
+            InkStyle.BRUSH -> R.string.brush_role_brush
+        }
+        val roleHeader = TextView(context).apply {
+            setText(roleTitleRes)
+            textSize = 14.5f
+            setTextColor(ink)
+            paint.isFakeBoldText = true
+            setPadding(0, 0, 0, context.dp(6))
+        }
+        widthControls.addView(roleHeader, LinearLayout.LayoutParams(-1, -2))
         if (favorites.isNotEmpty() && onSelectFavorite != null && onSaveFavorite != null) {
             val favHeading = TextView(context).apply {
                 setText(R.string.editor_brush_presets_hint)
@@ -109,10 +124,10 @@ internal class InkPopover(private val content: FrameLayout, private val visible:
             favorites.forEachIndexed { idx, fav ->
                 val shortStyle = when (fav.style) {
                     InkStyle.FINELINER -> "Fine"
-                    InkStyle.PEN -> "Pen"
+                    InkStyle.PEN -> "Contour"
                     InkStyle.PENCIL -> "Pencil"
                     InkStyle.BRUSH -> "Brush"
-                    InkStyle.HIGHLIGHTER -> "Hi-Lt"
+                    InkStyle.HIGHLIGHTER -> "Marker"
                 }
                 val dot = GradientDrawable().apply {
                     shape = GradientDrawable.OVAL
@@ -248,8 +263,7 @@ internal class InkPopover(private val content: FrameLayout, private val visible:
         })
         var selected: ImageButton? = null
         val orderedRows = listOf(InkColorMapper.neutrals, InkColorMapper.cool, InkColorMapper.warm)
-            .map { group -> group.filter { it in colors } }
-            .filter { it.isNotEmpty() }
+            .flatMap { group -> group.filter { it in colors }.chunked(paletteCols) }
         val swatchRows = if (orderedRows.sumOf { it.size } == colors.size) orderedRows
         else colors.keys.chunked(minOf(paletteCols, (innerWidth / target).coerceAtLeast(1)))
         for (swatches in swatchRows) {
@@ -356,7 +370,7 @@ internal class InkPopover(private val content: FrameLayout, private val visible:
             background = GradientDrawable().apply {
                 shape = GradientDrawable.RECTANGLE
                 cornerRadius = context.dp(8).toFloat()
-                setColor(context.getColor(R.color.editor_paper))
+                setColor(if (color == InkColor.WHITE) Color.rgb(212, 212, 212) else context.getColor(R.color.editor_paper))
                 setStroke(context.dp(1).coerceAtLeast(1), context.getColor(R.color.editor_divider))
             }
             importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO
@@ -508,7 +522,7 @@ private class StrokePreviewDrawable(
     private val refPressure = 0.5f
     private val refWidthPx = BasicPen.width(refPressure, size, inkStyle, widthMult) * density
     private val strokeAlpha = when (inkStyle) {
-        InkStyle.HIGHLIGHTER -> HIGHLIGHTER_ALPHA
+        InkStyle.HIGHLIGHTER -> if (inkColor == InkColor.WHITE) WHITE_MARKER_ALPHA else HIGHLIGHTER_ALPHA
         InkStyle.PENCIL -> pencilAlpha(refPressure)
         else -> 255
     }

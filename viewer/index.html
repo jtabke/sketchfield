@@ -137,6 +137,7 @@
     '#000000', '#606060', '#1757af', '#be2431',
     '#20794d', '#e4ae00', '#d96514', '#6e38a8',
     '#0e7c86', '#c73b78', '#7a4b2a', '#a8a8a8',
+    '#ffffff',
   ];
   const TONES = {
     white: { bg: '#ffffff', invertBlack: false },
@@ -409,7 +410,11 @@
         const isHi = s.style === 2;
         const isPen = s.style === 3;
         const prevAlpha = targetCtx.globalAlpha;
-        if (isHi) targetCtx.globalAlpha = prevAlpha * 0.45;
+        const prevComp = targetCtx.globalCompositeOperation;
+        if (isHi) {
+          targetCtx.globalAlpha = prevAlpha * (s.color === 12 ? (150 / 255) : (98 / 255));
+          if (s.color !== 12) targetCtx.globalCompositeOperation = 'multiply';
+        }
         if (s.style === 1 || isHi) {
           const lw = Math.max(0.5, strokeWidth(0.5, s.size, s.style, s.widthScale) * scale);
           targetCtx.lineWidth = lw;
@@ -432,7 +437,7 @@
             const pt = s.samples[i];
             const sx = toX(pt.x), sy = toY(pt.y);
             const w = Math.max(0.5, strokeWidth(pt.p, s.size, s.style, s.widthScale) * scale);
-            if (isPen) targetCtx.globalAlpha = prevAlpha * (0.14 + 0.86 * Math.pow(Math.max(0, Math.min(1, pt.p)), 0.75));
+            if (isPen) targetCtx.globalAlpha = prevAlpha * ((96 + 159 * Math.pow(Math.max(0, Math.min(1, pt.p)), 0.6)) / 255);
             if (i === 0 || s.breaks.has(i)) {
               if (i === s.samples.length - 1 || s.breaks.has(i + 1)) {
                 targetCtx.beginPath(); targetCtx.arc(sx, sy, w * 0.5, 0, Math.PI * 2); targetCtx.fill();
@@ -445,6 +450,7 @@
           }
         }
         targetCtx.globalAlpha = prevAlpha;
+        targetCtx.globalCompositeOperation = prevComp;
       }
       for (const txt of doc.texts) {
         if (txt.layerId !== layer.id) continue;

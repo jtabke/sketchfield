@@ -172,6 +172,6 @@ internal class RawStrokeCollector(
 
     private companion object {
         const val MIN_VIEW_STEP_PX = 0.75f
-        const val MIN_PRESSURE_STEP = 0.025f
+        const val MIN_PRESSURE_STEP = 0.015f
     }
 }

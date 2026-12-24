@@ -233,6 +233,7 @@ private class DirectPen(private val sheet: EditorSheet, private val selection: D
         else page.topDraft && !page.eraseWithNib && !page.partialErase && !page.lineTool && !page.textTool &&
             !page.eyedropperMode && !page.ruler.visible && !page.symmetry.active &&
             page.paperTone == PaperTone.WHITE &&
+            page.inkColor != org.sketchfield.core.ink.InkColor.WHITE &&
             !(page.calligraphyNib && (page.penStyle == InkStyle.PEN || page.penStyle == InkStyle.BRUSH)) &&
             !(page.gridSnap && page.paperGrid != PaperGrid.NONE) &&
             (!page.penStyle.isTranslucent || edge?.supportsDryMediaPreview == true)

@@ -50,7 +50,8 @@ enum class InkColor(val wire: Int, val rgb: Int) {
     BLACK(0, 0x000000), GRAY(1, 0x606060), BLUE(2, 0x1757AF), RED(3, 0xBE2431),
     GREEN(4, 0x20794D), YELLOW(5, 0xE4AE00),
     ORANGE(6, 0xD96514), PURPLE(7, 0x6E38A8), TEAL(8, 0x0E7C86),
-    PINK(9, 0xC73B78), BROWN(10, 0x7A4B2A), LIGHT_GRAY(11, 0xA8A8A8);
+    PINK(9, 0xC73B78), BROWN(10, 0x7A4B2A), LIGHT_GRAY(11, 0xA8A8A8),
+    WHITE(12, 0xFFFFFF);
 
     companion object {
         fun decode(wire: Int) = entries.firstOrNull { it.wire == wire }

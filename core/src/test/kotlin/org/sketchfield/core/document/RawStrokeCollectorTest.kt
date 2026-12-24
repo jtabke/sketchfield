@@ -42,8 +42,8 @@ class RawStrokeCollectorTest {
         assertEquals(camera.worldY(10.0, 20.0), stroke.samples[0].y, 1e-9)
         assertEquals(camera.worldX(40.0, 10.0), stroke.samples[1].x, 1e-9)
         assertEquals(camera.worldY(10.0, 40.0), stroke.samples[1].y, 1e-9)
-        assertEquals(0.5f, stroke.samples[0].pressure, 1e-6f)
-        assertEquals(1.0f, stroke.samples[1].pressure, 1e-6f)
+        assertEquals(PressureCurve.LINEAR.shape(0.5f), stroke.samples[0].pressure, 1e-6f)
+        assertEquals(PressureCurve.LINEAR.shape(1.0f), stroke.samples[1].pressure, 1e-6f)
     }
 
     @Test fun preservesStrokeBoundariesAcrossMissedEndAndHardwareEraser() {

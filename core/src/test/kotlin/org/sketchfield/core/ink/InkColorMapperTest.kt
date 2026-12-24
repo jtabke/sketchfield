@@ -17,6 +17,7 @@ class InkColorMapperTest {
         assertEquals(InkColor.YELLOW, InkColorMapper.nearest(0xF0C010))
         assertEquals(InkColor.GREEN, InkColorMapper.nearest(0x188044))
         assertEquals(InkColor.LIGHT_GRAY, InkColorMapper.nearest(0xCCCCCC))
+        assertEquals(InkColor.WHITE, InkColorMapper.nearest(0xF8F8F8))
     }
 
     @Test fun toneGroupsCoverAllPaletteEntries() {

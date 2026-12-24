@@ -16,6 +16,11 @@ class StrokeStabilizerTest {
         val midLin = PressureCurve.LINEAR.shape(0.5f)
         val midFirm = PressureCurve.FIRM.shape(0.5f)
         assertTrue(midSoft > midLin && midLin > midFirm)
+        // Normal Wacom EMR writing (~0.35 raw force) should reach comfortable mid-upper weight
+        // and firm press (~0.72) should reach full width without crushing the nib.
+        val normalWriting = PressureCurve.LINEAR.shape(0.35f)
+        assertTrue("Expected calibrated normal writing > 0.55, got $normalWriting", normalWriting > 0.55f && normalWriting < 0.75f)
+        assertEquals(1f, PressureCurve.LINEAR.shape(0.75f), 1e-5f)
     }
 
     @Test

@@ -221,9 +221,19 @@
                         android:visibility="gone">
 
                         <ImageButton
+                            android:id="@+id/brush_pencil"
+                            style="@style/EditorAction"
+                            android:layout_width="48dp"
+                            android:layout_height="46dp"
+                            android:contentDescription="@string/brush_pencil"
+                            android:src="@drawable/ic_pencil"
+                            android:tint="@null" />
+
+                        <ImageButton
                             android:id="@+id/brush_fineliner"
                             style="@style/EditorAction"
-                            android:layout_height="40dp"
+                            android:layout_width="48dp"
+                            android:layout_height="46dp"
                             android:contentDescription="@string/brush_fineliner"
                             android:src="@drawable/ic_fineliner"
                             android:tint="@null" />
@@ -231,33 +241,28 @@
                         <ImageButton
                             android:id="@+id/brush_pen"
                             style="@style/EditorAction"
-                            android:layout_height="40dp"
+                            android:layout_width="48dp"
+                            android:layout_height="46dp"
                             android:contentDescription="@string/brush_pressure"
                             android:src="@drawable/ic_pen"
                             android:tint="@null" />
 
                         <ImageButton
-                            android:id="@+id/brush_pencil"
+                            android:id="@+id/brush_highlighter"
                             style="@style/EditorAction"
-                            android:layout_height="40dp"
-                            android:contentDescription="@string/brush_pencil"
-                            android:src="@drawable/ic_pencil"
+                            android:layout_width="48dp"
+                            android:layout_height="46dp"
+                            android:contentDescription="@string/brush_highlighter"
+                            android:src="@drawable/ic_highlighter"
                             android:tint="@null" />
 
                         <ImageButton
                             android:id="@+id/brush_brush"
                             style="@style/EditorAction"
-                            android:layout_height="40dp"
+                            android:layout_width="48dp"
+                            android:layout_height="46dp"
                             android:contentDescription="@string/brush_ink_brush"
                             android:src="@drawable/ic_brush"
-                            android:tint="@null" />
-
-                        <ImageButton
-                            android:id="@+id/brush_highlighter"
-                            style="@style/EditorAction"
-                            android:layout_height="40dp"
-                            android:contentDescription="@string/brush_highlighter"
-                            android:src="@drawable/ic_highlighter"
                             android:tint="@null" />
 
                         <View

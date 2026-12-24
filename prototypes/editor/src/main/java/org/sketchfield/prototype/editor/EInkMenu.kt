@@ -263,14 +263,28 @@ internal class EInkMenu private constructor(private val popup: PopupWindow) {
                 return widest.coerceIn(minOf(minWidth, maxW), maxW)
             }
 
+            fun resolveTokenView(ctx: Context, fallback: View): View {
+                var current: Context? = ctx
+                while (current is android.content.ContextWrapper) {
+                    if (current is android.app.Activity) {
+                        return current.window?.decorView ?: fallback
+                    }
+                    current = current.baseContext
+                }
+                return fallback
+            }
+
             fun positionAndShow(isInitial: Boolean) {
                 val (heading, entries) = stack.last()
+                val tokenHost = resolveTokenView(context, anchor)
                 val displayFrame = Rect()
-                anchor.getWindowVisibleDisplayFrame(displayFrame)
-                val frameLeft = displayFrame.left
-                val frameTop = displayFrame.top
-                val frameRight = if (displayFrame.width() > 0) displayFrame.right else context.resources.displayMetrics.widthPixels
-                val frameBottom = if (displayFrame.height() > 0) displayFrame.bottom else screenHeight
+                tokenHost.getWindowVisibleDisplayFrame(displayFrame)
+                val hostLoc = IntArray(2)
+                tokenHost.getLocationOnScreen(hostLoc)
+                val frameLeft = displayFrame.left - hostLoc[0]
+                val frameTop = displayFrame.top - hostLoc[1]
+                val frameRight = (if (displayFrame.width() > 0) displayFrame.right else context.resources.displayMetrics.widthPixels) - hostLoc[0]
+                val frameBottom = (if (displayFrame.height() > 0) displayFrame.bottom else screenHeight) - hostLoc[1]
                 val availWidth = (frameRight - frameLeft - edgeMargin * 2).coerceAtLeast(context.dp(180))
                 val cappedMaxWidth = minOf(maxWidth, availWidth)
                 val maxHeight = ((frameBottom - frameTop) * 0.76f).roundToInt()
@@ -283,9 +297,9 @@ internal class EInkMenu private constructor(private val popup: PopupWindow) {
                 val h = card.measuredHeight.coerceAtMost(maxHeight)
 
                 val loc = IntArray(2)
-                anchor.getLocationInWindow(loc)
-                val anchorLeft = loc[0]
-                val anchorTop = loc[1]
+                anchor.getLocationOnScreen(loc)
+                val anchorLeft = loc[0] - hostLoc[0]
+                val anchorTop = loc[1] - hostLoc[1]
                 val anchorRight = anchorLeft + anchor.width
                 val anchorBottom = anchorTop + anchor.height
 
@@ -306,7 +320,7 @@ internal class EInkMenu private constructor(private val popup: PopupWindow) {
                 if (isInitial) {
                     popup.width = w
                     popup.height = h
-                    popup.showAtLocation(anchor, Gravity.NO_GRAVITY, x, y)
+                    popup.showAtLocation(tokenHost, Gravity.NO_GRAVITY, x, y)
                 } else {
                     popup.update(x, y, w, h)
                 }

@@ -128,7 +128,7 @@ open class EditorActivity : Activity() {
     private lateinit var viewPopover: ViewPopover
     private lateinit var brushes: Map<InkStyle, ImageButton>
     private lateinit var quickColorButtons: List<ImageButton>
-    private val quickColorSlots = mutableListOf(InkColor.BLACK, InkColor.BLUE, InkColor.RED, InkColor.YELLOW)
+    private val quickColorSlots = mutableListOf(InkColor.BLACK, InkColor.GRAY, InkColor.BLUE, InkColor.WHITE)
     private lateinit var layers: View
     private lateinit var layersBadge: TextView
     private var focusMode = false
@@ -1113,22 +1113,58 @@ open class EditorActivity : Activity() {
 
     private fun brushIconWithColorBadge(style: InkStyle, iconRes: Int, enabled: Boolean): Drawable {
         val base = getDrawable(iconRes)!!.mutate()
-        base.setTint(getColor(if (enabled) R.color.editor_ink else R.color.editor_disabled))
-        val dotSize = dp(7)
-        val dot = GradientDrawable().apply {
-            shape = GradientDrawable.OVAL
-            setSize(dotSize, dotSize)
-            setColor(Color.BLACK or rememberedColorFor(style).rgb)
-            setStroke(dp(1), Color.WHITE)
+        val inkColorInt = getColor(if (enabled) R.color.editor_ink else R.color.editor_disabled)
+        base.setTint(inkColorInt)
+        val dotColor = Color.BLACK or rememberedColorFor(style).rgb
+        val shortLabel = when (style) {
+            InkStyle.PENCIL -> "Pencil"
+            InkStyle.FINELINER -> "Fine"
+            InkStyle.PEN -> "Contour"
+            InkStyle.HIGHLIGHTER -> "Marker"
+            InkStyle.BRUSH -> "Brush"
         }
-        return LayerDrawable(arrayOf(base, dot)).apply {
-            val iconSize = dp(24)
-            setLayerSize(0, iconSize, iconSize)
-            setLayerGravity(0, Gravity.CENTER)
-            setLayerSize(1, dotSize, dotSize)
-            setLayerGravity(1, Gravity.BOTTOM or Gravity.END)
-            setLayerInsetBottom(1, dp(1))
-            setLayerInsetEnd(1, dp(1))
+        val density = resources.displayMetrics.density
+        val textPaint = android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG).apply {
+            color = inkColorInt
+            textSize = 8.5f * density
+            textAlign = android.graphics.Paint.Align.CENTER
+            isFakeBoldText = true
+        }
+        val dotFill = android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG).apply {
+            this.style = android.graphics.Paint.Style.FILL
+            color = dotColor
+        }
+        val dotStroke = android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG).apply {
+            this.style = android.graphics.Paint.Style.STROKE
+            strokeWidth = 1.2f * density
+            color = if (rememberedColorFor(style) == InkColor.WHITE) inkColorInt else Color.WHITE
+        }
+        val w = dp(44)
+        val h = dp(42)
+        val iconSize = dp(21)
+        return object : Drawable() {
+            override fun getIntrinsicWidth(): Int = w
+            override fun getIntrinsicHeight(): Int = h
+            override fun draw(canvas: android.graphics.Canvas) {
+                val b = bounds
+                val cx = b.exactCenterX()
+                val iconLeft = (cx - iconSize * 0.5f).toInt()
+                val iconTop = b.top + dp(3)
+                base.setBounds(iconLeft, iconTop, iconLeft + iconSize, iconTop + iconSize)
+                base.draw(canvas)
+                // Color badge dot in top-right of icon for immediate tool+color recognition on E Ink.
+                val dotR = 3.5f * density
+                val dotCx = iconLeft + iconSize + 1f * density
+                val dotCy = iconTop + 4f * density
+                canvas.drawCircle(dotCx, dotCy, dotR, dotFill)
+                canvas.drawCircle(dotCx, dotCy, dotR, dotStroke)
+                // Crisp tool ID micro-label beneath the icon.
+                canvas.drawText(shortLabel, cx, b.bottom - dp(3).toFloat(), textPaint)
+            }
+            override fun setAlpha(alpha: Int) { base.alpha = alpha }
+            override fun setColorFilter(cf: android.graphics.ColorFilter?) { base.colorFilter = cf }
+            @Deprecated("Deprecated in Java")
+            override fun getOpacity(): Int = android.graphics.PixelFormat.TRANSLUCENT
         }
     }
 
@@ -2147,6 +2183,7 @@ open class EditorActivity : Activity() {
             InkColor.BLACK to R.string.ink_black,
             InkColor.GRAY to R.string.ink_gray,
             InkColor.LIGHT_GRAY to R.string.ink_light_gray,
+            InkColor.WHITE to R.string.ink_white,
             InkColor.BROWN to R.string.ink_brown,
             InkColor.RED to R.string.ink_red,
             InkColor.ORANGE to R.string.ink_orange,

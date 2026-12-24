@@ -2,7 +2,11 @@ package org.sketchfield.core.ink
 
 import kotlin.math.pow
 
-/** Maps raw stylus pressure [0..1] to express light-touch (SOFT), neutral (LINEAR), or heavy-hand (FIRM) feel. */
+/**
+ * Maps raw stylus pressure [0..1] to express light-touch (SOFT), balanced (LINEAR), or heavy-hand
+ * (FIRM) feel. Calibrated for Wacom EMR / Android digitizers whose raw 0..4095 ADC reports linear
+ * physical force (comfortable drawing sits around 0.15..0.45 and firm press around 0.65..0.75).
+ */
 enum class PressureCurve(val wire: Int) {
     SOFT(0),
     LINEAR(1),
@@ -12,9 +16,9 @@ enum class PressureCurve(val wire: Int) {
         if (!rawPressure.isFinite()) return 0.5f
         val p = rawPressure.coerceIn(0f, 1f)
         return when (this) {
-            SOFT -> p.toDouble().pow(0.65).toFloat()
-            LINEAR -> p
-            FIRM -> p.toDouble().pow(1.5).toFloat()
+            SOFT -> ((p / 0.62f).coerceIn(0f, 1f)).toDouble().pow(0.55).toFloat()
+            LINEAR -> ((p / 0.72f).coerceIn(0f, 1f)).toDouble().pow(0.65).toFloat()
+            FIRM -> ((p / 0.88f).coerceIn(0f, 1f)).toDouble().pow(1.05).toFloat()
         }
     }
 

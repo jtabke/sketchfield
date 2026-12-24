@@ -65,8 +65,12 @@ internal class TranslucentDraft(
         style: InkStyle, color: InkColor, widthScale: Float = 1f): Boolean {
         val bitmap = update(width, height, samples, size, style, color, widthScale) ?: return false
         if (dirty.isEmpty) return true
-        opacity.alpha = if (style == InkStyle.HIGHLIGHTER) HIGHLIGHTER_ALPHA else 255
-        opacity.blendMode = if (style == InkStyle.HIGHLIGHTER) BlendMode.MULTIPLY else null
+        opacity.alpha = when {
+            style != InkStyle.HIGHLIGHTER -> 255
+            color == InkColor.WHITE -> WHITE_MARKER_ALPHA
+            else -> HIGHLIGHTER_ALPHA
+        }
+        opacity.blendMode = if (style == InkStyle.HIGHLIGHTER && color != InkColor.WHITE) BlendMode.MULTIPLY else null
         canvas.drawBitmap(bitmap, dirty, dirty, opacity)
         return true
     }

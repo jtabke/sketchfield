@@ -30,8 +30,8 @@ object InkColorMapper {
         return best
     }
 
-    /** Palette grouped cleanly by Neutrals, Cool, and Warm tones for fast E Ink scanning. */
-    val neutrals: List<InkColor> = listOf(InkColor.BLACK, InkColor.GRAY, InkColor.LIGHT_GRAY, InkColor.BROWN)
+    /** Palette grouped cleanly by Neutrals (with White highlights), Cool, and Warm tones. */
+    val neutrals: List<InkColor> = listOf(InkColor.BLACK, InkColor.GRAY, InkColor.LIGHT_GRAY, InkColor.WHITE, InkColor.BROWN)
     val cool: List<InkColor> = listOf(InkColor.BLUE, InkColor.TEAL, InkColor.GREEN, InkColor.PURPLE)
     val warm: List<InkColor> = listOf(InkColor.RED, InkColor.ORANGE, InkColor.YELLOW, InkColor.PINK)
 }

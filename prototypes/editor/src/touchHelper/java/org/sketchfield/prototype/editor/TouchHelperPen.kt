@@ -50,6 +50,7 @@ private class TouchHelperPen(private val sheet: EditorSheet) : EditorFastInk {
     private var reason = if (androidOnly) "not-boox" else "ready"
     private var repaintAfterPost = false
     private var preferRegionalRepaint = false
+    private var hasPendingRawInk = false
     private var inFastNav = false
     private var fastNavTarget: View? = null
     private var refreshing = false
@@ -115,7 +116,12 @@ private class TouchHelperPen(private val sheet: EditorSheet) : EditorFastInk {
         Log.i(TAG, diagnostics())
     }
 
-    override fun sceneChanged(bounds: InkBounds?) { scene?.change(bounds) }
+    override fun sceneChanged(bounds: InkBounds?) {
+        scene?.change(bounds)
+        if (active && collector?.holdsPost != true) {
+            handoffIdle()
+        }
+    }
 
     override fun geometryChanged() {
         closeHelper("host-changed")
@@ -238,6 +244,7 @@ private class TouchHelperPen(private val sheet: EditorSheet) : EditorFastInk {
     }
 
     private fun scenePosted(damage: Rect?) {
+        hasPendingRawInk = false
         if (refreshing) return
         if (inFastNav) {
             scene?.let { host -> runCatching { EpdController.invalidate(host, UpdateMode.ANIMATION_X) } }
@@ -263,6 +270,15 @@ private class TouchHelperPen(private val sheet: EditorSheet) : EditorFastInk {
                 enableFallback()
                 return
             }
+        } else if (!active && sheet.page.hasPenContact && damage != null && !damage.isEmpty &&
+            BooxHandwritingAccess.supportsRegionalRepaint) {
+            // Fast regional color BSR update for WYSIWYG Marker / White strokes without flashing.
+            scene?.let { host ->
+                runCatching {
+                    EpdController.invalidate(host, damage.left, damage.top, damage.right, damage.bottom,
+                        UpdateMode.ANIMATION_QUALITY)
+                }
+            }
         }
         if (helper != null && !active && canOwnRawDrawing()) {
             sheet.postOnAnimation(reEnableRender)
@@ -284,20 +300,48 @@ private class TouchHelperPen(private val sheet: EditorSheet) : EditorFastInk {
 
     private fun desiredBrush(): HelperBrush {
         val page = sheet.page
-        // BOOX firmware pressure styles (FOUNTAIN, NEO_BRUSH, CHARCOAL) treat setStrokeWidth as
-        // full-pressure nominal max width, while fixed styles (PENCIL/FINELINER, MARKER) ignore pressure.
-        // BasicPen.width(1.0f, ...) matches both without post-lift width bloat.
-        val width = (BasicPen.width(1.0f, page.penSize, page.penStyle, page.currentWidthScale()) * page.camera.scale).toFloat()
-        val argb = opaqueInkArgb(page.inkColor)
-        val (sdkStyle, name) = when (page.penStyle) {
-            InkStyle.PEN -> TouchHelper.STROKE_STYLE_FOUNTAIN to "FOUNTAIN"
-            InkStyle.FINELINER -> TouchHelper.STROKE_STYLE_PENCIL to "PENCIL"
-            InkStyle.HIGHLIGHTER -> TouchHelper.STROKE_STYLE_MARKER to "MARKER"
-            InkStyle.PENCIL -> TouchHelper.STROKE_STYLE_CHARCOAL to "CHARCOAL"
-            InkStyle.BRUSH -> TouchHelper.STROKE_STYLE_NEO_BRUSH to "NEO_BRUSH"
+        val scale = page.camera.scale
+        val widthScale = page.currentWidthScale()
+        val curveScale = when (page.pressureCurve) {
+            org.sketchfield.core.ink.PressureCurve.SOFT -> 1.08f
+            org.sketchfield.core.ink.PressureCurve.LINEAR -> 1.00f
+            org.sketchfield.core.ink.PressureCurve.FIRM -> 0.86f
         }
+        // Calibrate BOOX firmware preview style, width multiplier, and tone against CanvasPen's
+        // post-lift vector rendering (verified on Note Air 3 C):
+        // - FINELINER / HIGHLIGHTER are constant-width (1:1 with PENCIL/MARKER); highlighter
+        //   preview is softly tinted toward paper to approximate post-lift MULTIPLY translucency.
+        // - PEN / BRUSH / PENCIL all use FOUNTAIN (BOOX's clean pressure-modulated round stroke):
+        //   STROKE_STYLE_CHARCOAL renders a 3-4x oversized charcoal crayon that collapses on lift,
+        //   and STROKE_STYLE_NEO_BRUSH adds disappearing calligraphic blobs. Because FOUNTAIN's
+        //   mid-pressure width sits around ~55% of setStrokeWidth while BasicPen has a higher
+        //   minimum floor (especially PEN 33% and PENCIL 45%), scaling strokeWidth by 1.04-1.22x
+        //   of BasicPen.width(1.0f) aligns live ink tightly with post-lift widths.
+        val (sdkStyle, name, widthMult, tintWhite) = when (page.penStyle) {
+            InkStyle.FINELINER -> BrushTune(TouchHelper.STROKE_STYLE_PENCIL, "PENCIL", 1.00f, 0f)
+            InkStyle.HIGHLIGHTER -> BrushTune(TouchHelper.STROKE_STYLE_MARKER, "MARKER", 1.00f, 0.50f)
+            InkStyle.PEN -> BrushTune(TouchHelper.STROKE_STYLE_FOUNTAIN, "FOUNTAIN", 1.15f * curveScale, 0f)
+            InkStyle.PENCIL -> BrushTune(TouchHelper.STROKE_STYLE_FOUNTAIN, "FOUNTAIN-PENCIL", 1.22f * curveScale, 0.22f)
+            InkStyle.BRUSH -> BrushTune(TouchHelper.STROKE_STYLE_FOUNTAIN, "FOUNTAIN-BRUSH", 1.04f * curveScale, 0f)
+        }
+        val baseWidth = BasicPen.width(1.0f, page.penSize, page.penStyle, widthScale)
+        val width = (baseWidth * widthMult * scale).toFloat()
+        val rawArgb = opaqueInkArgb(page.inkColor)
+        val argb = if (tintWhite > 0f) blendTowardWhite(rawArgb, tintWhite) else rawArgb
         return HelperBrush(width, argb, sdkStyle, name)
     }
+
+    private fun blendTowardWhite(argb: Int, amount: Float): Int {
+        val r = (argb ushr 16) and 0xFF
+        val g = (argb ushr 8) and 0xFF
+        val b = argb and 0xFF
+        val nr = (r + ((255 - r) * amount)).toInt().coerceIn(0, 255)
+        val ng = (g + ((255 - g) * amount)).toInt().coerceIn(0, 255)
+        val nb = (b + ((255 - b) * amount)).toInt().coerceIn(0, 255)
+        return (0xFF shl 24) or (nr shl 16) or (ng shl 8) or nb
+    }
+
+    private data class BrushTune(val sdkStyle: Int, val name: String, val widthMult: Float, val tintWhite: Float)
 
     private fun canOwnRawDrawing(): Boolean {
         val host = scene ?: return false
@@ -309,6 +353,8 @@ private class TouchHelperPen(private val sheet: EditorSheet) : EditorFastInk {
             page.topDraft && !page.eraseWithNib && !page.partialErase && !page.lineTool && !page.textTool &&
             !page.eyedropperMode && !page.recognizeShapes && !page.ruler.visible && !page.symmetry.active &&
             page.paperTone == org.sketchfield.core.canvas.PaperTone.WHITE &&
+            page.inkColor != org.sketchfield.core.ink.InkColor.WHITE &&
+            page.penStyle != InkStyle.HIGHLIGHTER &&
             !(page.calligraphyNib && (page.penStyle == InkStyle.PEN || page.penStyle == InkStyle.BRUSH)) &&
             !(page.gridSnap && page.paperGrid != PaperGrid.NONE)
     }
@@ -321,6 +367,16 @@ private class TouchHelperPen(private val sheet: EditorSheet) : EditorFastInk {
         val desired = desiredBrush()
         val h = helper
         if (h != null && activeBrush == desired) return
+        if (h != null && active && collector?.holdsPost != true) {
+            try {
+                h.setStrokeStyle(desired.sdkStyle).setStrokeWidth(desired.width).setStrokeColor(desired.argb)
+                activeBrush = desired
+                lastNativeBrush = desired.name
+                return
+            } catch (_: Exception) {
+                // Fall back to reopening if firmware rejects an in-place brush update.
+            }
+        }
         if (h != null) closeHelper("brush-changed")
         if (helper != null && !active && canOwnRawDrawing()) {
             sheet.postOnAnimation(reEnableRender)
@@ -382,7 +438,7 @@ private class TouchHelperPen(private val sheet: EditorSheet) : EditorFastInk {
             override fun onPenUpRefresh(refreshRect: RectF?) {
                 if (collector !== receiver) return
                 penUpRefreshes++
-                if (active && !receiver.holdsPost) handoffIdle()
+                // Do not flash or hand off on pen lift; leave live firmware ink untouched until navigation/edit.
             }
             override fun onBeginRawErasing(flag: Boolean, pt: TouchPoint?) {
                 if (collector !== receiver) return
@@ -415,7 +471,8 @@ private class TouchHelperPen(private val sheet: EditorSheet) : EditorFastInk {
             h.onlyEnableFingerTouch(false)
             h.setStrokeColor(brush.argb).setLimitRect(limit, emptyList()).openRawDrawing()
             h.setStrokeStyle(brush.sdkStyle).setStrokeWidth(brush.width).setStrokeColor(brush.argb)
-            h.setPenUpRefreshTimeMs(IDLE_HANDOFF_MS.toInt())
+            @Suppress("DEPRECATION")
+            h.setPenUpRefreshEnabled(false)
             h.setRawDrawingRenderEnabled(false)
             h.setRawDrawingEnabled(true)
             check(h.isRawDrawingCreated && h.isRawDrawingInputEnabled) { "TouchHelper did not enter raw mode" }
@@ -454,14 +511,17 @@ private class TouchHelperPen(private val sheet: EditorSheet) : EditorFastInk {
             }
             if (doc.revision != before) {
                 rawCommits++
+                hasPendingRawInk = true
                 doc.lastEditBounds?.let { scene?.change(it) } ?: scene?.change()
             }
         } else {
             // Repair any stray firmware mark from an invalid/out-of-bounds contact.
+            hasPendingRawInk = true
             scene?.change()
         }
+        // Keep BOOX raw ink live on screen without flashing/repainting on pen lift.
+        // External edits (Undo, pan/zoom, tool switch, menus) flush the scene cleanly when needed.
         cancelIdleHandoff()
-        sheet.postDelayed(idleHandoff, IDLE_HANDOFF_MS)
     }
 
     private fun handoffIdle() {
@@ -494,9 +554,15 @@ private class TouchHelperPen(private val sheet: EditorSheet) : EditorFastInk {
             try { h.setRawDrawingEnabled(false) } catch (_: Exception) { } finally {
                 try { h.closeRawDrawing() } catch (_: Exception) { }
             }
-            preferRegionalRepaint = false
-            repaintAfterPost = why != "manual-refresh"
-            scene?.change()
+            val needsFlush = hasPendingRawInk || why == "cancel" || why == "host-changed"
+            if (needsFlush) {
+                preferRegionalRepaint = hasPendingRawInk && why != "host-changed" && why != "cancel"
+                repaintAfterPost = why != "manual-refresh" && why != "navigation"
+                if (scene?.ready == true) scene?.change() else scene?.schedule()
+            } else {
+                preferRegionalRepaint = false
+                repaintAfterPost = false
+            }
         }
     }
 

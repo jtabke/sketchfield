@@ -60,7 +60,7 @@ internal class SceneBackingCache(private val sheet: EditorSheet) {
         if (width.toLong() * height > MAX_PIXELS) return null
         val page = sheet.page
         val doc = page.document ?: return null
-        if (!page.topDraft || page.isNavigating || page.hasPenContact || page.hasEraser ||
+        if (!page.topDraft || page.isNavigating || page.hasEraser ||
             page.imageSelection.enabled || page.strokeSelection.enabled ||
             page.selectedTextId != null || page.ruler.visible || page.symmetry.active ||
             page.paperTone != org.sketchfield.core.canvas.PaperTone.WHITE) return null
@@ -119,9 +119,13 @@ internal class SceneBackingCache(private val sheet: EditorSheet) {
 
         if (sameBase && doc.revision == cachedRevision && doc.strokeCount == cachedStrokeCount) {
             blit(target, width, height)
+            if (page.hasPenContact) page.drawActiveDraft(target)
             sheet.recordCachedSceneDraw()
             return true
         }
+
+        // Never bake an in-progress draft into the committed scene cache.
+        if (page.hasPenContact) return false
 
         if (sameBase && canStampAppends(doc)) {
             val canvas = checkNotNull(backing)

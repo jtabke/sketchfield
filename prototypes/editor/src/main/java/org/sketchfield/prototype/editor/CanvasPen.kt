@@ -22,10 +22,11 @@ import org.sketchfield.core.ink.InkStyle
 import org.sketchfield.core.ink.PenSize
 import org.sketchfield.core.ink.StrokeSample
 
-internal const val HIGHLIGHTER_ALPHA = 120
+internal const val HIGHLIGHTER_ALPHA = 98
+internal const val WHITE_MARKER_ALPHA = 150
 internal fun pencilAlpha(pressure: Float): Int {
     val p = pressure.coerceIn(0f, 1f).toDouble()
-    return (36.0 + 219.0 * p.pow(0.75)).roundToInt().coerceIn(36, 255)
+    return (96.0 + 159.0 * p.pow(0.60)).roundToInt().coerceIn(96, 255)
 }
 internal fun opaqueInkArgb(color: InkColor) = 0xff000000.toInt() or color.rgb
 
@@ -45,6 +46,9 @@ internal class CanvasPen(private val camera: Viewport) {
     private val highlighterLayerPaint = Paint().apply {
         alpha = HIGHLIGHTER_ALPHA
         blendMode = BlendMode.MULTIPLY
+    }
+    private val whiteMarkerLayerPaint = Paint().apply {
+        alpha = WHITE_MARKER_ALPHA
     }
     private val replace = PorterDuffXfermode(PorterDuff.Mode.SRC)
     private val path = Path()
@@ -74,7 +78,7 @@ internal class CanvasPen(private val camera: Viewport) {
         val needsLayer = stroke.style == InkStyle.HIGHLIGHTER ||
             (stroke.style == InkStyle.PENCIL && stroke.sampleCount <= 4)
         val layer = if (needsLayer) {
-            beginTranslucentLayer(canvas, stroke.inkBounds, stroke.style) ?: return
+            beginTranslucentLayer(canvas, stroke.inkBounds, stroke.style, stroke.color) ?: return
         } else null
         try {
             drawStrokeMarks(canvas, stroke, 0, stroke.sampleCount, allowLod = true)
@@ -90,7 +94,7 @@ internal class CanvasPen(private val camera: Viewport) {
         // A single highlighter pass is composited once. Joins and self-overlap do not darken it.
         // Pencil varies opacity with pressure, and replaces the previous deposit at sample joins.
         val layer = if (style.isTranslucent) {
-            beginTranslucentLayer(canvas, bounds ?: BasicPen.bounds(samples, size, style, widthScale), style) ?: return
+            beginTranslucentLayer(canvas, bounds ?: BasicPen.bounds(samples, size, style, widthScale), style, color) ?: return
         } else null
         try {
             drawMarks(canvas, samples, 0, samples.size, size, breaks, style, color, allowLod = true, widthScale = widthScale)
@@ -99,7 +103,7 @@ internal class CanvasPen(private val camera: Viewport) {
         }
     }
 
-    private fun beginTranslucentLayer(canvas: Canvas, b: InkBounds, style: InkStyle): Int? {
+    private fun beginTranslucentLayer(canvas: Canvas, b: InkBounds, style: InkStyle, color: InkColor): Int? {
         camera.projectBounds(b, projected)
         if (!canvas.getClipBounds(clipRect)) return null
         val l = maxOf(clipRect.left.toFloat(), projected[0] - 2f)
@@ -108,7 +112,8 @@ internal class CanvasPen(private val camera: Viewport) {
         val bottom = minOf(clipRect.bottom.toFloat(), projected[3] + 2f)
         if (!(l < r && t < bottom)) return null
         return if (style == InkStyle.HIGHLIGHTER) {
-            canvas.saveLayer(l, t, r, bottom, highlighterLayerPaint)
+            // Colored Copic markers use MULTIPLY so linework stays crisp; white acts as a soft highlight glaze.
+            canvas.saveLayer(l, t, r, bottom, if (color == InkColor.WHITE) whiteMarkerLayerPaint else highlighterLayerPaint)
         } else {
             canvas.saveLayerAlpha(l, t, r, bottom, 255)
         }
@@ -575,8 +580,8 @@ internal class CanvasPen(private val camera: Viewport) {
             else -> 3
         }
 
-        // Quantize pencil alpha to 8 smooth levels so ribbon runs batch hundreds of samples cleanly.
-        private fun quantizePencilAlpha(alpha: Int): Int = ((alpha + 16) / 32 * 32).coerceIn(36, 255)
+        // Quantize pencil alpha to 16-unit steps so shading transitions stay smooth while batching runs.
+        private fun quantizePencilAlpha(alpha: Int): Int = ((alpha + 8) / 16 * 16).coerceIn(96, 255)
 
         /**
          * 4 deterministic 64x64 charcoal paper-tooth shaders (light airy stipple -> rich dark grain).
@@ -600,7 +605,7 @@ internal class CanvasPen(private val camera: Viewport) {
                     tooth[y * size + x] = (fine * 3 + macro) ushr 2
                 }
             }
-            val floors = intArrayOf(95, 130, 165, 190)
+            val floors = intArrayOf(130, 165, 200, 230)
             Array(floors.size) { band ->
                 val floor = floors[band]
                 val span = 255 - floor

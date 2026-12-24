@@ -164,7 +164,15 @@ class SketchCanvasView(
     private var navAccumAngle = 0.0
     private var navRotationUnlocked = false
     private var navStartCam: Camera? = null
-    private val navMatrix = Matrix()
+    private var lastNavRedrawMs = 0L
+    private var navRedrawPending = false
+    private val navRedrawRunnable = Runnable {
+        navRedrawPending = false
+        if (navActive) {
+            lastNavRedrawMs = android.os.SystemClock.uptimeMillis()
+            invalidate()
+        }
+    }
     private var pendingAntiGhostSettle = false
 
     // GPU VRAM RenderNode cache of the committed viewport (minSdk 29 HWUI compositing layer).
@@ -356,6 +364,7 @@ class SketchCanvasView(
 
     override fun onDetachedFromWindow() {
         viewReady = false
+        removeCallbacks(navRedrawRunnable)
         sceneNode.discardDisplayList()
         fastInk.release()
         renderer.clearGeometryCache()
@@ -736,9 +745,16 @@ class SketchCanvasView(
                             }
                             camera.zoomAround(cx, cy, factor, appliedRot)
                             navLastCx = cx; navLastCy = cy; navLastDist = dist; navLastAngle = ang
-                            onCameraChanged?.invoke()
-                            requestRedraw(null)
+                            scheduleNavRedraw()
                         }
+                    }
+                }
+            }
+            MotionEvent.ACTION_POINTER_UP -> {
+                if (navActive) {
+                    val liftedId = event.getPointerId(event.actionIndex)
+                    if (liftedId == navP0Id || liftedId == navP1Id || event.pointerCount <= 2) {
+                        endNav()
                     }
                 }
             }
@@ -761,15 +777,34 @@ class SketchCanvasView(
         }
     }
 
+    private fun scheduleNavRedraw() {
+        // Pace E Ink pan/zoom frames to ~30 Hz (32 ms) matching the physical BOOX EPD panel so
+        // frames NEVER queue up in SurfaceFlinger/EPD and cause "momentum" overshoot after lift!
+        val now = android.os.SystemClock.uptimeMillis()
+        val elapsed = now - lastNavRedrawMs
+        if (elapsed >= 32L) {
+            removeCallbacks(navRedrawRunnable)
+            navRedrawPending = false
+            lastNavRedrawMs = now
+            invalidate()
+        } else if (!navRedrawPending) {
+            navRedrawPending = true
+            postDelayed(navRedrawRunnable, 32L - elapsed)
+        }
+    }
+
     private fun beginNav() {
         navActive = true
         navStartCam = camera.copy()
+        lastNavRedrawMs = 0L
         fastInk.onNavigationChanged(true, this)
-        requestRedraw(null)
+        scheduleNavRedraw()
     }
 
     private fun endNav() {
         navActive = false
+        removeCallbacks(navRedrawRunnable)
+        navRedrawPending = false
         navP0Id = MotionEvent.INVALID_POINTER_ID
         navP1Id = MotionEvent.INVALID_POINTER_ID
         navStartCam = null
@@ -780,9 +815,9 @@ class SketchCanvasView(
                 val cx = width * 0.5; val cy = height * 0.5
                 camera.zoomAround(cx, cy, 1.0, q - camera.angleRad)
                 if (abs(camera.angleRad) < 1e-4) camera.angleRad = 0.0
-                onCameraChanged?.invoke()
             }
         }
+        onCameraChanged?.invoke()
         sceneNodeDirty = true
         pendingAntiGhostSettle = true
         fastInk.onNavigationChanged(false, this)

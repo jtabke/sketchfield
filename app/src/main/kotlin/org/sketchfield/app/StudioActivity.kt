@@ -587,7 +587,8 @@ class StudioActivity : Activity() {
     private fun syncZoomHud() {
         val pct = (canvasView.camera.scale * 100.0).roundToInt()
         val deg = (((Math.toDegrees(canvasView.camera.angleRad).roundToInt()) % 360) + 360) % 360
-        zoomHudPill.text = if (deg == 0) "$pct%" else "$pct% · ${deg}°"
+        val next = if (deg == 0) "$pct%" else "$pct% · ${deg}°"
+        if (zoomHudPill.text != next) zoomHudPill.text = next
     }
 
     private fun syncSelectionBar() {

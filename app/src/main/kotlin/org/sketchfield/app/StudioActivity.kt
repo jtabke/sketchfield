@@ -165,6 +165,12 @@ class StudioActivity : Activity() {
         root.addView(overlayHost, FrameLayout.LayoutParams(-1, -1))
         setContentView(root)
 
+        // Put surrounding UI chrome on fast BOOX BSR mode (replaces slow ~300 ms Regal on taps).
+        canvasView.configureFastUiChrome(topBar)
+        canvasView.configureFastUiChrome(leftRail)
+        canvasView.configureFastUiChrome(selectionBar)
+        canvasView.configureFastUiChrome(overlayHost)
+
         applyInitialState()
         openLastOrCreateNotebook()
     }
@@ -297,7 +303,10 @@ class StudioActivity : Activity() {
 
     // ── Left Product-Sketching Rail ───────────────────────────────────────────
 
-    private fun buildToolRail(): View = ScrollView(this).apply {
+    private fun buildToolRail(): View = object : ScrollView(this) {
+        // Eliminate Android's 100 ms ScrollView tap-timeout delay on rail brush/color clicks!
+        override fun shouldDelayChildPressedState(): Boolean = false
+    }.apply {
         isVerticalScrollBarEnabled = false
         overScrollMode = View.OVER_SCROLL_NEVER
         setBackgroundColor(getColor(R.color.editor_paper))
@@ -496,7 +505,6 @@ class StudioActivity : Activity() {
             return
         }
         canvasView.mode = EditorMode.DRAW
-        prefs.edit().putInt("active_brush", brush.wire).apply()
         canvasView.toolState = cur.copy(
             brush = brush,
             color = brushColors[brush] ?: PaletteColor.BLACK,
@@ -507,16 +515,17 @@ class StudioActivity : Activity() {
         )
         syncRailVisuals()
         canvasView.pulseUiView(leftRail)
+        prefs.edit().putInt("active_brush", brush.wire).apply()
     }
 
     private fun selectColor(color: PaletteColor) {
         val cur = canvasView.toolState
         brushColors[cur.brush] = color
-        prefs.edit().putInt("col_${cur.brush.wire}", color.wire).apply()
         if (canvasView.mode == EditorMode.ERASER) canvasView.mode = EditorMode.DRAW
         canvasView.toolState = cur.copy(color = color, eraserMode = false)
         syncRailVisuals()
         canvasView.pulseUiView(leftRail)
+        prefs.edit().putInt("col_${cur.brush.wire}", color.wire).apply()
     }
 
     private fun performUndo() {

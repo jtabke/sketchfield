@@ -27,10 +27,8 @@ import kotlin.math.roundToInt
 import kotlin.math.sin
 import org.sketchfield.platform.android.FastInkBridge
 import org.sketchfield.platform.android.StrokeRenderer
-import org.sketchfield.platform.android.TiledSceneCache
 import org.sketchfield.v2.canvas.Camera
 import org.sketchfield.v2.canvas.PaperPattern
-import org.sketchfield.v2.canvas.TileGrid
 import org.sketchfield.v2.document.SceneDocument
 import org.sketchfield.v2.document.WorldBounds
 import org.sketchfield.v2.ink.InputPoint
@@ -51,13 +49,12 @@ import org.sketchfield.v2.tools.ToolState
 enum class EditorMode { DRAW, ERASER, LASSO, SHAPE, TEXT }
 
 /**
- * Hardware-accelerated GPU canvas View combining:
+ * Hardware-accelerated GPU vector canvas View:
  * - Zero-flash BOOX TouchHelper raw ink (~15 ms) for opaque brushes on white paper
- * - GPU-accelerated O(1) 512x512 TiledSceneCache + true transient BSR ANIMATION_X for multi-pass
- *   Copic Marker buildup, White highlights, & Tilt Pencil (fast even when the canvas is rotated!)
- * - Instant GPU snapshot-blitted 2-finger Pan + Pinch-Zoom + Canvas Spin (with 6° deadzone, 90° snap,
- *   and post-nav anti-ghosting settle!)
- * - Clean product-sketching tools: Lasso Select & Move, Shapes, Floating Ruler, Symmetry Mirror, and Text Callouts.
+ * - Direct GPU world-space cached vector rendering (`StrokeRenderer.drawScene`) — zero CPU
+ *   bitmap tiles, zero zoom octaves, zero disappearing strokes at any zoom or rotation!
+ * - Single GPU VRAM `RenderNode` backdrop for O(1) live Copic Marker, White highlight, Shape,
+ *   Lasso, Symmetry, and Ruler drafting with transient BSR `ANIMATION_X`.
  */
 class SketchCanvasView(
     context: Context,
@@ -66,7 +63,6 @@ class SketchCanvasView(
 
     val camera = Camera()
     val renderer = StrokeRenderer()
-    val tileCache = TiledSceneCache(renderer)
     val ruler = RulerGuide()
     val symmetry = SymmetryGuide()
 
@@ -93,7 +89,7 @@ class SketchCanvasView(
         set(value) {
             field = value
             selectedIds.clear()
-            tileCache.clear()
+            renderer.clearGeometryCache()
             sceneNodeDirty = true
             fastInk.onExternalSceneEdit(null)
             requestRedraw(null)
@@ -106,10 +102,8 @@ class SketchCanvasView(
             field = value
             if (value.brush == ProductBrush.MARKER) renderer.markerFlow = value.flow
             if (value.brush == ProductBrush.PENCIL) renderer.pencilDensity = value.flow
-            // NEVER wipe tileCache or redraw canvas when merely switching brushes/colors!
-            // Only a paper tone change alters committed canvas pixels.
+            // NEVER redraw canvas when merely switching brushes/colors; only paper tone changes pixels.
             if (toneChanged) {
-                tileCache.clear()
                 sceneNodeDirty = true
                 requestRedraw(null)
             }
@@ -120,7 +114,6 @@ class SketchCanvasView(
         set(value) {
             if (field != value) {
                 field = value
-                tileCache.clear()
                 sceneNodeDirty = true
                 fastInk.onExternalSceneEdit(null)
                 requestRedraw(null)
@@ -219,11 +212,7 @@ class SketchCanvasView(
             override fun onRawStrokeCommitted(brush: ProductBrush, color: PaletteColor, widthScale: Float, samples: PackedSamples) {
                 val added = document.addStroke(brush, color, widthScale, samples)
                 if (added != null) {
-                    tileCache.invalidate(added.bounds)
                     sceneNodeDirty = true
-                    // Silently pre-bake the 1–4 touched tiles on a background thread (0 ms UI cost,
-                    // 0 E Ink lift flash) so panning/zooming immediately shows every stroke with zero pop!
-                    tileCache.prebakeAsync(document, added.bounds, camera, toolState.paperTone, paperPattern)
                     onDocumentMutated?.invoke()
                 }
             }
@@ -234,6 +223,7 @@ class SketchCanvasView(
         })
     }
 
+    fun configureFastUiChrome(view: View) = fastInk.configureFastUiChrome(view)
     fun pulseUiView(view: View) = fastInk.pulseUiView(view)
 
     private fun mustBypassRawInk(): Boolean =
@@ -282,7 +272,6 @@ class SketchCanvasView(
     }
 
     fun notifyExternalEdit(damage: WorldBounds? = document.lastDamageBounds) {
-        tileCache.invalidate(damage)
         sceneNodeDirty = true
         fastInk.onExternalSceneEdit(damage)
         requestRedraw(damage)
@@ -369,7 +358,7 @@ class SketchCanvasView(
         viewReady = false
         sceneNode.discardDisplayList()
         fastInk.release()
-        tileCache.shutdown()
+        renderer.clearGeometryCache()
         super.onDetachedFromWindow()
     }
 
@@ -503,7 +492,7 @@ class SketchCanvasView(
                         if (sb != null && (abs(dragDx) > 0.5 || abs(dragDy) > 0.5)) {
                             val cx = (sb.left + sb.right) * 0.5; val cy = (sb.top + sb.bottom) * 0.5
                             if (document.transformObjects(selectedIds.toSet(), dragDx, dragDy, cx, cy)) {
-                                tileCache.invalidate(document.lastDamageBounds)
+                                sceneNodeDirty = true
                                 onDocumentMutated?.invoke()
                             }
                         }
@@ -518,7 +507,6 @@ class SketchCanvasView(
                         if (pts.size >= 2) {
                             val batches = symmetry.mirrorBatches(PackedSamples.from(pts))
                             document.addStrokeBatch(toolState.brush, toolState.color, toolState.widthScale, batches)
-                            tileCache.invalidate(document.lastDamageBounds)
                             sceneNodeDirty = true
                             onDocumentMutated?.invoke()
                         }
@@ -547,7 +535,6 @@ class SketchCanvasView(
                             val raw = PackedSamples.from(draftPts)
                             val sm = if (toolState.smoothing > 0.01f && raw.size >= 4) raw.smoothed(toolState.smoothing) else raw
                             document.addStrokeBatch(toolState.brush, toolState.color, toolState.widthScale, symmetry.mirrorBatches(sm))
-                            tileCache.invalidate(document.lastDamageBounds)
                             sceneNodeDirty = true
                             onDocumentMutated?.invoke()
                             requestRedraw(null)
@@ -555,7 +542,6 @@ class SketchCanvasView(
                             val before = document.revision
                             val dmg = tool.onUp(pt, toolState, camera, document)
                             if (document.revision != before) {
-                                tileCache.invalidate(dmg)
                                 sceneNodeDirty = true
                                 onDocumentMutated?.invoke()
                             }
@@ -813,7 +799,7 @@ class SketchCanvasView(
         sceneNode.setUseCompositingLayer(width <= 4096 && height <= 4096, null)
         val rec = sceneNode.beginRecording(width, height)
         try {
-            tileCache.drawCommitted(rec, camera, width, height, document, toolState.paperTone, paperPattern, hidden)
+            renderer.drawScene(rec, camera, width, height, document, toolState.paperTone, paperPattern, hidden)
         } finally {
             sceneNode.endRecording()
         }
@@ -887,21 +873,9 @@ class SketchCanvasView(
         dirtyRect.setEmpty()
 
         if (navActive) {
-            // Live infinite-canvas GPU tile panning & zooming!
-            // Keep the starting octave pinned during moderate pinch zooms so already-cached tiles
-            // stay continuously visible (zero octave-crossing blink), while newly-revealed tiles
-            // stream in asynchronously on the background tile baker without blocking the UI thread.
-            val startCam = navStartCam
-            val navOctave = if (startCam != null && (camera.scale / startCam.scale) in 0.45..2.2) {
-                TileGrid.octaveFor(startCam.scale)
-            } else null
-            tileCache.drawCommitted(
-                canvas, camera, width, height, document, toolState.paperTone, paperPattern,
-                hiddenIds = emptySet(),
-                allowSyncBake = false,
-                preferredOctave = navOctave,
-                onTileReady = { postInvalidate() },
-            )
+            // Direct GPU vector draw with world-space cached paths: zero CPU bitmaps, zero
+            // octaves, zero eviction — EVERY stroke stays crisp and visible at any zoom/rotation!
+            renderer.drawScene(canvas, camera, width, height, document, toolState.paperTone, paperPattern)
             fastInk.onNavigationFrame(this)
             return
         }
@@ -911,7 +885,7 @@ class SketchCanvasView(
             ensureSceneNodeRecorded(hidden)
             canvas.drawRenderNode(sceneNode)
         } else {
-            tileCache.drawCommitted(canvas, camera, width, height, document, toolState.paperTone, paperPattern, hidden)
+            renderer.drawScene(canvas, camera, width, height, document, toolState.paperTone, paperPattern, hidden)
         }
         drawOverlaysAndDrafts(canvas)
 

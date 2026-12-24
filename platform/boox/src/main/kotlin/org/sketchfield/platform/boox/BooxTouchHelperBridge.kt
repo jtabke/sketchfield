@@ -117,10 +117,9 @@ class BooxTouchHelperBridge : FastInkBridge {
         lastCamera = camera
         lastDoc = document
         this.forceBypass = forceBypass
-        // NEVER invoke TouchHelper IPC synchronously during UI clicks (rail brush/color taps):
-        // coalesce and defer until after the rail highlight has already painted on the EPD glass.
-        // If the user touches the stylus down sooner, dispatchTouch(ACTION_DOWN) flushes sync immediately.
-        scheduleSync(delayMs = 32L)
+        // Coalesce rapid rail browsing (80 ms) so tapping across brushes/colors never triggers
+        // BOOX openRawDrawing/closeRawDrawing IPC mid-tap. Stylus ACTION_DOWN flushes immediately.
+        scheduleSync(delayMs = 80L)
     }
 
     override fun onExternalSceneEdit(bounds: WorldBounds?) {
@@ -212,10 +211,20 @@ class BooxTouchHelperBridge : FastInkBridge {
         }
     }
 
+    override fun configureFastUiChrome(view: View) {
+        if (!available) return
+        // Switch chrome bars (left rail, top bar, selection pill, overlays) off slow ~300 ms Regal
+        // onto fast crisp BSR ANIMATION_QUALITY (~45 ms) so every button tap responds immediately.
+        runCatching { EpdController.setViewDefaultUpdateMode(view, UpdateMode.ANIMATION_QUALITY) }
+    }
+
     override fun pulseUiView(view: View) {
         if (!available) return
-        // Fast crisp regional EPD flip for rail/header button highlights without full-screen flash.
-        runCatching { EpdController.invalidate(view, UpdateMode.DU) }
+        // Post AFTER Android draws the new pressed/selected state on the next VSYNC so BOOX
+        // refreshes the newly painted highlight (not the stale pre-click pixels!).
+        view.postOnAnimation {
+            runCatching { EpdController.invalidate(view, UpdateMode.ANIMATION_QUALITY) }
+        }
     }
 
     override fun fullRefresh(host: View) {

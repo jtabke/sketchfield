@@ -46,18 +46,23 @@ class AppArchitectureInvariantsTest(unittest.TestCase):
         self.assertNotIn("PopupWindow(", src)
         self.assertIn("autosaveRunnable", src)
         self.assertIn("pulseUiView(leftRail)", src)
+        self.assertIn("configureFastUiChrome(leftRail)", src)
+        self.assertIn("shouldDelayChildPressedState(): Boolean = false", src)
 
     def test_sqlite_store_reuses_open_scene_handle(self) -> None:
         src = self._read("platform/android/src/main/kotlin/org/sketchfield/platform/android/SqliteNotebookStore.kt")
         self.assertIn("acquireSceneDb(", src)
         self.assertIn("openSceneDb", src)
 
-    def test_async_tile_prebake_and_zero_disappear_navigation(self) -> None:
+    def test_direct_gpu_vector_architecture_without_cpu_tile_cache(self) -> None:
+        self.assertFalse((ROOT / "platform/android/src/main/kotlin/org/sketchfield/platform/android/TiledSceneCache.kt").exists())
         canvas = self._read("app/src/main/kotlin/org/sketchfield/app/SketchCanvasView.kt")
+        renderer = self._read("platform/android/src/main/kotlin/org/sketchfield/platform/android/StrokeRenderer.kt")
         boox = self._read("platform/boox/src/main/kotlin/org/sketchfield/platform/boox/BooxTouchHelperBridge.kt")
-        self.assertIn("tileCache.prebakeAsync(", canvas)
-        self.assertIn("allowSyncBake = false", canvas)
+        self.assertIn("renderer.drawScene(", canvas)
+        self.assertIn("sealed interface CachedStroke", renderer)
         self.assertIn("closeHelper(flush = hasPendingRawInk)", boox)
+        self.assertIn("configureFastUiChrome(", boox)
 
     def test_generic_release_apk_blocks_vendor_sdk_in_gradle(self) -> None:
         src = self._read("app/build.gradle.kts")

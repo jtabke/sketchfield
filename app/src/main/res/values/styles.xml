@@ -1,5 +1,5 @@
 <resources>
-    <string name="app_name">Sketchfield 2</string>
+    <string name="app_name">Sketchfield</string>
 
     <style name="Theme.SketchfieldV2" parent="@android:style/Theme.DeviceDefault.Light.NoActionBar">
         <item name="android:windowBackground">#FFFFFFFF</item>

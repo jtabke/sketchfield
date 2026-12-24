@@ -13,10 +13,10 @@ android {
     buildToolsVersion = "35.0.0"
 
     defaultConfig {
-        applicationId = "org.sketchfield.app"
+        applicationId = "org.sketchfield.prototype.editor"
         minSdk = 29
         targetSdk = 34
-        versionCode = 1
+        versionCode = 9
         versionName = "2.0.0-alpha.1"
     }
 

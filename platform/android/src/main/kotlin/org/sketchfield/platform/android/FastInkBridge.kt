@@ -23,13 +23,13 @@ interface FastInkBridge {
     fun onResumed(resumed: Boolean)
     fun onWindowFocus(hasFocus: Boolean)
     fun onOverlayVisible(visible: Boolean)
-    fun onToolStateChanged(state: ToolState, camera: Camera, document: SceneDocument)
+    fun onToolStateChanged(state: ToolState, camera: Camera, document: SceneDocument, forceBypass: Boolean = false)
     fun onExternalSceneEdit(bounds: WorldBounds?)
     fun onNavigationChanged(active: Boolean, target: View)
     fun onNavigationFrame(target: View)
-    fun onWysiwygFramePosted(host: View, damage: Rect?, activeContact: Boolean)
+    fun onWysiwygFramePosted(host: View, damage: Rect?, activeContact: Boolean, clearGhosting: Boolean = false)
     fun fullRefresh(host: View)
-    fun dispatchTouch(event: MotionEvent, state: ToolState, camera: Camera, document: SceneDocument): Boolean
+    fun dispatchTouch(event: MotionEvent, state: ToolState, camera: Camera, document: SceneDocument, forceBypass: Boolean = false): Boolean
     fun release()
 
     interface Callbacks {
@@ -46,13 +46,13 @@ class NoOpFastInkBridge : FastInkBridge {
     override fun onResumed(resumed: Boolean) = Unit
     override fun onWindowFocus(hasFocus: Boolean) = Unit
     override fun onOverlayVisible(visible: Boolean) = Unit
-    override fun onToolStateChanged(state: ToolState, camera: Camera, document: SceneDocument) = Unit
+    override fun onToolStateChanged(state: ToolState, camera: Camera, document: SceneDocument, forceBypass: Boolean) = Unit
     override fun onExternalSceneEdit(bounds: WorldBounds?) = Unit
     override fun onNavigationChanged(active: Boolean, target: View) = Unit
     override fun onNavigationFrame(target: View) = Unit
-    override fun onWysiwygFramePosted(host: View, damage: Rect?, activeContact: Boolean) = Unit
+    override fun onWysiwygFramePosted(host: View, damage: Rect?, activeContact: Boolean, clearGhosting: Boolean) = Unit
     override fun fullRefresh(host: View) { host.invalidate() }
-    override fun dispatchTouch(event: MotionEvent, state: ToolState, camera: Camera, document: SceneDocument): Boolean = false
+    override fun dispatchTouch(event: MotionEvent, state: ToolState, camera: Camera, document: SceneDocument, forceBypass: Boolean): Boolean = false
     override fun release() = Unit
 }
 

@@ -1,0 +1,19 @@
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="24dp"
+    android:height="24dp"
+    android:viewportWidth="24"
+    android:viewportHeight="24">
+    <!-- Bold tapered Contour / Sharpie-style bullet nib -->
+    <path
+        android:fillColor="@color/editor_ink"
+        android:pathData="M12,2.2 C10.4,4.2 9.4,6.4 9.2,8.8 H14.8 C14.6,6.4 13.6,4.2 12,2.2 Z" />
+    <path
+        android:pathData="M8.4,8.8 H15.6 L16.8,13.0 V21.2 H7.2 V13.0 Z"
+        android:strokeColor="@color/editor_ink"
+        android:strokeLineJoin="round"
+        android:strokeWidth="1.75" />
+    <path
+        android:pathData="M7.4,13.2 H16.6"
+        android:strokeColor="@color/editor_ink"
+        android:strokeWidth="1.6" />
+</vector>

@@ -1,12 +1,25 @@
 <resources>
     <string name="app_name">Sketchfield</string>
+    <string name="history_arrow_path" translatable="false">M8,4.5L3,9.5L8,14.5 M3,9.5H14A5,5 0,0 1,14 19.5H10</string>
 
-    <style name="Theme.SketchfieldV2" parent="@android:style/Theme.DeviceDefault.Light.NoActionBar">
-        <item name="android:windowBackground">#FFFFFFFF</item>
-        <item name="android:statusBarColor">#FFFFFFFF</item>
-        <item name="android:navigationBarColor">#FFFFFFFF</item>
+    <dimen name="editor_action_size">46dp</dimen>
+
+    <color name="editor_paper">#FFFFFF</color>
+    <color name="editor_ink">#171717</color>
+    <color name="editor_disabled">#595959</color>
+    <color name="editor_pressed">#DFDFDF</color>
+    <color name="editor_active_fill">#EAEAEA</color>
+    <color name="editor_surface_subtle">#F7F7F7</color>
+    <color name="editor_divider">#D4D4D4</color>
+
+    <style name="Theme.SketchfieldV2" parent="@android:style/Theme.Material.Light.NoActionBar">
+        <item name="android:windowBackground">@color/editor_paper</item>
+        <item name="android:statusBarColor">@color/editor_paper</item>
+        <item name="android:navigationBarColor">@color/editor_paper</item>
         <item name="android:windowLightStatusBar">true</item>
         <item name="android:windowLightNavigationBar">true</item>
+        <item name="android:fontFamily">@font/geist</item>
+        <item name="android:colorAccent">@color/editor_ink</item>
         <item name="android:windowAnimationStyle">@null</item>
     </style>
 </resources>

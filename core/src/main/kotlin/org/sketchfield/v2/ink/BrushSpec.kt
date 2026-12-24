@@ -243,6 +243,20 @@ class PackedSamples(
         tilts = tilts.copyOf(),
     )
 
+    fun transformed(dx: Double, dy: Double, pivotX: Double, pivotY: Double, scale: Double, angleRad: Double): PackedSamples {
+        val c = kotlin.math.cos(angleRad)
+        val s = kotlin.math.sin(angleRad)
+        val nxs = DoubleArray(size)
+        val nys = DoubleArray(size)
+        for (i in 0 until size) {
+            val rx = (xs[i] - pivotX) * scale
+            val ry = (ys[i] - pivotY) * scale
+            nxs[i] = pivotX + rx * c - ry * s + dx
+            nys[i] = pivotY + rx * s + ry * c + dy
+        }
+        return PackedSamples(nxs, nys, times.copyOf(), pressures.copyOf(), tilts.copyOf())
+    }
+
     fun encode(): ByteArray {
         val buf = ByteBuffer.allocate(8 + size * 28)
         buf.putInt(MAGIC)

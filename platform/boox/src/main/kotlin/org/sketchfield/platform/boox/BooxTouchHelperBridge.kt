@@ -22,18 +22,17 @@ import org.sketchfield.v2.document.SceneDocument
 import org.sketchfield.v2.document.WorldBounds
 import org.sketchfield.v2.ink.InputPoint
 import org.sketchfield.v2.ink.PackedSamples
-import org.sketchfield.v2.ink.PaletteColor
 import org.sketchfield.v2.ink.PressureFeel
 import org.sketchfield.v2.ink.ProductBrush
 import org.sketchfield.v2.tools.ToolState
 
 /**
- * Clean v2 BOOX TouchHelper adapter built from all Note Air 3 C hardware lessons:
+ * Clean v2 BOOX TouchHelper adapter:
  * - Zero post-lift repaint flash (`setPenUpRefreshEnabled(false)`, no idle handoff timer).
- * - In-place live brush/color/width updates without closing raw drawing or flashing.
- * - Tight `hasPendingRawInk` tracking: menus/tool switches with no pending ink do zero repaint.
- * - Regional `ANIMATION_QUALITY` BSR updates for WYSIWYG Copic Marker & White highlights.
- * - Ergonomic Wacom EMR pressure calibration baked into raw point collection.
+ * - Deferred non-blocking brush sync + in-place `setStrokeStyle/Width/Color` so tapping brushes
+ *   in the UI rail highlights immediately with zero lag.
+ * - Crisp post-navigation anti-ghosting settle (`HAND_WRITING_REPAINT_MODE` once after A2 pan/zoom/spin).
+ * - Fast regional `ANIMATION_QUALITY` BSR updates for WYSIWYG Copic Marker & White highlights.
  */
 class BooxTouchHelperBridge : FastInkBridge {
     private data class NativeBrush(val sdkStyle: Int, val widthPx: Float, val argb: Int)
@@ -54,9 +53,10 @@ class BooxTouchHelperBridge : FastInkBridge {
     private var inFastNav = false
     private var hasPendingRawInk = false
     private var rawContactDown = false
+    private var forceBypass = false
     private var pressureMax = 4096f
+    private var syncQueued = false
 
-    // Frozen stroke state captured at BEGIN so mid-stroke UI changes cannot corrupt an in-flight stroke.
     private var draftCam: Camera? = null
     private var draftState: ToolState? = null
     private val draftMoves = ArrayList<TouchPoint>(256)
@@ -64,6 +64,11 @@ class BooxTouchHelperBridge : FastInkBridge {
     private var lastToolState = ToolState()
     private var lastCamera = Camera()
     private var lastDoc: SceneDocument? = null
+
+    private val deferredSync = Runnable {
+        syncQueued = false
+        trySync()
+    }
 
     override val available: Boolean get() = isBoox && !failed
     override val rawActive: Boolean get() = available && helper != null && !navigating && !overlayVisible
@@ -84,30 +89,46 @@ class BooxTouchHelperBridge : FastInkBridge {
 
     override fun onResumed(resumed: Boolean) {
         this.resumed = resumed
-        if (!resumed) closeHelper(flush = true) else trySync()
+        if (!resumed) closeHelper(flush = hasPendingRawInk) else scheduleSync()
     }
 
     override fun onWindowFocus(hasFocus: Boolean) {
         this.focused = hasFocus
-        if (!hasFocus) closeHelper(flush = true) else trySync()
+        if (!hasFocus) closeHelper(flush = hasPendingRawInk) else scheduleSync()
     }
 
     override fun onOverlayVisible(visible: Boolean) {
         this.overlayVisible = visible
-        if (visible) closeHelper(flush = hasPendingRawInk) else trySync()
+        if (visible) closeHelper(flush = hasPendingRawInk) else scheduleSync()
     }
 
-    override fun onToolStateChanged(state: ToolState, camera: Camera, document: SceneDocument) {
+    override fun onToolStateChanged(state: ToolState, camera: Camera, document: SceneDocument, forceBypass: Boolean) {
         lastToolState = state
         lastCamera = camera
         lastDoc = document
-        trySync()
+        this.forceBypass = forceBypass
+        // Fast path: if TouchHelper is already open and eligible, update stroke parameters in-place
+        // immediately (microseconds, zero flash). Otherwise defer open/close to next frame so the
+        // brush rail highlight paints instantly with zero UI lag.
+        val h = helper
+        if (h != null && canOwnRaw(state, document, forceBypass)) {
+            val desired = desiredBrush(state, camera)
+            if (activeBrush == desired) return
+            if (!rawContactDown) {
+                runCatching {
+                    h.setStrokeStyle(desired.sdkStyle).setStrokeWidth(desired.widthPx).setStrokeColor(desired.argb)
+                    activeBrush = desired
+                    return
+                }
+            }
+        }
+        scheduleSync()
     }
 
     override fun onExternalSceneEdit(bounds: WorldBounds?) {
         if (helper != null) {
-            closeHelper(flush = true)
-            host?.postOnAnimation { trySync() }
+            closeHelper(flush = false)
+            scheduleSync()
         }
         callbacks?.onRequestRepaint(bounds)
     }
@@ -116,6 +137,7 @@ class BooxTouchHelperBridge : FastInkBridge {
         navigating = active
         if (!available) return
         if (active) {
+            cancelDeferredSync()
             if (helper != null) closeHelper(flush = false)
             if (!inFastNav) {
                 inFastNav = true
@@ -133,8 +155,8 @@ class BooxTouchHelperBridge : FastInkBridge {
                 EpdController.resetViewUpdateMode(target)
                 EpdController.clearTransientUpdate(false)
             }
-            callbacks?.onRequestRepaint(null)
-            host?.postOnAnimation { trySync() }
+            // SketchCanvasView will post the razor-sharp re-rendered tile frame with clearGhosting=true.
+            scheduleSync()
         }
     }
 
@@ -144,9 +166,15 @@ class BooxTouchHelperBridge : FastInkBridge {
         }
     }
 
-    override fun onWysiwygFramePosted(host: View, damage: Rect?, activeContact: Boolean) {
+    override fun onWysiwygFramePosted(host: View, damage: Rect?, activeContact: Boolean, clearGhosting: Boolean) {
         hasPendingRawInk = false
-        if (!available || inFastNav || !activeContact || damage == null || damage.isEmpty) return
+        if (!available || inFastNav) return
+        if (clearGhosting) {
+            // Wipe 100% of A2 pan/zoom/spin ghosting cleanly with one crisp EPD settle.
+            runCatching { EpdController.invalidate(host, UpdateMode.HAND_WRITING_REPAINT_MODE) }
+            return
+        }
+        if (!activeContact || damage == null || damage.isEmpty) return
         runCatching {
             EpdController.invalidate(host, damage.left, damage.top, damage.right, damage.bottom, UpdateMode.ANIMATION_QUALITY)
         }
@@ -160,13 +188,20 @@ class BooxTouchHelperBridge : FastInkBridge {
         closeHelper(flush = false)
         callbacks?.onRequestRepaint(null)
         runCatching { EpdController.invalidate(host, UpdateMode.GC) }
-        host.postOnAnimation { trySync() }
+        scheduleSync()
     }
 
-    override fun dispatchTouch(event: MotionEvent, state: ToolState, camera: Camera, document: SceneDocument): Boolean {
+    override fun dispatchTouch(
+        event: MotionEvent,
+        state: ToolState,
+        camera: Camera,
+        document: SceneDocument,
+        forceBypass: Boolean,
+    ): Boolean {
         lastToolState = state
         lastCamera = camera
         lastDoc = document
+        this.forceBypass = forceBypass
         if (!available) return false
 
         val action = event.actionMasked
@@ -176,11 +211,12 @@ class BooxTouchHelperBridge : FastInkBridge {
         val hasStylus = (0 until event.pointerCount).any(::isStylus)
 
         if (action == MotionEvent.ACTION_DOWN && hasStylus) {
+            cancelDeferredSync()
             trySync()
         }
 
         val h = helper
-        if (hasStylus && h != null && canOwnRaw(state, document)) {
+        if (hasStylus && h != null && canOwnRaw(state, document, forceBypass)) {
             val isEraserTip = event.getToolType(idx) == MotionEvent.TOOL_TYPE_ERASER ||
                 (event.buttonState and MotionEvent.BUTTON_STYLUS_PRIMARY) != 0
             if (action == MotionEvent.ACTION_DOWN && isEraserTip) {
@@ -202,14 +238,30 @@ class BooxTouchHelperBridge : FastInkBridge {
     }
 
     override fun release() {
+        cancelDeferredSync()
         closeHelper(flush = false)
         host = null
         callbacks = null
     }
 
-    private fun canOwnRaw(state: ToolState, doc: SceneDocument?): Boolean {
+    private fun scheduleSync() {
+        val v = host ?: return
+        if (!syncQueued) {
+            syncQueued = true
+            v.postOnAnimation(deferredSync)
+        }
+    }
+
+    private fun cancelDeferredSync() {
+        if (syncQueued) {
+            host?.removeCallbacks(deferredSync)
+            syncQueued = false
+        }
+    }
+
+    private fun canOwnRaw(state: ToolState, doc: SceneDocument?, bypass: Boolean): Boolean {
         val v = host ?: return false
-        return available && resumed && focused && !overlayVisible && !navigating && doc != null &&
+        return available && resumed && focused && !overlayVisible && !navigating && !bypass && doc != null &&
             v.isAttachedToWindow && v.isLaidOut && v.width > 0 && v.height > 0 &&
             !state.eraserMode && state.paperTone == PaperTone.WHITE &&
             state.brush.supportsHardwareRawInk(state.color) && doc.topLayerIsActiveOpaque
@@ -235,7 +287,7 @@ class BooxTouchHelperBridge : FastInkBridge {
 
     private fun trySync() {
         val doc = lastDoc
-        if (!canOwnRaw(lastToolState, doc)) {
+        if (!canOwnRaw(lastToolState, doc, forceBypass)) {
             if (helper != null) closeHelper(flush = hasPendingRawInk)
             return
         }
@@ -281,8 +333,7 @@ class BooxTouchHelperBridge : FastInkBridge {
                 val cam = draftCam ?: return
                 val st = draftState ?: return
                 val raw = ArrayList<TouchPoint>()
-                val src = draftList ?: draftMoves
-                raw.addAll(src)
+                raw.addAll(draftList ?: draftMoves)
                 if (pt != null && (raw.isEmpty() || raw.last().x != pt.x || raw.last().y != pt.y)) {
                     raw.add(TouchPoint(pt.x, pt.y, pt.pressure, pt.size, pt.timestamp))
                 }
@@ -303,8 +354,7 @@ class BooxTouchHelperBridge : FastInkBridge {
                     val wx = cam.worldX(q.x.toDouble(), q.y.toDouble())
                     val wy = cam.worldY(q.x.toDouble(), q.y.toDouble())
                     if (!wx.isFinite() || !wy.isFinite()) continue
-                    val calP = st.pressureFeel.calibrate(normP)
-                    pts.add(InputPoint(wx, wy, q.timestamp, calP, tiltRad = 0f))
+                    pts.add(InputPoint(wx, wy, q.timestamp, st.pressureFeel.calibrate(normP), tiltRad = 0f))
                     lastX = q.x; lastY = q.y; lastP = normP
                 }
                 if (pts.isEmpty()) return
@@ -315,10 +365,7 @@ class BooxTouchHelperBridge : FastInkBridge {
                 callbacks?.onRawStrokeCommitted(st.brush, st.color, st.widthScale, packed)
             }
 
-            override fun onPenUpRefresh(refreshRect: RectF?) {
-                // Intentionally no-op: keep raw firmware ink live on screen with zero lift flash.
-            }
-
+            override fun onPenUpRefresh(refreshRect: RectF?) = Unit
             override fun onBeginRawErasing(flag: Boolean, pt: TouchPoint?) = Unit
             override fun onRawErasingTouchPointMoveReceived(pt: TouchPoint?) = Unit
             override fun onRawErasingTouchPointListReceived(list: TouchPointList?) = Unit

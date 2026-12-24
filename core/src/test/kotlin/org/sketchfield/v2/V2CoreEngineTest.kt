@@ -129,4 +129,40 @@ class V2CoreEngineTest {
         assertTrue(doc.undo())
         assertEquals(1, doc.objects.size)
     }
+
+    @Test fun symmetryRulerShapesLassoTransformAndSvgExportWorkEndToEnd() {
+        val doc = SceneDocument()
+        val sym = org.sketchfield.v2.tools.SymmetryGuide().apply {
+            mode = org.sketchfield.v2.tools.SymmetryGuide.Mode.VERTICAL
+            axisX = 100.0
+        }
+        val shapePts = org.sketchfield.v2.tools.ShapeGenerator.build(
+            org.sketchfield.v2.tools.ShapeKind.ELLIPSE,
+            InputPoint(20.0, 20.0, 1L, 0.5f),
+            InputPoint(80.0, 60.0, 2L, 0.5f),
+            angleSnap = false,
+        )
+        val mirrored = sym.mirrorBatches(PackedSamples.from(shapePts))
+        assertEquals(2, mirrored.size)
+        val batch = doc.addStrokeBatch(ProductBrush.CONTOUR, PaletteColor.BLACK, 1f, mirrored)
+        assertEquals(2, batch.size)
+
+        val picked = org.sketchfield.v2.tools.LassoSelector.select(
+            doc,
+            listOf(
+                InputPoint(0.0, 0.0, 1L, 0.5f), InputPoint(95.0, 0.0, 2L, 0.5f),
+                InputPoint(95.0, 95.0, 3L, 0.5f), InputPoint(0.0, 95.0, 4L, 0.5f),
+            ),
+            tapTolerance = 8.0,
+        )
+        assertEquals(setOf(batch[0].id), picked)
+        assertTrue(doc.transformObjects(picked, dx = 10.0, dy = 5.0, pivotX = 50.0, pivotY = 40.0, scale = 1.1, angleRad = 0.0))
+        assertTrue(doc.recolorObjects(picked, PaletteColor.BLUE))
+        assertNotNull(doc.addText(10.0, 10.0, "Chamfer R3", 20f, PaletteColor.BLACK))
+
+        val svg = java.io.StringWriter().also {
+            org.sketchfield.v2.export.V2SvgExport.write(doc.snapshot(), org.sketchfield.v2.canvas.PaperTone.WHITE, it)
+        }.toString()
+        assertTrue(svg.contains("<svg") && svg.contains("Chamfer R3") && svg.contains("#1757af"))
+    }
 }

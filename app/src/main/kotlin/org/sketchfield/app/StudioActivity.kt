@@ -2,27 +2,31 @@ package org.sketchfield.app
 
 import android.app.Activity
 import android.content.Context
+import android.content.Intent
+import android.graphics.Bitmap
 import android.graphics.Canvas
 import android.graphics.Color
 import android.graphics.ColorFilter
 import android.graphics.Paint
-import android.graphics.Path
 import android.graphics.PixelFormat
 import android.graphics.Typeface
 import android.graphics.drawable.Drawable
 import android.graphics.drawable.GradientDrawable
+import android.net.Uri
 import android.os.Bundle
 import android.text.InputType
 import android.view.Gravity
 import android.view.View
-import android.widget.Button
 import android.widget.EditText
 import android.widget.FrameLayout
 import android.widget.ImageButton
+import android.widget.ImageView
 import android.widget.LinearLayout
 import android.widget.ScrollView
 import android.widget.SeekBar
 import android.widget.TextView
+import android.widget.Toast
+import java.io.OutputStreamWriter
 import java.util.concurrent.Executors
 import kotlin.math.PI
 import kotlin.math.roundToInt
@@ -32,68 +36,117 @@ import org.sketchfield.platform.android.SqliteNotebookStore
 import org.sketchfield.v2.canvas.PaperPattern
 import org.sketchfield.v2.canvas.PaperTone
 import org.sketchfield.v2.document.Layer
+import org.sketchfield.v2.export.V2SvgExport
 import org.sketchfield.v2.ink.PaletteColor
 import org.sketchfield.v2.ink.PressureFeel
 import org.sketchfield.v2.ink.ProductBrush
 import org.sketchfield.v2.ink.StylusCalibration
+import org.sketchfield.v2.tools.ShapeKind
+import org.sketchfield.v2.tools.SymmetryGuide
 import org.sketchfield.v2.tools.ToolState
 
 /**
- * Sketchfield v2 Product Sketching Studio.
- * Single-Activity, E Ink-first UI with zero nested PopupWindows, micro-labeled Product Sketching
- * left rail, Copic grayscale + White highlight swatches, 1-tap Clear Layer, Isometric 30° paper,
- * and zero-flash BOOX raw ink + O(1) tiled WYSIWYG rendering.
+ * Sketchfield Product Sketching Studio (v2).
+ * Polished monochrome E Ink UI with Geist typography, crisp vector icons, zero nested PopupWindows,
+ * cached zero-lag left tool rail, Focus mode, two-finger canvas spin + 90° snap, Lasso selection pill,
+ * Shape tool, Floating Ruler, Symmetry Mirror, Isometric 30° paper, and PNG/SVG export.
  */
 class StudioActivity : Activity() {
 
     private lateinit var store: SqliteNotebookStore
     private lateinit var canvasView: SketchCanvasView
     private lateinit var overlayHost: OverlayHost
+    private lateinit var topBar: LinearLayout
+    private lateinit var topDivider: View
+    private lateinit var workspace: LinearLayout
+    private lateinit var leftRail: View
+    private lateinit var railDivider: View
+    private lateinit var focusExitBtn: ImageButton
+    private lateinit var selectionBar: LinearLayout
     private lateinit var titleButton: TextView
-    private lateinit var undoBtn: TextView
-    private lateinit var redoBtn: TextView
-    private lateinit var zoomBtn: TextView
-    private lateinit var layersBtn: TextView
-    private lateinit var paperBtn: TextView
+    private lateinit var zoomHudPill: TextView
+    private lateinit var undoBtn: ImageButton
+    private lateinit var redoBtn: ImageButton
+    private lateinit var layersBadge: TextView
     private lateinit var brushButtons: Map<ProductBrush, ImageButton>
     private lateinit var eraserBtn: ImageButton
+    private lateinit var lassoBtn: ImageButton
+    private lateinit var shapeBtn: ImageButton
+    private lateinit var textBtn: ImageButton
     private lateinit var quickColorBtns: List<ImageButton>
-    private lateinit var tuneBtn: TextView
 
     private val saveExecutor = Executors.newSingleThreadExecutor()
     private val prefs by lazy { getSharedPreferences("sketchfield-v2", Context.MODE_PRIVATE) }
 
     private var currentNotebook: NotebookMeta? = null
+    private var focusMode = false
+    private var railOnRight = false
     private val brushColors = HashMap<ProductBrush, PaletteColor>()
     private val brushScales = HashMap<ProductBrush, Float>()
     private val brushSmooth = HashMap<ProductBrush, Float>()
+
+    // Cached rail button state so tapping a brush never rebuilds unchanged drawables (zero UI lag!).
+    private data class BrushVisualKey(val brush: ProductBrush, val color: PaletteColor, val selected: Boolean)
+    private val lastBrushKey = HashMap<ProductBrush, BrushVisualKey>()
+    private val cachedBrushDrawables = HashMap<BrushVisualKey, Drawable>()
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         store = SqliteNotebookStore(this)
         loadBrushPrefs()
+        railOnRight = prefs.getBoolean("rail_right", false)
 
         val root = FrameLayout(this).apply { setBackgroundColor(Color.WHITE) }
         val shell = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
         root.addView(shell, FrameLayout.LayoutParams(-1, -1))
 
-        shell.addView(buildTopBar(), LinearLayout.LayoutParams(-1, dp(48)))
-        shell.addView(divider(horizontal = true), LinearLayout.LayoutParams(-1, dp(1).coerceAtLeast(1)))
+        topBar = buildTopBar()
+        topDivider = divider()
+        shell.addView(topBar, LinearLayout.LayoutParams(-1, dp(50)))
+        shell.addView(topDivider, LinearLayout.LayoutParams(-1, dp(1).coerceAtLeast(1)))
 
-        val workspace = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
-        workspace.addView(buildLeftRail(), LinearLayout.LayoutParams(dp(58), -1))
-        workspace.addView(divider(horizontal = false), LinearLayout.LayoutParams(dp(1).coerceAtLeast(1), -1))
+        workspace = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
+        leftRail = buildToolRail()
+        railDivider = divider()
 
+        val canvasStage = FrameLayout(this)
         canvasView = SketchCanvasView(this, createFastInkBridge()).apply {
+            rotationLocked = prefs.getBoolean("rotation_locked", false)
             onDocumentMutated = {
                 syncHeaderButtons()
                 scheduleAutosave()
             }
-            onCameraChanged = { syncZoomLabel() }
+            onCameraChanged = { syncZoomHud() }
+            onSelectionChanged = { syncSelectionBar() }
             onTwoFingerUndo = { performUndo() }
             onThreeFingerRedo = { performRedo() }
+            onTextTap = { wx, wy ->
+                showPromptOverlay("Add annotation", "") { body ->
+                    if (document.addText(wx, wy, body, 22f, toolState.color) != null) {
+                        notifyExternalEdit()
+                    }
+                    overlayHost.dismiss()
+                }
+            }
         }
-        workspace.addView(canvasView, LinearLayout.LayoutParams(0, -1, 1f))
+        canvasStage.addView(canvasView, FrameLayout.LayoutParams(-1, -1))
+
+        // Floating Selection Action Pill (top-center over canvas when Lasso selects strokes)
+        selectionBar = buildSelectionBar()
+        canvasStage.addView(selectionBar, FrameLayout.LayoutParams(-2, -2, Gravity.TOP or Gravity.CENTER_HORIZONTAL).apply {
+            topMargin = dp(10)
+        })
+
+        // Floating Focus-mode exit button (visible only in Focus mode)
+        focusExitBtn = iconActionButton(R.drawable.ic_focus_exit, "Exit focus mode") { toggleFocusMode(false) }.apply {
+            background = ContextCompatPill(selected = false)
+            visibility = View.GONE
+        }
+        canvasStage.addView(focusExitBtn, FrameLayout.LayoutParams(dp(44), dp(44), Gravity.TOP or Gravity.END).apply {
+            topMargin = dp(10); marginEnd = dp(10)
+        })
+
+        assembleWorkspace(canvasStage)
         shell.addView(workspace, LinearLayout.LayoutParams(-1, 0, 1f))
 
         overlayHost = OverlayHost(this) { visible ->
@@ -104,6 +157,19 @@ class StudioActivity : Activity() {
 
         applyInitialState()
         openLastOrCreateNotebook()
+    }
+
+    private fun assembleWorkspace(canvasStage: View) {
+        workspace.removeAllViews()
+        if (railOnRight) {
+            workspace.addView(canvasStage, LinearLayout.LayoutParams(0, -1, 1f))
+            workspace.addView(railDivider, LinearLayout.LayoutParams(dp(1).coerceAtLeast(1), -1))
+            workspace.addView(leftRail, LinearLayout.LayoutParams(dp(58), -1))
+        } else {
+            workspace.addView(leftRail, LinearLayout.LayoutParams(dp(58), -1))
+            workspace.addView(railDivider, LinearLayout.LayoutParams(dp(1).coerceAtLeast(1), -1))
+            workspace.addView(canvasStage, LinearLayout.LayoutParams(0, -1, 1f))
+        }
     }
 
     override fun onResume() {
@@ -120,6 +186,8 @@ class StudioActivity : Activity() {
     @Deprecated("Deprecated in Java")
     override fun onBackPressed() {
         if (overlayHost.dismiss()) return
+        if (focusMode) { toggleFocusMode(false); return }
+        if (canvasView.hasSelection) { canvasView.clearSelection(); return }
         @Suppress("DEPRECATION")
         super.onBackPressed()
     }
@@ -129,105 +197,238 @@ class StudioActivity : Activity() {
         super.onDestroy()
     }
 
-    // ── Top Bar ───────────────────────────────────────────────────────────────
+    @Deprecated("Deprecated in Java")
+    override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
+        @Suppress("DEPRECATION")
+        super.onActivityResult(requestCode, resultCode, data)
+        if (resultCode != RESULT_OK) return
+        val uri: Uri = data?.data ?: return
+        when (requestCode) {
+            REQ_EXPORT_PNG -> exportPng(uri)
+            REQ_EXPORT_SVG -> exportSvg(uri)
+        }
+    }
 
-    private fun buildTopBar(): View = LinearLayout(this).apply {
+    // ── Top Chrome Bar (Polished Monochrome Vector Icons) ─────────────────────
+
+    private fun buildTopBar(): LinearLayout = LinearLayout(this).apply {
         orientation = LinearLayout.HORIZONTAL
         gravity = Gravity.CENTER_VERTICAL
-        setBackgroundColor(Color.WHITE)
-        setPadding(dp(8), dp(4), dp(8), dp(4))
+        setBackgroundColor(getColor(R.color.editor_paper))
+        setPadding(dp(8), dp(2), dp(6), dp(2))
 
-        titleButton = chipButton("Sketch") { showNotebooksOverlay() }.apply {
+        val notebooksIcon = iconActionButton(R.drawable.ic_folder, "Notebooks") { showNotebooksOverlay() }
+        addView(notebooksIcon, LinearLayout.LayoutParams(dp(42), dp(42)))
+
+        titleButton = TextView(this@StudioActivity).apply {
+            text = "Sketch"
+            textSize = 15.5f
+            setTextColor(getColor(R.color.editor_ink))
             typeface = Typeface.DEFAULT_BOLD
-            setPadding(dp(12), dp(6), dp(12), dp(6))
+            maxLines = 1
+            ellipsize = android.text.TextUtils.TruncateAt.END
+            setPadding(dp(4), dp(6), dp(10), dp(6))
+            setOnClickListener { showNotebooksOverlay() }
         }
-        addView(titleButton, LinearLayout.LayoutParams(-2, dp(36)))
+        addView(titleButton, LinearLayout.LayoutParams(0, -2, 1f))
 
-        addView(View(this@StudioActivity), LinearLayout.LayoutParams(0, 1, 1f))
-
-        undoBtn = chipButton("Undo") { performUndo() }
-        redoBtn = chipButton("Redo") { performRedo() }
-        zoomBtn = chipButton("100%") { canvasView.resetZoom() }
-        val fitBtn = chipButton("Fit") { canvasView.fitToContent() }
-        layersBtn = chipButton("Layers") { showLayersOverlay() }
-        paperBtn = chipButton("Paper") { showPaperOverlay() }
-        val refreshBtn = chipButton("Refresh") { canvasView.fullRefresh() }
-
-        listOf(undoBtn, redoBtn, fitBtn, zoomBtn, layersBtn, paperBtn, refreshBtn).forEach { btn ->
-            addView(btn, LinearLayout.LayoutParams(-2, dp(36)).apply { marginStart = dp(6) })
+        // Compact Zoom + Rotation HUD pill (tap to reset 100% / 0°)
+        zoomHudPill = TextView(this@StudioActivity).apply {
+            text = "100%"
+            textSize = 12f
+            setTextColor(getColor(R.color.editor_ink))
+            typeface = Typeface.DEFAULT_BOLD
+            gravity = Gravity.CENTER
+            setBackgroundResource(R.drawable.editor_pill_background)
+            setPadding(dp(10), dp(4), dp(10), dp(4))
+            setOnClickListener { canvasView.resetZoomAndRotation() }
         }
+        addView(zoomHudPill, LinearLayout.LayoutParams(-2, dp(32)).apply { marginEnd = dp(4) })
+
+        addView(vSep(), LinearLayout.LayoutParams(dp(1).coerceAtLeast(1), dp(22)).apply { marginHorizontal(dp(3)) })
+
+        undoBtn = iconActionButton(R.drawable.ic_undo, "Undo") { performUndo() }
+        redoBtn = iconActionButton(R.drawable.ic_redo, "Redo") { performRedo() }
+        val fitBtn = iconActionButton(R.drawable.ic_overview, "Fit to sketch") { canvasView.fitToContent() }
+        addView(undoBtn, LinearLayout.LayoutParams(dp(42), dp(42)))
+        addView(redoBtn, LinearLayout.LayoutParams(dp(42), dp(42)))
+        addView(fitBtn, LinearLayout.LayoutParams(dp(42), dp(42)))
+
+        addView(vSep(), LinearLayout.LayoutParams(dp(1).coerceAtLeast(1), dp(22)).apply { marginHorizontal(dp(3)) })
+
+        // Layers button with count badge
+        val layersWrap = FrameLayout(this@StudioActivity)
+        val layersIcon = iconActionButton(R.drawable.ic_layers, "Layers") { showLayersOverlay() }
+        layersBadge = TextView(this@StudioActivity).apply {
+            text = "1"
+            textSize = 9.5f
+            setTextColor(getColor(R.color.editor_ink))
+            typeface = Typeface.DEFAULT_BOLD
+            gravity = Gravity.CENTER
+            setBackgroundResource(R.drawable.editor_pill_background)
+            setPadding(dp(4), 0, dp(4), 0)
+            visibility = View.GONE
+        }
+        layersWrap.addView(layersIcon, FrameLayout.LayoutParams(dp(42), dp(42)))
+        layersWrap.addView(layersBadge, FrameLayout.LayoutParams(-2, -2, Gravity.BOTTOM or Gravity.END).apply {
+            bottomMargin = dp(3); marginEnd = dp(2)
+        })
+        addView(layersWrap, LinearLayout.LayoutParams(dp(42), dp(42)))
+
+        val refreshBtn = iconActionButton(R.drawable.ic_refresh, "Refresh E Ink") { canvasView.fullRefresh() }
+        val focusBtn = iconActionButton(R.drawable.ic_focus, "Focus mode") { toggleFocusMode(true) }
+        val moreBtn = iconActionButton(R.drawable.ic_more, "Guides, Paper & Export") { showOverflowOverlay() }
+        addView(refreshBtn, LinearLayout.LayoutParams(dp(42), dp(42)))
+        addView(focusBtn, LinearLayout.LayoutParams(dp(42), dp(42)))
+        addView(moreBtn, LinearLayout.LayoutParams(dp(42), dp(42)))
     }
 
     // ── Left Product-Sketching Rail ───────────────────────────────────────────
 
-    private fun buildLeftRail(): View = ScrollView(this).apply {
+    private fun buildToolRail(): View = ScrollView(this).apply {
         isVerticalScrollBarEnabled = false
         overScrollMode = View.OVER_SCROLL_NEVER
-        setBackgroundColor(Color.WHITE)
+        setBackgroundColor(getColor(R.color.editor_paper))
 
         val col = LinearLayout(this@StudioActivity).apply {
             orientation = LinearLayout.VERTICAL
             gravity = Gravity.CENTER_HORIZONTAL
-            setPadding(dp(4), dp(6), dp(4), dp(10))
+            setPadding(dp(4), dp(6), dp(4), dp(12))
         }
 
         val map = LinkedHashMap<ProductBrush, ImageButton>()
         for (brush in ProductBrush.entries) {
             val btn = ImageButton(this@StudioActivity).apply {
                 contentDescription = "${brush.displayName}: ${brush.roleLabel}"
-                scaleType = android.widget.ImageView.ScaleType.CENTER
+                setBackgroundResource(R.drawable.editor_action_background)
+                stateListAnimator = null
+                scaleType = ImageView.ScaleType.CENTER
                 setPadding(0, 0, 0, 0)
                 setOnClickListener { onBrushTapped(brush) }
             }
             map[brush] = btn
-            col.addView(btn, LinearLayout.LayoutParams(dp(50), dp(48)).apply { bottomMargin = dp(4) })
+            col.addView(btn, LinearLayout.LayoutParams(dp(50), dp(46)).apply { bottomMargin = dp(2) })
         }
         brushButtons = map
 
-        col.addView(divider(horizontal = true), LinearLayout.LayoutParams(dp(34), dp(1).coerceAtLeast(1)).apply {
-            topMargin = dp(4); bottomMargin = dp(6)
+        col.addView(divider(), LinearLayout.LayoutParams(dp(30), dp(1).coerceAtLeast(1)).apply {
+            topMargin = dp(4); bottomMargin = dp(4)
         })
 
-        eraserBtn = ImageButton(this@StudioActivity).apply {
-            contentDescription = "Eraser"
-            scaleType = android.widget.ImageView.ScaleType.CENTER
-            setPadding(0, 0, 0, 0)
-            setOnClickListener {
-                val cur = canvasView.toolState
-                canvasView.toolState = cur.copy(eraserMode = !cur.eraserMode)
+        eraserBtn = railToolButton(R.drawable.ic_eraser, "Eraser") {
+            canvasView.mode = if (canvasView.mode == EditorMode.ERASER) EditorMode.DRAW else EditorMode.ERASER
+            canvasView.toolState = canvasView.toolState.copy(eraserMode = canvasView.mode == EditorMode.ERASER)
+            syncRailVisuals()
+        }
+        lassoBtn = railToolButton(R.drawable.ic_lasso, "Lasso select") {
+            canvasView.mode = if (canvasView.mode == EditorMode.LASSO) EditorMode.DRAW else EditorMode.LASSO
+            canvasView.toolState = canvasView.toolState.copy(eraserMode = false)
+            syncRailVisuals()
+        }
+        shapeBtn = railToolButton(R.drawable.ic_line, "Shapes") {
+            if (canvasView.mode == EditorMode.SHAPE) {
+                showShapePickerOverlay()
+            } else {
+                canvasView.mode = EditorMode.SHAPE
+                canvasView.toolState = canvasView.toolState.copy(eraserMode = false)
                 syncRailVisuals()
             }
         }
-        col.addView(eraserBtn, LinearLayout.LayoutParams(dp(50), dp(44)).apply { bottomMargin = dp(6) })
+        textBtn = railToolButton(R.drawable.ic_text, "Text callout") {
+            canvasView.mode = if (canvasView.mode == EditorMode.TEXT) EditorMode.DRAW else EditorMode.TEXT
+            canvasView.toolState = canvasView.toolState.copy(eraserMode = false)
+            syncRailVisuals()
+        }
 
-        col.addView(divider(horizontal = true), LinearLayout.LayoutParams(dp(34), dp(1).coerceAtLeast(1)).apply {
-            bottomMargin = dp(6)
+        listOf(eraserBtn, lassoBtn, shapeBtn, textBtn).forEach {
+            col.addView(it, LinearLayout.LayoutParams(dp(46), dp(40)).apply { bottomMargin = dp(2) })
+        }
+
+        col.addView(divider(), LinearLayout.LayoutParams(dp(30), dp(1).coerceAtLeast(1)).apply {
+            topMargin = dp(4); bottomMargin = dp(6)
         })
 
-        // 4 Quick Color Swatches: Black, Cool Gray 7, Cool Gray 2, White Gelly Roll
         val quickBtns = ArrayList<ImageButton>(4)
         for (color in PaletteColor.quickDefaults) {
             val btn = ImageButton(this@StudioActivity).apply {
                 contentDescription = color.label
-                scaleType = android.widget.ImageView.ScaleType.CENTER
+                setBackgroundResource(R.drawable.editor_action_background)
+                stateListAnimator = null
+                scaleType = ImageView.ScaleType.CENTER
                 setPadding(0, 0, 0, 0)
+                setImageDrawable(colorSwatch(color, dp(20)))
                 setOnClickListener { selectColor(color) }
             }
             quickBtns.add(btn)
-            col.addView(btn, LinearLayout.LayoutParams(dp(42), dp(34)).apply { bottomMargin = dp(4) })
+            col.addView(btn, LinearLayout.LayoutParams(dp(42), dp(34)).apply { bottomMargin = dp(3) })
         }
         quickColorBtns = quickBtns
 
-        tuneBtn = chipButton("Tune") { showBrushTuneOverlay() }.apply {
-            textSize = 11f
-            setPadding(dp(4), dp(4), dp(4), dp(4))
-        }
-        col.addView(tuneBtn, LinearLayout.LayoutParams(dp(48), dp(34)).apply { topMargin = dp(4) })
+        val tuneIcon = railToolButton(R.drawable.ic_drawing_options, "Brush size & palette") { showBrushTuneOverlay() }
+        col.addView(tuneIcon, LinearLayout.LayoutParams(dp(46), dp(38)).apply { topMargin = dp(2) })
 
         addView(col, FrameLayout.LayoutParams(-1, -2))
     }
 
-    // ── Tool & Brush State ────────────────────────────────────────────────────
+    // ── Floating Selection Bar ────────────────────────────────────────────────
+
+    private fun buildSelectionBar(): LinearLayout = LinearLayout(this).apply {
+        orientation = LinearLayout.HORIZONTAL
+        gravity = Gravity.CENTER_VERTICAL
+        background = ContextCompatPill(selected = false)
+        setPadding(dp(8), dp(4), dp(8), dp(4))
+        visibility = View.GONE
+
+        fun selBtn(label: String, onClick: () -> Unit) {
+            addView(TextView(this@StudioActivity).apply {
+                text = label
+                textSize = 12f
+                setTextColor(getColor(R.color.editor_ink))
+                typeface = Typeface.DEFAULT_BOLD
+                setPadding(dp(8), dp(6), dp(8), dp(6))
+                setBackgroundResource(R.drawable.editor_action_background)
+                setOnClickListener { onClick() }
+            })
+        }
+
+        selBtn("Dup") {
+            val dup = canvasView.document.duplicateObjects(canvasView.selectedIds.toSet(), 24.0 / canvasView.camera.scale, 24.0 / canvasView.camera.scale)
+            if (dup.isNotEmpty()) {
+                canvasView.selectedIds.clear(); canvasView.selectedIds.addAll(dup)
+                canvasView.notifyExternalEdit()
+            }
+        }
+        selBtn("Rot 90°") {
+            val sb = canvasView.selectionBounds() ?: return@selBtn
+            if (canvasView.document.transformObjects(canvasView.selectedIds.toSet(), 0.0, 0.0, (sb.left + sb.right) * 0.5, (sb.top + sb.bottom) * 0.5, 1.0, PI * 0.5)) {
+                canvasView.notifyExternalEdit()
+            }
+        }
+        selBtn("Size+") {
+            val sb = canvasView.selectionBounds() ?: return@selBtn
+            if (canvasView.document.transformObjects(canvasView.selectedIds.toSet(), 0.0, 0.0, (sb.left + sb.right) * 0.5, (sb.top + sb.bottom) * 0.5, 1.15, 0.0)) {
+                canvasView.notifyExternalEdit()
+            }
+        }
+        selBtn("Size−") {
+            val sb = canvasView.selectionBounds() ?: return@selBtn
+            if (canvasView.document.transformObjects(canvasView.selectedIds.toSet(), 0.0, 0.0, (sb.left + sb.right) * 0.5, (sb.top + sb.bottom) * 0.5, 0.87, 0.0)) {
+                canvasView.notifyExternalEdit()
+            }
+        }
+        selBtn("Color") { showRecolorSelectionOverlay() }
+        selBtn("Front") {
+            if (canvasView.document.reorderObjects(canvasView.selectedIds.toSet(), toFront = true)) canvasView.notifyExternalEdit()
+        }
+        selBtn("Delete") {
+            val ids = canvasView.selectedIds.toSet()
+            canvasView.clearSelection()
+            if (canvasView.document.removeObjects(ids)) canvasView.notifyExternalEdit()
+        }
+        selBtn("Done") { canvasView.clearSelection() }
+    }
+
+    // ── Tool & State Sync (Zero-Lag Cached Rail Updates) ──────────────────────
 
     private fun loadBrushPrefs() {
         for (b in ProductBrush.entries) {
@@ -259,15 +460,16 @@ class StudioActivity : Activity() {
         )
         syncRailVisuals()
         syncHeaderButtons()
-        syncZoomLabel()
+        syncZoomHud()
     }
 
     private fun onBrushTapped(brush: ProductBrush) {
         val cur = canvasView.toolState
-        if (!cur.eraserMode && cur.brush == brush) {
+        if (canvasView.mode == EditorMode.DRAW && !cur.eraserMode && cur.brush == brush) {
             showBrushTuneOverlay()
             return
         }
+        canvasView.mode = EditorMode.DRAW
         prefs.edit().putInt("active_brush", brush.wire).apply()
         canvasView.toolState = cur.copy(
             brush = brush,
@@ -283,55 +485,78 @@ class StudioActivity : Activity() {
         val cur = canvasView.toolState
         brushColors[cur.brush] = color
         prefs.edit().putInt("col_${cur.brush.wire}", color.wire).apply()
+        if (canvasView.mode == EditorMode.ERASER) canvasView.mode = EditorMode.DRAW
         canvasView.toolState = cur.copy(color = color, eraserMode = false)
         syncRailVisuals()
     }
 
     private fun performUndo() {
-        if (canvasView.document.undo()) {
-            canvasView.notifyExternalEdit()
-        }
+        if (canvasView.document.undo()) canvasView.notifyExternalEdit()
     }
 
     private fun performRedo() {
-        if (canvasView.document.redo()) {
-            canvasView.notifyExternalEdit()
-        }
+        if (canvasView.document.redo()) canvasView.notifyExternalEdit()
+    }
+
+    private fun toggleFocusMode(enable: Boolean) {
+        focusMode = enable
+        val vis = if (enable) View.GONE else View.VISIBLE
+        topBar.visibility = vis
+        topDivider.visibility = vis
+        leftRail.visibility = vis
+        railDivider.visibility = vis
+        focusExitBtn.visibility = if (enable) View.VISIBLE else View.GONE
+        canvasView.syncFastInk()
     }
 
     private fun syncRailVisuals() {
         val st = canvasView.toolState
+        val m = canvasView.mode
+        val drawing = m == EditorMode.DRAW && !st.eraserMode
         for ((brush, btn) in brushButtons) {
-            val selected = !st.eraserMode && st.brush == brush
-            btn.background = railSlotBg(selected)
-            btn.setImageDrawable(buildBrushBadge(brush, brushColors[brush] ?: PaletteColor.BLACK, selected))
+            val sel = drawing && st.brush == brush
+            val col = brushColors[brush] ?: PaletteColor.BLACK
+            val key = BrushVisualKey(brush, col, sel)
+            if (lastBrushKey[brush] != key) {
+                lastBrushKey[brush] = key
+                btn.isSelected = sel
+                btn.isActivated = sel
+                btn.setImageDrawable(cachedBrushDrawables.getOrPut(key) { buildBrushBadge(brush, col, sel) })
+            }
         }
-        eraserBtn.background = railSlotBg(st.eraserMode)
-        eraserBtn.setImageDrawable(buildEraserBadge(st.eraserMode))
+        eraserBtn.markActive(m == EditorMode.ERASER || st.eraserMode)
+        lassoBtn.markActive(m == EditorMode.LASSO)
+        shapeBtn.markActive(m == EditorMode.SHAPE)
+        textBtn.markActive(m == EditorMode.TEXT)
 
         PaletteColor.quickDefaults.forEachIndexed { idx, color ->
-            val btn = quickColorBtns[idx]
-            val selected = !st.eraserMode && st.color == color
-            btn.background = railSlotBg(selected)
-            btn.setImageDrawable(colorSwatch(color, dp(19)))
+            quickColorBtns[idx].markActive(!st.eraserMode && st.color == color)
         }
     }
 
     private fun syncHeaderButtons() {
         val doc = canvasView.document
         undoBtn.isEnabled = doc.canUndo
-        undoBtn.alpha = if (doc.canUndo) 1f else 0.38f
         redoBtn.isEnabled = doc.canRedo
-        redoBtn.alpha = if (doc.canRedo) 1f else 0.38f
-        layersBtn.text = "Layers (${doc.layers.size})"
-        paperBtn.text = if (canvasView.paperPattern == PaperPattern.NONE) "Paper" else canvasView.paperPattern.label
+        if (doc.layers.size > 1) {
+            layersBadge.text = doc.layers.size.toString()
+            layersBadge.visibility = View.VISIBLE
+        } else {
+            layersBadge.visibility = View.GONE
+        }
     }
 
-    private fun syncZoomLabel() {
-        zoomBtn.text = "${(canvasView.camera.scale * 100.0).roundToInt()}%"
+    private fun syncZoomHud() {
+        val pct = (canvasView.camera.scale * 100.0).roundToInt()
+        val deg = (((Math.toDegrees(canvasView.camera.angleRad).roundToInt()) % 360) + 360) % 360
+        zoomHudPill.text = if (deg == 0) "$pct%" else "$pct% · ${deg}°"
     }
 
-    // ── Overlays (Zero PopupWindows — Root OverlayHost Only!) ─────────────────
+    private fun syncSelectionBar() {
+        selectionBar.visibility = if (canvasView.hasSelection) View.VISIBLE else View.GONE
+    }
+
+    // ── Root Overlay Sheets (Zero PopupWindows -> Zero Crashes!) ──────────────
 
     private fun showBrushTuneOverlay() {
         val st = canvasView.toolState
@@ -346,97 +571,92 @@ class StudioActivity : Activity() {
             setPadding(dp(16), dp(14), dp(16), dp(14))
         }
 
-        // Unmistakable Brush Identity Header
+        // Brush Identity Header
         box.addView(TextView(this).apply {
             text = "${brush.displayName}  ·  ${brush.roleLabel}"
-            textSize = 16f
+            textSize = 15.5f
             typeface = Typeface.DEFAULT_BOLD
-            setTextColor(INK)
+            setTextColor(getColor(R.color.editor_ink))
         })
 
-        // Curved live squiggle preview card (mid-gray backdrop when White ink is selected!)
-        val previewView = android.widget.ImageView(this).apply {
-            scaleType = android.widget.ImageView.ScaleType.FIT_XY
+        // 3 Product-Sketching Quick Presets (tap to apply, long-press to save current)
+        box.addView(sectionHint("Quick presets (long-press to save)"))
+        val presetRow = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
+        val defaults = listOf(
+            Triple(ProductBrush.PENCIL, PaletteColor.GRAY_DARK, 0.8f),
+            Triple(ProductBrush.FINELINER, PaletteColor.BLACK, 1.0f),
+            Triple(ProductBrush.MARKER, PaletteColor.GRAY_LIGHT, 1.0f),
+        )
+        defaults.forEachIndexed { idx, (defB, defC, defS) ->
+            val pb = ProductBrush.decode(prefs.getInt("fav_${idx}_b", defB.wire))
+            val pc = PaletteColor.decode(prefs.getInt("fav_${idx}_c", defC.wire))
+            val ps = prefs.getFloat("fav_${idx}_s", defS)
+            val pill = chipButton(pb.shortLabel) {
+                brushColors[pb] = pc; brushScales[pb] = ps
+                canvasView.mode = EditorMode.DRAW
+                canvasView.toolState = canvasView.toolState.copy(brush = pb, color = pc, widthScale = ps, eraserMode = false)
+                syncRailVisuals()
+                overlayHost.dismiss()
+            }.apply {
+                textSize = 12f
+                compoundDrawablePadding = dp(5)
+                setCompoundDrawablesRelativeWithIntrinsicBounds(colorSwatch(pc, dp(10)), null, null, null)
+                setOnLongClickListener {
+                    prefs.edit().putInt("fav_${idx}_b", brush.wire).putInt("fav_${idx}_c", curColor.wire).putFloat("fav_${idx}_s", curScale).apply()
+                    Toast.makeText(this@StudioActivity, "Saved ${brush.displayName} to preset ${idx + 1}", Toast.LENGTH_SHORT).show()
+                    overlayHost.dismiss()
+                    true
+                }
+            }
+            presetRow.addView(pill, LinearLayout.LayoutParams(0, dp(34), 1f).apply { if (idx > 0) marginStart = dp(6) })
         }
-        val sizeLabel = TextView(this).apply {
-            textSize = 13f
-            setTextColor(MUTED)
-            setPadding(0, dp(10), 0, dp(4))
-        }
+        box.addView(presetRow, LinearLayout.LayoutParams(-1, -2).apply { bottomMargin = dp(8) })
+
+        val previewView = ImageView(this).apply { scaleType = ImageView.ScaleType.FIT_XY }
+        val sizeLabel = sectionHint("")
         fun refreshPreview() {
             val midPx = brush.widthAt(0.55f, curScale)
             sizeLabel.text = "Size: ${"%.1f".format(midPx)} px (${"%.1f".format(curScale)}×)"
             previewView.background = GradientDrawable().apply {
                 cornerRadius = dp(8).toFloat()
-                setColor(if (curColor == PaletteColor.WHITE) Color.rgb(208, 208, 208) else Color.WHITE)
-                setStroke(dp(1).coerceAtLeast(1), Color.rgb(180, 180, 180))
+                setColor(if (curColor == PaletteColor.WHITE) Color.rgb(206, 206, 206) else Color.WHITE)
+                setStroke(dp(1).coerceAtLeast(1), getColor(R.color.editor_divider))
             }
             previewView.setImageDrawable(SquigglePreviewDrawable(brush, curColor, curScale))
         }
         refreshPreview()
 
         box.addView(sizeLabel)
-        box.addView(previewView, LinearLayout.LayoutParams(-1, dp(52)).apply { bottomMargin = dp(6) })
+        box.addView(previewView, LinearLayout.LayoutParams(-1, dp(50)).apply { bottomMargin = dp(4) })
 
-        val sizeSlider = SeekBar(this).apply {
-            max = 26 // 0.4 .. 3.0 in 0.1 steps
-            progress = ((curScale - 0.4f) * 10f).roundToInt().coerceIn(0, 26)
-            setOnSeekBarChangeListener(object : SeekBar.OnSeekBarChangeListener {
-                override fun onProgressChanged(bar: SeekBar, value: Int, fromUser: Boolean) {
-                    curScale = (4 + value) / 10f
-                    refreshPreview()
-                    if (fromUser) {
-                        brushScales[brush] = curScale
-                        prefs.edit().putFloat("scale_${brush.wire}", curScale).apply()
-                        canvasView.toolState = canvasView.toolState.copy(widthScale = curScale)
-                    }
-                }
-                override fun onStartTrackingTouch(bar: SeekBar) = Unit
-                override fun onStopTrackingTouch(bar: SeekBar) = Unit
-            })
-        }
-        box.addView(sizeSlider, LinearLayout.LayoutParams(-1, dp(40)))
+        box.addView(einkSlider(max = 26, progress = ((curScale - 0.4f) * 10f).roundToInt().coerceIn(0, 26)) { v, fromUser ->
+            curScale = (4 + v) / 10f
+            refreshPreview()
+            if (fromUser) {
+                brushScales[brush] = curScale
+                prefs.edit().putFloat("scale_${brush.wire}", curScale).apply()
+                canvasView.toolState = canvasView.toolState.copy(widthScale = curScale)
+            }
+        }, LinearLayout.LayoutParams(-1, dp(40)))
 
-        // Smoothing slider
-        val smoothLabel = TextView(this).apply {
-            text = "Smoothing: ${(curSmooth * 100f).roundToInt()}%"
-            textSize = 13f
-            setTextColor(MUTED)
-            setPadding(0, dp(6), 0, dp(2))
-        }
+        val smoothLabel = sectionHint("Smoothing: ${(curSmooth * 100f).roundToInt()}%")
         box.addView(smoothLabel)
-        val smoothSlider = SeekBar(this).apply {
-            max = 10
-            progress = (curSmooth * 10f).roundToInt().coerceIn(0, 10)
-            setOnSeekBarChangeListener(object : SeekBar.OnSeekBarChangeListener {
-                override fun onProgressChanged(bar: SeekBar, value: Int, fromUser: Boolean) {
-                    curSmooth = value / 10f
-                    smoothLabel.text = "Smoothing: ${value * 10}%"
-                    if (fromUser) {
-                        brushSmooth[brush] = curSmooth
-                        prefs.edit().putFloat("smooth_${brush.wire}", curSmooth).apply()
-                        canvasView.toolState = canvasView.toolState.copy(smoothing = curSmooth)
-                    }
-                }
-                override fun onStartTrackingTouch(bar: SeekBar) = Unit
-                override fun onStopTrackingTouch(bar: SeekBar) = Unit
-            })
-        }
-        box.addView(smoothSlider, LinearLayout.LayoutParams(-1, dp(38)))
+        box.addView(einkSlider(max = 10, progress = (curSmooth * 10f).roundToInt().coerceIn(0, 10)) { v, fromUser ->
+            curSmooth = v / 10f
+            smoothLabel.text = "Smoothing: ${v * 10}%"
+            if (fromUser) {
+                brushSmooth[brush] = curSmooth
+                prefs.edit().putFloat("smooth_${brush.wire}", curSmooth).apply()
+                canvasView.toolState = canvasView.toolState.copy(smoothing = curSmooth)
+            }
+        }, LinearLayout.LayoutParams(-1, dp(38)))
 
-        // Pressure Feel pills
-        box.addView(TextView(this).apply {
-            text = "Pressure feel"
-            textSize = 13f
-            setTextColor(MUTED)
-            setPadding(0, dp(6), 0, dp(4))
-        })
+        box.addView(sectionHint("Pressure feel"))
         val feelRow = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
         val feelBtns = ArrayList<TextView>()
         fun refreshFeel() {
             PressureFeel.entries.forEachIndexed { i, f ->
-                feelBtns[i].background = pillBg(f == curFeel)
-                feelBtns[i].typeface = if (f == curFeel) Typeface.DEFAULT_BOLD else Typeface.DEFAULT
+                feelBtns[i].markActive(f == curFeel)
             }
         }
         PressureFeel.entries.forEachIndexed { idx, f ->
@@ -447,29 +667,22 @@ class StudioActivity : Activity() {
                 refreshFeel()
             }
             feelBtns.add(b)
-            feelRow.addView(b, LinearLayout.LayoutParams(0, dp(36), 1f).apply {
-                if (idx > 0) marginStart = dp(6)
-            })
+            feelRow.addView(b, LinearLayout.LayoutParams(0, dp(34), 1f).apply { if (idx > 0) marginStart = dp(6) })
         }
         refreshFeel()
-        box.addView(feelRow, LinearLayout.LayoutParams(-1, -2).apply { bottomMargin = dp(10) })
+        box.addView(feelRow, LinearLayout.LayoutParams(-1, -2).apply { bottomMargin = dp(8) })
 
-        // 13-Color Copic & Highlight Palette
-        val colorHeading = TextView(this).apply {
-            text = "Color: ${curColor.label}"
-            textSize = 13f
-            setTextColor(MUTED)
-            setPadding(0, dp(4), 0, dp(6))
-        }
+        val colorHeading = sectionHint("Color: ${curColor.label}")
         box.addView(colorHeading)
-        val rows = listOf(PaletteColor.grayscaleRow, PaletteColor.coolRow, PaletteColor.warmRow, PaletteColor.earthRow)
-        for (group in rows) {
+        for (group in listOf(PaletteColor.grayscaleRow, PaletteColor.coolRow, PaletteColor.warmRow, PaletteColor.earthRow)) {
             val row = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
             for (c in group) {
                 val sw = ImageButton(this).apply {
                     contentDescription = c.label
-                    scaleType = android.widget.ImageView.ScaleType.CENTER
-                    background = railSlotBg(c == curColor)
+                    setBackgroundResource(R.drawable.editor_action_background)
+                    stateListAnimator = null
+                    scaleType = ImageView.ScaleType.CENTER
+                    markActive(c == curColor)
                     setImageDrawable(colorSwatch(c, dp(22)))
                     setOnClickListener {
                         curColor = c
@@ -479,12 +692,135 @@ class StudioActivity : Activity() {
                         overlayHost.dismiss()
                     }
                 }
+                row.addView(sw, LinearLayout.LayoutParams(dp(48), dp(44)).apply { marginEnd = dp(6) })
+            }
+            box.addView(row, LinearLayout.LayoutParams(-1, -2).apply { bottomMargin = dp(3) })
+        }
+
+        val grav = (if (railOnRight) Gravity.END else Gravity.START) or Gravity.CENTER_VERTICAL
+        overlayHost.showCard(box, gravity = grav, maxWidthDp = 340, marginStartDp = if (railOnRight) 12 else 66, marginEndDp = if (railOnRight) 66 else 12)
+    }
+
+    private fun showShapePickerOverlay() {
+        val box = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(dp(14), dp(12), dp(14), dp(12))
+        }
+        box.addView(sheetTitle("Shape Tool"))
+        for (kind in ShapeKind.entries) {
+            val row = chipButton(kind.label) {
+                canvasView.shapeKind = kind
+                canvasView.mode = EditorMode.SHAPE
+                syncRailVisuals()
+                overlayHost.dismiss()
+            }.apply {
+                markActive(canvasView.shapeKind == kind)
+                gravity = Gravity.START or Gravity.CENTER_VERTICAL
+                setPadding(dp(14), dp(8), dp(14), dp(8))
+            }
+            box.addView(row, LinearLayout.LayoutParams(-1, dp(42)).apply { bottomMargin = dp(6) })
+        }
+        box.addView(chipButton(if (canvasView.angleSnap) "15° Angle snap: ON" else "15° Angle snap: OFF") {
+            canvasView.angleSnap = !canvasView.angleSnap
+            showShapePickerOverlay()
+        }.apply { markActive(canvasView.angleSnap) }, LinearLayout.LayoutParams(-1, dp(40)).apply { topMargin = dp(4) })
+
+        val grav = (if (railOnRight) Gravity.END else Gravity.START) or Gravity.CENTER_VERTICAL
+        overlayHost.showCard(box, gravity = grav, maxWidthDp = 240, marginStartDp = if (railOnRight) 12 else 66, marginEndDp = if (railOnRight) 66 else 12)
+    }
+
+    private fun showOverflowOverlay() {
+        val box = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(dp(14), dp(12), dp(14), dp(12))
+        }
+        box.addView(sheetTitle("Guides, Paper & Export"))
+
+        box.addView(sectionHint("Drafting guides"))
+        box.addView(menuRow("Floating Ruler", if (canvasView.ruler.visible) "Active" else "Off", canvasView.ruler.visible) {
+            canvasView.toggleRuler()
+            overlayHost.dismiss()
+        }, LinearLayout.LayoutParams(-1, dp(42)).apply { bottomMargin = dp(5) })
+
+        box.addView(menuRow("Symmetry Mirror", canvasView.symmetry.mode.label, canvasView.symmetry.active) {
+            showSymmetryOverlay()
+        }, LinearLayout.LayoutParams(-1, dp(42)).apply { bottomMargin = dp(5) })
+
+        box.addView(menuRow("Paper Tone & Grid", "${canvasView.toolState.paperTone.label} · ${canvasView.paperPattern.label}", false) {
+            showPaperOverlay()
+        }, LinearLayout.LayoutParams(-1, dp(42)).apply { bottomMargin = dp(8) })
+
+        box.addView(sectionHint("Export"))
+        val expRow = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
+        expRow.addView(chipButton("Export PNG") {
+            overlayHost.dismiss()
+            launchExport(REQ_EXPORT_PNG, "image/png", "${safeFileName()}.png")
+        }, LinearLayout.LayoutParams(0, dp(40), 1f).apply { marginEnd = dp(8) })
+        expRow.addView(chipButton("Export SVG") {
+            overlayHost.dismiss()
+            launchExport(REQ_EXPORT_SVG, "image/svg+xml", "${safeFileName()}.svg")
+        }, LinearLayout.LayoutParams(0, dp(40), 1f))
+        box.addView(expRow, LinearLayout.LayoutParams(-1, -2).apply { bottomMargin = dp(8) })
+
+        box.addView(sectionHint("Workspace"))
+        box.addView(menuRow("Canvas Rotation", if (canvasView.rotationLocked) "Locked" else "Two-finger spin", !canvasView.rotationLocked) {
+            canvasView.rotationLocked = !canvasView.rotationLocked
+            prefs.edit().putBoolean("rotation_locked", canvasView.rotationLocked).apply()
+            showOverflowOverlay()
+        }, LinearLayout.LayoutParams(-1, dp(42)).apply { bottomMargin = dp(5) })
+
+        box.addView(menuRow("Tool Rail Side", if (railOnRight) "Right" else "Left", false) {
+            railOnRight = !railOnRight
+            prefs.edit().putBoolean("rail_right", railOnRight).apply()
+            val stage = (0 until workspace.childCount).map { workspace.getChildAt(it) }
+                .first { it !== leftRail && it !== railDivider }
+            assembleWorkspace(stage)
+            overlayHost.dismiss()
+        }, LinearLayout.LayoutParams(-1, dp(42)))
+
+        overlayHost.showCard(box, gravity = Gravity.END or Gravity.TOP, maxWidthDp = 320, marginTopDp = 54, marginEndDp = 10)
+    }
+
+    private fun showSymmetryOverlay() {
+        val box = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(dp(14), dp(12), dp(14), dp(12))
+        }
+        box.addView(sheetTitle("Symmetry Mirror"))
+        for (m in SymmetryGuide.Mode.entries) {
+            box.addView(chipButton(m.label) {
+                canvasView.setSymmetryMode(m)
+                overlayHost.dismiss()
+            }.apply { markActive(canvasView.symmetry.mode == m) }, LinearLayout.LayoutParams(-1, dp(42)).apply { bottomMargin = dp(6) })
+        }
+        overlayHost.showCard(box, gravity = Gravity.END or Gravity.TOP, maxWidthDp = 260, marginTopDp = 54, marginEndDp = 10)
+    }
+
+    private fun showRecolorSelectionOverlay() {
+        val box = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(dp(14), dp(12), dp(14), dp(12))
+        }
+        box.addView(sheetTitle("Recolor Selection"))
+        for (group in listOf(PaletteColor.grayscaleRow, PaletteColor.coolRow, PaletteColor.warmRow, PaletteColor.earthRow)) {
+            val row = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
+            for (c in group) {
+                val sw = ImageButton(this).apply {
+                    setBackgroundResource(R.drawable.editor_action_background)
+                    stateListAnimator = null
+                    setImageDrawable(colorSwatch(c, dp(22)))
+                    setOnClickListener {
+                        if (canvasView.document.recolorObjects(canvasView.selectedIds.toSet(), c)) {
+                            canvasView.notifyExternalEdit()
+                        }
+                        overlayHost.dismiss()
+                    }
+                }
                 row.addView(sw, LinearLayout.LayoutParams(dp(48), dp(46)).apply { marginEnd = dp(6) })
             }
             box.addView(row, LinearLayout.LayoutParams(-1, -2).apply { bottomMargin = dp(4) })
         }
-
-        overlayHost.showCard(box, gravity = Gravity.START or Gravity.CENTER_VERTICAL, maxWidthDp = 340, marginStartDp = 66)
+        overlayHost.showCard(box, gravity = Gravity.TOP or Gravity.CENTER_HORIZONTAL, maxWidthDp = 250, marginTopDp = 64)
     }
 
     private fun showLayersOverlay() {
@@ -494,28 +830,19 @@ class StudioActivity : Activity() {
             setPadding(dp(14), dp(12), dp(14), dp(12))
         }
 
-        val header = LinearLayout(this).apply {
-            orientation = LinearLayout.HORIZONTAL
-            gravity = Gravity.CENTER_VERTICAL
-        }
-        header.addView(TextView(this).apply {
-            text = "Layers"
-            textSize = 16f
-            typeface = Typeface.DEFAULT_BOLD
-            setTextColor(INK)
-        }, LinearLayout.LayoutParams(0, -2, 1f))
-        header.addView(chipButton("Done") { overlayHost.dismiss() })
+        val header = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER_VERTICAL }
+        header.addView(sheetTitle("Layers"), LinearLayout.LayoutParams(0, -2, 1f))
+        header.addView(iconActionButton(R.drawable.ic_close, "Close") { overlayHost.dismiss() }, LinearLayout.LayoutParams(dp(38), dp(38)))
         box.addView(header, LinearLayout.LayoutParams(-1, -2).apply { bottomMargin = dp(8) })
 
-        // Layers top-to-bottom (highest Z first)
-        val stack = doc.layers.reversed()
-        for (layer in stack) {
+        for (layer in doc.layers.reversed()) {
             val isActive = layer.id == doc.activeLayerId
             val row = LinearLayout(this).apply {
                 orientation = LinearLayout.HORIZONTAL
                 gravity = Gravity.CENTER_VERTICAL
-                background = pillBg(isActive)
-                setPadding(dp(10), dp(6), dp(6), dp(6))
+                setBackgroundResource(R.drawable.editor_pill_background)
+                markActive(isActive)
+                setPadding(dp(10), dp(4), dp(4), dp(4))
                 setOnClickListener {
                     doc.selectLayer(layer.id)
                     canvasView.syncFastInk()
@@ -525,91 +852,42 @@ class StudioActivity : Activity() {
             val label = TextView(this).apply {
                 text = buildString {
                     append(layer.name)
-                    if (!layer.visible) append(" (hidden)")
-                    if (layer.locked) append(" [locked]")
                     if (layer.opacity < 0.99f) append(" · ${(layer.opacity * 100).roundToInt()}%")
                 }
                 textSize = 14f
                 typeface = if (isActive) Typeface.DEFAULT_BOLD else Typeface.DEFAULT
-                setTextColor(if (layer.visible) INK else MUTED)
+                setTextColor(getColor(if (layer.visible) R.color.editor_ink else R.color.editor_disabled))
             }
             row.addView(label, LinearLayout.LayoutParams(0, -2, 1f))
-
-            row.addView(chipButton(if (layer.visible) "Hide" else "Show") {
-                if (doc.setLayerVisible(layer.id, !layer.visible)) {
-                    canvasView.notifyExternalEdit()
-                    showLayersOverlay()
-                }
-            }.apply { textSize = 11.5f }, LinearLayout.LayoutParams(-2, dp(32)).apply { marginEnd = dp(4) })
-
-            row.addView(chipButton(if (layer.locked) "Unlock" else "Lock") {
-                if (doc.setLayerLocked(layer.id, !layer.locked)) {
-                    canvasView.notifyExternalEdit()
-                    showLayersOverlay()
-                }
-            }.apply { textSize = 11.5f }, LinearLayout.LayoutParams(-2, dp(32)).apply { marginEnd = dp(4) })
-
-            // In-root layer actions (NEVER uses a nested PopupWindow -> zero BadTokenException!)
-            row.addView(chipButton("⋮") { showLayerActionsOverlay(layer) }.apply {
-                textSize = 14f
-                setPadding(dp(10), dp(2), dp(10), dp(2))
-            }, LinearLayout.LayoutParams(-2, dp(32)))
-
+            row.addView(iconActionButton(if (layer.visible) R.drawable.ic_eye else R.drawable.ic_eye_off, "Visibility") {
+                if (doc.setLayerVisible(layer.id, !layer.visible)) { canvasView.notifyExternalEdit(); showLayersOverlay() }
+            }, LinearLayout.LayoutParams(dp(38), dp(38)))
+            row.addView(iconActionButton(if (layer.locked) R.drawable.ic_lock else R.drawable.ic_unlock, "Lock") {
+                if (doc.setLayerLocked(layer.id, !layer.locked)) { canvasView.notifyExternalEdit(); showLayersOverlay() }
+            }, LinearLayout.LayoutParams(dp(38), dp(38)))
+            row.addView(iconActionButton(R.drawable.ic_more, "Layer actions") { showLayerActionsOverlay(layer) }, LinearLayout.LayoutParams(dp(38), dp(38)))
             box.addView(row, LinearLayout.LayoutParams(-1, -2).apply { bottomMargin = dp(6) })
         }
 
-        // Active layer opacity slider
         val active = doc.activeLayer
-        val opLabel = TextView(this).apply {
-            text = "${active.name} opacity: ${(active.opacity * 100f).roundToInt()}%"
-            textSize = 13f
-            setTextColor(MUTED)
-            setPadding(0, dp(6), 0, dp(2))
-        }
+        val opLabel = sectionHint("${active.name} opacity: ${(active.opacity * 100f).roundToInt()}%")
         box.addView(opLabel)
-        val opSlider = SeekBar(this).apply {
-            max = 90
-            progress = ((active.opacity * 100f).roundToInt() - 10).coerceIn(0, 90)
-            isEnabled = !active.locked
-            setOnSeekBarChangeListener(object : SeekBar.OnSeekBarChangeListener {
-                override fun onProgressChanged(bar: SeekBar, value: Int, fromUser: Boolean) {
-                    val pct = 10 + value
-                    opLabel.text = "${active.name} opacity: $pct%"
-                    if (fromUser && doc.setLayerOpacity(active.id, pct / 100f)) {
-                        canvasView.notifyExternalEdit()
-                    }
-                }
-                override fun onStartTrackingTouch(bar: SeekBar) = Unit
-                override fun onStopTrackingTouch(bar: SeekBar) = Unit
-            })
-        }
-        box.addView(opSlider, LinearLayout.LayoutParams(-1, dp(38)).apply { bottomMargin = dp(8) })
+        box.addView(einkSlider(max = 90, progress = ((active.opacity * 100f).roundToInt() - 10).coerceIn(0, 90), enabled = !active.locked) { v, fromUser ->
+            val pct = 10 + v
+            opLabel.text = "${active.name} opacity: $pct%"
+            if (fromUser && doc.setLayerOpacity(active.id, pct / 100f)) canvasView.notifyExternalEdit()
+        }, LinearLayout.LayoutParams(-1, dp(38)).apply { bottomMargin = dp(8) })
 
-        // Footer: + New layer & 1-tap Clear layer
         val footer = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
-        val addBtn = chipButton("+ New layer") {
-            val nextNum = doc.layers.size + 1
-            if (doc.addLayer("Layer $nextNum") != null) {
-                canvasView.notifyExternalEdit()
-                showLayersOverlay()
-            }
-        }.apply {
-            isEnabled = doc.layers.size < Layer.LIMIT
-            typeface = Typeface.DEFAULT_BOLD
-        }
-        val clearBtn = chipButton("Clear layer") {
-            if (doc.clearLayer(active.id)) {
-                canvasView.notifyExternalEdit()
-                showLayersOverlay()
-            }
-        }.apply {
-            isEnabled = !active.locked
-        }
-        footer.addView(addBtn, LinearLayout.LayoutParams(0, dp(40), 1f).apply { marginEnd = dp(8) })
-        footer.addView(clearBtn, LinearLayout.LayoutParams(-2, dp(40)))
+        footer.addView(chipButton("+ New layer") {
+            if (doc.addLayer("Layer ${doc.layers.size + 1}") != null) { canvasView.notifyExternalEdit(); showLayersOverlay() }
+        }.apply { isEnabled = doc.layers.size < Layer.LIMIT; typeface = Typeface.DEFAULT_BOLD }, LinearLayout.LayoutParams(0, dp(42), 1f).apply { marginEnd = dp(8) })
+        footer.addView(chipButton("Clear layer") {
+            if (doc.clearLayer(active.id)) { canvasView.notifyExternalEdit(); showLayersOverlay() }
+        }.apply { isEnabled = !active.locked }, LinearLayout.LayoutParams(-2, dp(42)))
         box.addView(footer, LinearLayout.LayoutParams(-1, -2))
 
-        overlayHost.showCard(box, gravity = Gravity.END or Gravity.TOP, maxWidthDp = 370, marginTopDp = 54, marginEndDp = 10)
+        overlayHost.showCard(box, gravity = Gravity.END or Gravity.TOP, maxWidthDp = 360, marginTopDp = 54, marginEndDp = 10)
     }
 
     private fun showLayerActionsOverlay(layer: Layer) {
@@ -621,59 +899,28 @@ class StudioActivity : Activity() {
             orientation = LinearLayout.VERTICAL
             setPadding(dp(14), dp(12), dp(14), dp(12))
         }
-        val header = LinearLayout(this).apply {
-            orientation = LinearLayout.HORIZONTAL
-            gravity = Gravity.CENTER_VERTICAL
-        }
-        header.addView(chipButton("← Back") { showLayersOverlay() }, LinearLayout.LayoutParams(-2, dp(34)).apply { marginEnd = dp(10) })
-        header.addView(TextView(this).apply {
-            text = layer.name
-            textSize = 15.5f
-            typeface = Typeface.DEFAULT_BOLD
-            setTextColor(INK)
-        }, LinearLayout.LayoutParams(0, -2, 1f))
-        box.addView(header, LinearLayout.LayoutParams(-1, -2).apply { bottomMargin = dp(10) })
+        val header = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER_VERTICAL }
+        header.addView(iconActionButton(R.drawable.ic_back, "Back") { showLayersOverlay() }, LinearLayout.LayoutParams(dp(38), dp(38)).apply { marginEnd = dp(6) })
+        header.addView(sheetTitle(layer.name), LinearLayout.LayoutParams(0, -2, 1f))
+        box.addView(header, LinearLayout.LayoutParams(-1, -2).apply { bottomMargin = dp(8) })
 
-        fun actionRow(title: String, enabled: Boolean = true, onClick: () -> Unit) {
+        fun item(title: String, enabled: Boolean = true, onClick: () -> Unit) {
             val btn = chipButton(title) { onClick() }.apply {
-                isEnabled = enabled
-                alpha = if (enabled) 1f else 0.38f
+                isEnabled = enabled; alpha = if (enabled) 1f else 0.38f
                 gravity = Gravity.START or Gravity.CENTER_VERTICAL
-                setPadding(dp(14), dp(10), dp(14), dp(10))
+                setPadding(dp(14), dp(8), dp(14), dp(8))
             }
             box.addView(btn, LinearLayout.LayoutParams(-1, dp(42)).apply { bottomMargin = dp(6) })
         }
+        item("Clear layer", !layer.locked) { if (doc.clearLayer(layer.id)) canvasView.notifyExternalEdit(); showLayersOverlay() }
+        item("Duplicate layer", doc.layers.size < Layer.LIMIT) { if (doc.duplicateLayer(layer.id) != null) canvasView.notifyExternalEdit(); showLayersOverlay() }
+        item("Merge down", idx > 0 && !layer.locked && !doc.layers[idx - 1].locked) { if (doc.mergeLayerDown(layer.id)) canvasView.notifyExternalEdit(); showLayersOverlay() }
+        item("Move up", idx < doc.layers.lastIndex) { if (doc.moveLayer(layer.id, +1)) canvasView.notifyExternalEdit(); showLayersOverlay() }
+        item("Move down", idx > 0) { if (doc.moveLayer(layer.id, -1)) canvasView.notifyExternalEdit(); showLayersOverlay() }
+        item("Rename layer") { showPromptOverlay("Rename layer", layer.name) { n -> if (doc.renameLayer(layer.id, n)) canvasView.notifyExternalEdit(); showLayersOverlay() } }
+        item("Delete layer", !layer.locked && doc.layers.size > 1) { if (doc.deleteLayer(layer.id)) canvasView.notifyExternalEdit(); showLayersOverlay() }
 
-        actionRow("Clear layer", enabled = !layer.locked) {
-            if (doc.clearLayer(layer.id)) canvasView.notifyExternalEdit()
-            showLayersOverlay()
-        }
-        actionRow("Duplicate layer", enabled = doc.layers.size < Layer.LIMIT) {
-            if (doc.duplicateLayer(layer.id) != null) canvasView.notifyExternalEdit()
-            showLayersOverlay()
-        }
-        actionRow("Merge down", enabled = idx > 0 && !layer.locked && !doc.layers[idx - 1].locked) {
-            if (doc.mergeLayerDown(layer.id)) canvasView.notifyExternalEdit()
-            showLayersOverlay()
-        }
-        actionRow("Move up", enabled = idx < doc.layers.lastIndex) {
-            if (doc.moveLayer(layer.id, +1)) canvasView.notifyExternalEdit()
-            showLayersOverlay()
-        }
-        actionRow("Move down", enabled = idx > 0) {
-            if (doc.moveLayer(layer.id, -1)) canvasView.notifyExternalEdit()
-            showLayersOverlay()
-        }
-        actionRow("Rename layer") { showPromptOverlay("Rename layer", layer.name) { newName ->
-            if (doc.renameLayer(layer.id, newName)) canvasView.notifyExternalEdit()
-            showLayersOverlay()
-        } }
-        actionRow("Delete layer", enabled = !layer.locked && doc.layers.size > 1) {
-            if (doc.deleteLayer(layer.id)) canvasView.notifyExternalEdit()
-            showLayersOverlay()
-        }
-
-        overlayHost.showCard(box, gravity = Gravity.END or Gravity.TOP, maxWidthDp = 300, marginTopDp = 54, marginEndDp = 10)
+        overlayHost.showCard(box, gravity = Gravity.END or Gravity.TOP, maxWidthDp = 290, marginTopDp = 54, marginEndDp = 10)
     }
 
     private fun showPaperOverlay() {
@@ -681,53 +928,25 @@ class StudioActivity : Activity() {
             orientation = LinearLayout.VERTICAL
             setPadding(dp(14), dp(12), dp(14), dp(12))
         }
-        box.addView(TextView(this).apply {
-            text = "Paper Tone & Drafting Grid"
-            textSize = 15.5f
-            typeface = Typeface.DEFAULT_BOLD
-            setTextColor(INK)
-            setPadding(0, 0, 0, dp(8))
-        })
-
-        box.addView(TextView(this).apply {
-            text = "Surface tone"
-            textSize = 13f
-            setTextColor(MUTED)
-            setPadding(0, 0, 0, dp(6))
-        })
+        box.addView(sheetTitle("Paper Tone & Drafting Grid"))
+        box.addView(sectionHint("Surface tone"))
         val curTone = canvasView.toolState.paperTone
         for (tone in PaperTone.entries) {
-            val btn = chipButton(tone.label) {
+            box.addView(chipButton(tone.label) {
                 prefs.edit().putInt("paper_tone", tone.wire).apply()
                 canvasView.toolState = canvasView.toolState.copy(paperTone = tone)
                 overlayHost.dismiss()
-            }.apply {
-                background = pillBg(tone == curTone)
-                typeface = if (tone == curTone) Typeface.DEFAULT_BOLD else Typeface.DEFAULT
-            }
-            box.addView(btn, LinearLayout.LayoutParams(-1, dp(40)).apply { bottomMargin = dp(6) })
+            }.apply { markActive(tone == curTone) }, LinearLayout.LayoutParams(-1, dp(40)).apply { bottomMargin = dp(5) })
         }
-
-        box.addView(TextView(this).apply {
-            text = "Drafting grid"
-            textSize = 13f
-            setTextColor(MUTED)
-            setPadding(0, dp(6), 0, dp(6))
-        })
+        box.addView(sectionHint("Drafting pattern"))
         val curPat = canvasView.paperPattern
         for (pat in PaperPattern.entries) {
-            val btn = chipButton(pat.label) {
+            box.addView(chipButton(pat.label) {
                 prefs.edit().putInt("paper_pattern", pat.wire).apply()
                 canvasView.paperPattern = pat
-                syncHeaderButtons()
                 overlayHost.dismiss()
-            }.apply {
-                background = pillBg(pat == curPat)
-                typeface = if (pat == curPat) Typeface.DEFAULT_BOLD else Typeface.DEFAULT
-            }
-            box.addView(btn, LinearLayout.LayoutParams(-1, dp(40)).apply { bottomMargin = dp(6) })
+            }.apply { markActive(pat == curPat) }, LinearLayout.LayoutParams(-1, dp(40)).apply { bottomMargin = dp(5) })
         }
-
         overlayHost.showCard(box, gravity = Gravity.END or Gravity.TOP, maxWidthDp = 280, marginTopDp = 54, marginEndDp = 10)
     }
 
@@ -738,21 +957,11 @@ class StudioActivity : Activity() {
             orientation = LinearLayout.VERTICAL
             setPadding(dp(14), dp(12), dp(14), dp(12))
         }
-
-        val header = LinearLayout(this).apply {
-            orientation = LinearLayout.HORIZONTAL
-            gravity = Gravity.CENTER_VERTICAL
-        }
-        header.addView(TextView(this).apply {
-            text = "Notebooks"
-            textSize = 16f
-            typeface = Typeface.DEFAULT_BOLD
-            setTextColor(INK)
-        }, LinearLayout.LayoutParams(0, -2, 1f))
-        header.addView(chipButton("+ New") {
+        val header = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER_VERTICAL }
+        header.addView(sheetTitle("Sketchbook"), LinearLayout.LayoutParams(0, -2, 1f))
+        header.addView(chipButton("+ New sketch") {
             showPromptOverlay("New sketch", "Product Study ${list.size + 1}") { name ->
-                val created = store.createNotebook(name)
-                openNotebook(created)
+                openNotebook(store.createNotebook(name))
                 overlayHost.dismiss()
             }
         }.apply { typeface = Typeface.DEFAULT_BOLD })
@@ -763,31 +972,34 @@ class StudioActivity : Activity() {
             val row = LinearLayout(this).apply {
                 orientation = LinearLayout.HORIZONTAL
                 gravity = Gravity.CENTER_VERTICAL
-                background = pillBg(active)
-                setPadding(dp(10), dp(8), dp(6), dp(8))
-                setOnClickListener {
-                    openNotebook(nb)
-                    overlayHost.dismiss()
-                }
+                setBackgroundResource(R.drawable.editor_pill_background)
+                markActive(active)
+                setPadding(dp(12), dp(8), dp(6), dp(8))
+                setOnClickListener { openNotebook(nb); overlayHost.dismiss() }
             }
             row.addView(TextView(this).apply {
-                text = "${nb.title}  (${nb.strokeCount} strokes)"
+                text = "${nb.title}  (${nb.strokeCount})"
                 textSize = 14f
                 typeface = if (active) Typeface.DEFAULT_BOLD else Typeface.DEFAULT
-                setTextColor(INK)
+                setTextColor(getColor(R.color.editor_ink))
             }, LinearLayout.LayoutParams(0, -2, 1f))
-
+            row.addView(iconActionButton(R.drawable.ic_edit, "Rename") {
+                showPromptOverlay("Rename sketch", nb.title) { newName ->
+                    store.renameNotebook(nb.id, newName)
+                    if (active) { currentNotebook = nb.copy(title = newName); titleButton.text = newName }
+                    showNotebooksOverlay()
+                }
+            }, LinearLayout.LayoutParams(dp(36), dp(36)))
             if (list.size > 1) {
-                row.addView(chipButton("Del") {
+                row.addView(iconActionButton(R.drawable.ic_trash, "Delete") {
                     store.deleteNotebook(nb.id)
                     if (active) openLastOrCreateNotebook()
                     showNotebooksOverlay()
-                }.apply { textSize = 11.5f }, LinearLayout.LayoutParams(-2, dp(32)))
+                }, LinearLayout.LayoutParams(dp(36), dp(36)))
             }
             box.addView(row, LinearLayout.LayoutParams(-1, -2).apply { bottomMargin = dp(6) })
         }
-
-        overlayHost.showCard(box, gravity = Gravity.START or Gravity.TOP, maxWidthDp = 350, marginStartDp = 10, marginTopDp = 54)
+        overlayHost.showCard(box, gravity = Gravity.START or Gravity.TOP, maxWidthDp = 360, marginStartDp = 10, marginTopDp = 54)
     }
 
     private fun showPromptOverlay(title: String, initial: String, onAccept: (String) -> Unit) {
@@ -795,35 +1007,62 @@ class StudioActivity : Activity() {
             orientation = LinearLayout.VERTICAL
             setPadding(dp(16), dp(14), dp(16), dp(14))
         }
-        box.addView(TextView(this).apply {
-            text = title
-            textSize = 15.5f
-            typeface = Typeface.DEFAULT_BOLD
-            setTextColor(INK)
-            setPadding(0, 0, 0, dp(8))
-        })
+        box.addView(sheetTitle(title))
         val input = EditText(this).apply {
-            setText(initial)
-            setSelection(initial.length)
+            setText(initial); setSelection(initial.length)
             inputType = InputType.TYPE_CLASS_TEXT
-            setTextColor(INK)
-            background = pillBg(false)
-            setPadding(dp(10), dp(8), dp(10), dp(8))
+            setTextColor(getColor(R.color.editor_ink))
+            setBackgroundResource(R.drawable.eink_input_background)
+            setPadding(dp(12), dp(8), dp(12), dp(8))
         }
-        box.addView(input, LinearLayout.LayoutParams(-1, dp(44)).apply { bottomMargin = dp(10) })
-
+        box.addView(input, LinearLayout.LayoutParams(-1, dp(44)).apply { topMargin = dp(8); bottomMargin = dp(12) })
         val row = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
-        row.addView(chipButton("Cancel") { overlayHost.dismiss() }, LinearLayout.LayoutParams(0, dp(40), 1f).apply { marginEnd = dp(8) })
+        row.addView(chipButton("Cancel") { overlayHost.dismiss() }, LinearLayout.LayoutParams(0, dp(42), 1f).apply { marginEnd = dp(8) })
         row.addView(chipButton("Save") {
             val clean = input.text.toString().trim()
             if (clean.isNotEmpty()) onAccept(clean)
-        }.apply { typeface = Typeface.DEFAULT_BOLD }, LinearLayout.LayoutParams(0, dp(40), 1f))
+        }.apply { typeface = Typeface.DEFAULT_BOLD }, LinearLayout.LayoutParams(0, dp(42), 1f))
         box.addView(row, LinearLayout.LayoutParams(-1, -2))
-
         overlayHost.showCard(box, gravity = Gravity.CENTER, maxWidthDp = 320)
     }
 
-    // ── Notebook Persistence ──────────────────────────────────────────────────
+    // ── Export & Persistence ──────────────────────────────────────────────────
+
+    private fun safeFileName(): String =
+        (currentNotebook?.title ?: "sketch").replace(Regex("[^A-Za-z0-9._-]+"), "-").trim('-').ifEmpty { "sketch" }
+
+    private fun launchExport(req: Int, mime: String, fileName: String) {
+        val intent = Intent(Intent.ACTION_CREATE_DOCUMENT).apply {
+            addCategory(Intent.CATEGORY_OPENABLE)
+            type = mime
+            putExtra(Intent.EXTRA_TITLE, fileName)
+        }
+        @Suppress("DEPRECATION")
+        startActivityForResult(intent, req)
+    }
+
+    private fun exportPng(uri: Uri) {
+        runCatching {
+            val bmp = canvasView.renderExportBitmap()
+            try {
+                contentResolver.openOutputStream(uri)?.use { out ->
+                    bmp.compress(Bitmap.CompressFormat.PNG, 100, out)
+                }
+            } finally { bmp.recycle() }
+            Toast.makeText(this, "Exported PNG", Toast.LENGTH_SHORT).show()
+        }.onFailure { Toast.makeText(this, "PNG export failed", Toast.LENGTH_SHORT).show() }
+    }
+
+    private fun exportSvg(uri: Uri) {
+        runCatching {
+            contentResolver.openOutputStream(uri)?.use { out ->
+                OutputStreamWriter(out, Charsets.UTF_8).use { w ->
+                    V2SvgExport.write(canvasView.document.snapshot(), canvasView.toolState.paperTone, w)
+                }
+            }
+            Toast.makeText(this, "Exported SVG", Toast.LENGTH_SHORT).show()
+        }.onFailure { Toast.makeText(this, "SVG export failed", Toast.LENGTH_SHORT).show() }
+    }
 
     private fun openLastOrCreateNotebook() {
         val list = store.listNotebooks()
@@ -844,9 +1083,7 @@ class StudioActivity : Activity() {
     private fun scheduleAutosave() {
         val id = currentNotebook?.id ?: return
         val snap = canvasView.document.snapshot()
-        saveExecutor.execute {
-            runCatching { store.saveSnapshot(id, snap) }
-        }
+        saveExecutor.execute { runCatching { store.saveSnapshot(id, snap) } }
     }
 
     private fun flushSaveSync() {
@@ -855,174 +1092,133 @@ class StudioActivity : Activity() {
         runCatching { store.saveSnapshot(id, snap) }
     }
 
-    // ── E Ink Vector Badges & UI Helpers ──────────────────────────────────────
+    // ── Polished E Ink Component Helpers ──────────────────────────────────────
+
+    private fun View.markActive(active: Boolean) {
+        isSelected = active
+        isActivated = active
+    }
+
+    private fun LinearLayout.LayoutParams.marginHorizontal(px: Int) {
+        marginStart = px; marginEnd = px
+    }
+
+    private fun iconActionButton(iconRes: Int, desc: String, onClick: () -> Unit): ImageButton = ImageButton(this).apply {
+        setImageResource(iconRes)
+        imageTintList = getColorStateList(R.color.editor_icon)
+        contentDescription = desc
+        tooltipText = desc
+        setBackgroundResource(R.drawable.editor_action_background)
+        stateListAnimator = null
+        scaleType = ImageView.ScaleType.CENTER
+        setPadding(0, 0, 0, 0)
+        setOnClickListener { onClick() }
+    }
+
+    private fun railToolButton(iconRes: Int, desc: String, onClick: () -> Unit): ImageButton = iconActionButton(iconRes, desc, onClick)
 
     private fun chipButton(label: String, onClick: () -> Unit): TextView = TextView(this).apply {
         text = label
         textSize = 13f
-        setTextColor(INK)
+        setTextColor(getColor(R.color.editor_ink))
         gravity = Gravity.CENTER
-        background = pillBg(false)
-        setPadding(dp(10), dp(4), dp(10), dp(4))
+        setBackgroundResource(R.drawable.editor_pill_background)
+        setPadding(dp(12), dp(6), dp(12), dp(6))
         setOnClickListener { onClick() }
     }
 
-    private fun pillBg(selected: Boolean): GradientDrawable = GradientDrawable().apply {
-        shape = GradientDrawable.RECTANGLE
-        cornerRadius = dp(7).toFloat()
-        setColor(if (selected) Color.rgb(232, 232, 232) else Color.WHITE)
-        setStroke(dp(if (selected) 2f else 1f).coerceAtLeast(1), if (selected) INK else Color.rgb(175, 175, 175))
+    private fun menuRow(title: String, detail: String, active: Boolean, onClick: () -> Unit): View = LinearLayout(this).apply {
+        orientation = LinearLayout.HORIZONTAL
+        gravity = Gravity.CENTER_VERTICAL
+        setBackgroundResource(R.drawable.editor_pill_background)
+        markActive(active)
+        setPadding(dp(12), dp(6), dp(12), dp(6))
+        addView(TextView(this@StudioActivity).apply {
+            text = title; textSize = 13.5f; setTextColor(getColor(R.color.editor_ink))
+            typeface = if (active) Typeface.DEFAULT_BOLD else Typeface.DEFAULT
+        }, LinearLayout.LayoutParams(0, -2, 1f))
+        addView(TextView(this@StudioActivity).apply {
+            text = detail; textSize = 12f; setTextColor(getColor(R.color.editor_disabled))
+        })
+        setOnClickListener { onClick() }
     }
 
-    private fun railSlotBg(selected: Boolean): GradientDrawable = GradientDrawable().apply {
-        shape = GradientDrawable.RECTANGLE
-        cornerRadius = dp(8).toFloat()
-        setColor(if (selected) Color.rgb(230, 230, 230) else Color.TRANSPARENT)
-        if (selected) setStroke(dp(2f).coerceAtLeast(2), INK)
+    private fun sheetTitle(text: String): TextView = TextView(this).apply {
+        this.text = text; textSize = 16f; typeface = Typeface.DEFAULT_BOLD
+        setTextColor(getColor(R.color.editor_ink))
     }
 
-    private fun divider(horizontal: Boolean): View = View(this).apply {
-        setBackgroundColor(Color.rgb(210, 210, 210))
+    private fun sectionHint(text: String): TextView = TextView(this).apply {
+        this.text = text; textSize = 12f; setTextColor(getColor(R.color.editor_disabled))
+        setPadding(0, dp(6), 0, dp(3))
     }
+
+    private fun einkSlider(max: Int, progress: Int, enabled: Boolean = true, onChange: (Int, Boolean) -> Unit): SeekBar = SeekBar(this).apply {
+        this.max = max; this.progress = progress; isEnabled = enabled
+        progressDrawable = getDrawable(R.drawable.eink_slider_track)
+        thumb = getDrawable(R.drawable.eink_slider_thumb)
+        thumbOffset = dp(10)
+        splitTrack = false
+        setOnSeekBarChangeListener(object : SeekBar.OnSeekBarChangeListener {
+            override fun onProgressChanged(bar: SeekBar, value: Int, fromUser: Boolean) = onChange(value, fromUser)
+            override fun onStartTrackingTouch(bar: SeekBar) = Unit
+            override fun onStopTrackingTouch(bar: SeekBar) = Unit
+        })
+    }
+
+    private fun ContextCompatPill(selected: Boolean): GradientDrawable = GradientDrawable().apply {
+        shape = GradientDrawable.RECTANGLE
+        cornerRadius = dp(9).toFloat()
+        setColor(getColor(if (selected) R.color.editor_active_fill else R.color.editor_paper))
+        setStroke(dp(1.2f).coerceAtLeast(1), getColor(R.color.editor_ink))
+    }
+
+    private fun divider(): View = View(this).apply { setBackgroundColor(getColor(R.color.editor_divider)) }
+    private fun vSep(): View = View(this).apply { setBackgroundColor(getColor(R.color.editor_divider)) }
 
     private fun colorSwatch(color: PaletteColor, sizePx: Int): Drawable = GradientDrawable().apply {
         shape = GradientDrawable.OVAL
         setSize(sizePx, sizePx)
         setColor(color.argb)
-        setStroke(dp(1.2f).coerceAtLeast(1), INK)
+        setStroke(dp(1.2f).coerceAtLeast(1), getColor(R.color.editor_ink))
     }
 
     private fun buildBrushBadge(brush: ProductBrush, color: PaletteColor, selected: Boolean): Drawable {
+        val iconRes = when (brush) {
+            ProductBrush.PENCIL -> R.drawable.ic_pencil
+            ProductBrush.FINELINER -> R.drawable.ic_fineliner
+            ProductBrush.CONTOUR -> R.drawable.ic_pen
+            ProductBrush.MARKER -> R.drawable.ic_highlighter
+            ProductBrush.BRUSH -> R.drawable.ic_brush
+        }
+        val base = getDrawable(iconRes)!!.mutate()
+        val ink = getColor(R.color.editor_ink)
+        base.setTint(ink)
         val d = resources.displayMetrics.density
         val textPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-            this.color = INK
-            textSize = 8.5f * d
-            textAlign = Paint.Align.CENTER
-            isFakeBoldText = selected
-        }
-        val strokeP = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-            style = Paint.Style.STROKE
-            strokeWidth = 1.6f * d
-            strokeCap = Paint.Cap.ROUND
-            strokeJoin = Paint.Join.ROUND
-            this.color = INK
-        }
-        val fillP = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-            style = Paint.Style.FILL
-            this.color = INK
+            this.color = ink; textSize = 8.5f * d; textAlign = Paint.Align.CENTER; isFakeBoldText = selected
         }
         val dotFill = Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.FILL; this.color = color.argb }
         val dotRing = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-            style = Paint.Style.STROKE
-            strokeWidth = 1.2f * d
-            this.color = if (color == PaletteColor.WHITE) INK else Color.WHITE
+            style = Paint.Style.STROKE; strokeWidth = 1.2f * d
+            this.color = if (color == PaletteColor.WHITE) ink else Color.WHITE
         }
+        val iconSize = dp(21)
         return object : Drawable() {
-            override fun getIntrinsicWidth(): Int = dp(48)
-            override fun getIntrinsicHeight(): Int = dp(46)
-            override fun draw(canvas: Canvas) {
-                val b = bounds
-                val cx = b.exactCenterX()
-                val top = b.top + 4f * d
-                val s = 18f * d
-                val x0 = cx - s * 0.5f
-                val p = Path()
-                when (brush) {
-                    ProductBrush.PENCIL -> {
-                        // Sharpened hexagonal graphite pencil
-                        p.moveTo(cx, top)
-                        p.lineTo(cx + 4.5f * d, top + 6f * d)
-                        p.lineTo(cx + 4.5f * d, top + s)
-                        p.lineTo(cx - 4.5f * d, top + s)
-                        p.lineTo(cx - 4.5f * d, top + 6f * d)
-                        p.close()
-                        canvas.drawPath(p, strokeP)
-                        val tip = Path().apply {
-                            moveTo(cx, top); lineTo(cx + 2f * d, top + 3.2f * d); lineTo(cx - 2f * d, top + 3.2f * d); close()
-                        }
-                        canvas.drawPath(tip, fillP)
-                    }
-                    ProductBrush.FINELINER -> {
-                        // Needle-tip Micron
-                        canvas.drawLine(cx, top, cx, top + 4.5f * d, strokeP)
-                        canvas.drawRect(cx - 1.8f * d, top + 4.5f * d, cx + 1.8f * d, top + 8f * d, strokeP)
-                        canvas.drawRect(cx - 4f * d, top + 8f * d, cx + 4f * d, top + s, strokeP)
-                    }
-                    ProductBrush.CONTOUR -> {
-                        // Bold tapered contour nib
-                        val nib = Path().apply {
-                            moveTo(cx, top)
-                            quadTo(cx + 4f * d, top + 3.5f * d, cx + 3.5f * d, top + 7f * d)
-                            lineTo(cx - 3.5f * d, top + 7f * d)
-                            quadTo(cx - 4f * d, top + 3.5f * d, cx, top)
-                            close()
-                        }
-                        canvas.drawPath(nib, fillP)
-                        canvas.drawRect(cx - 4.5f * d, top + 7.5f * d, cx + 4.5f * d, top + s, strokeP)
-                    }
-                    ProductBrush.MARKER -> {
-                        // Iconic Copic angled chisel tip
-                        val chisel = Path().apply {
-                            moveTo(cx - 4.5f * d, top + 5.5f * d)
-                            lineTo(cx + 4.5f * d, top + 1f * d)
-                            lineTo(cx + 4.5f * d, top + 8f * d)
-                            lineTo(cx - 4.5f * d, top + 8f * d)
-                            close()
-                        }
-                        canvas.drawPath(chisel, strokeP)
-                        canvas.drawRect(cx - 5.5f * d, top + 8f * d, cx + 5.5f * d, top + s, strokeP)
-                    }
-                    ProductBrush.BRUSH -> {
-                        // Sweeping pointed ink brush
-                        val bristle = Path().apply {
-                            moveTo(cx + 1f * d, top)
-                            cubicTo(cx - 4f * d, top + 3f * d, cx - 4f * d, top + 9f * d, cx, top + 10.5f * d)
-                            cubicTo(cx + 4.5f * d, top + 9.5f * d, cx + 3.5f * d, top + 4f * d, cx + 1f * d, top)
-                            close()
-                        }
-                        canvas.drawPath(bristle, fillP)
-                        canvas.drawRect(cx - 3.2f * d, top + 10.5f * d, cx + 3.2f * d, top + s, strokeP)
-                    }
-                }
-                // Color badge dot in top-right
-                canvas.drawCircle(x0 + s + 1.5f * d, top + 3.5f * d, 3.6f * d, dotFill)
-                canvas.drawCircle(x0 + s + 1.5f * d, top + 3.5f * d, 3.6f * d, dotRing)
-                // Crisp micro-label
-                canvas.drawText(brush.shortLabel, cx, b.bottom - 3.5f * d, textPaint)
-            }
-            override fun setAlpha(alpha: Int) = Unit
-            override fun setColorFilter(cf: ColorFilter?) = Unit
-            @Deprecated("Deprecated in Java")
-            override fun getOpacity(): Int = PixelFormat.TRANSLUCENT
-        }
-    }
-
-    private fun buildEraserBadge(selected: Boolean): Drawable {
-        val d = resources.displayMetrics.density
-        val strokeP = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-            style = Paint.Style.STROKE; strokeWidth = 1.6f * d; color = INK; strokeJoin = Paint.Join.ROUND
-        }
-        val textPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-            color = INK; textSize = 8.5f * d; textAlign = Paint.Align.CENTER; isFakeBoldText = selected
-        }
-        return object : Drawable() {
-            override fun getIntrinsicWidth(): Int = dp(48)
+            override fun getIntrinsicWidth(): Int = dp(46)
             override fun getIntrinsicHeight(): Int = dp(42)
             override fun draw(canvas: Canvas) {
-                val b = bounds; val cx = b.exactCenterX(); val top = b.top + 5f * d
-                val p = Path().apply {
-                    moveTo(cx - 2f * d, top)
-                    lineTo(cx + 7f * d, top + 6f * d)
-                    lineTo(cx + 1f * d, top + 14f * d)
-                    lineTo(cx - 6f * d, top + 14f * d)
-                    lineTo(cx - 8f * d, top + 8f * d)
-                    close()
-                }
-                canvas.drawPath(p, strokeP)
-                canvas.drawText("Erase", cx, b.bottom - 3f * d, textPaint)
+                val b = bounds; val cx = b.exactCenterX()
+                val left = (cx - iconSize * 0.5f).toInt()
+                val top = b.top + dp(3)
+                base.setBounds(left, top, left + iconSize, top + iconSize)
+                base.draw(canvas)
+                canvas.drawCircle(left + iconSize + 1f * d, top + 4f * d, 3.5f * d, dotFill)
+                canvas.drawCircle(left + iconSize + 1f * d, top + 4f * d, 3.5f * d, dotRing)
+                canvas.drawText(brush.shortLabel, cx, b.bottom - 3f * d, textPaint)
             }
-            override fun setAlpha(alpha: Int) = Unit
-            override fun setColorFilter(cf: ColorFilter?) = Unit
+            override fun setAlpha(alpha: Int) { base.alpha = alpha }
+            override fun setColorFilter(cf: ColorFilter?) { base.colorFilter = cf }
             @Deprecated("Deprecated in Java")
             override fun getOpacity(): Int = PixelFormat.TRANSLUCENT
         }
@@ -1044,8 +1240,7 @@ class StudioActivity : Activity() {
             val b = bounds
             if (b.width() <= 0 || b.height() <= 0) return
             val padX = 16f * d
-            val x0 = b.left + padX; val x1 = b.right - padX
-            val cy = b.exactCenterY()
+            val x0 = b.left + padX; val x1 = b.right - padX; val cy = b.exactCenterY()
             val amp = minOf(10f * d, b.height() * 0.25f)
             val maxW = (b.height() - 10f * d).coerceAtLeast(2f)
             val steps = 28
@@ -1077,7 +1272,7 @@ class StudioActivity : Activity() {
     private fun dp(v: Float): Int = (v * resources.displayMetrics.density).roundToInt()
 
     companion object {
-        private val INK = Color.rgb(20, 20, 20)
-        private val MUTED = Color.rgb(98, 98, 98)
+        private const val REQ_EXPORT_PNG = 101
+        private const val REQ_EXPORT_SVG = 102
     }
 }

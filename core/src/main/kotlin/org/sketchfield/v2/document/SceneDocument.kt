@@ -72,6 +72,7 @@ sealed interface CanvasObject {
     fun withLayer(newLayerId: Long): CanvasObject
     fun withId(newId: Long): CanvasObject
     fun translated(dx: Double, dy: Double): CanvasObject
+    fun transformed(dx: Double, dy: Double, pivotX: Double, pivotY: Double, scale: Double, angleRad: Double): CanvasObject
 }
 
 class StrokeObject(
@@ -90,8 +91,15 @@ class StrokeObject(
     override fun withId(newId: Long): StrokeObject =
         StrokeObject(newId, layerId, brush, color, widthScale, samples)
 
+    fun withColor(newColor: PaletteColor): StrokeObject =
+        StrokeObject(id, layerId, brush, newColor, widthScale, samples)
+
     override fun translated(dx: Double, dy: Double): StrokeObject =
         StrokeObject(id, layerId, brush, color, widthScale, samples.translated(dx, dy))
+
+    override fun transformed(dx: Double, dy: Double, pivotX: Double, pivotY: Double, scale: Double, angleRad: Double): StrokeObject =
+        StrokeObject(id, layerId, brush, color, (widthScale * scale.toFloat()).coerceIn(0.25f, 6f),
+            samples.transformed(dx, dy, pivotX, pivotY, scale, angleRad))
 
     fun hitTest(wx: Double, wy: Double, tolerance: Double): Boolean {
         val pad = tolerance + brush.maxRadius(widthScale)
@@ -122,6 +130,15 @@ data class TextObject(
     override fun withLayer(newLayerId: Long): TextObject = copy(layerId = newLayerId)
     override fun withId(newId: Long): TextObject = copy(id = newId)
     override fun translated(dx: Double, dy: Double): TextObject = copy(x = x + dx, y = y + dy)
+    override fun transformed(dx: Double, dy: Double, pivotX: Double, pivotY: Double, scale: Double, angleRad: Double): TextObject {
+        val c = kotlin.math.cos(angleRad); val s = kotlin.math.sin(angleRad)
+        val rx = (x - pivotX) * scale; val ry = (y - pivotY) * scale
+        return copy(
+            x = pivotX + rx * c - ry * s + dx,
+            y = pivotY + rx * s + ry * c + dy,
+            fontSize = (fontSize * scale.toFloat()).coerceIn(8f, 160f),
+        )
+    }
 }
 
 class ImageObject(
@@ -140,6 +157,16 @@ class ImageObject(
 
     override fun translated(dx: Double, dy: Double): ImageObject =
         ImageObject(id, layerId, WorldBounds(bounds.left + dx, bounds.top + dy, bounds.right + dx, bounds.bottom + dy), pixelWidth, pixelHeight, pngBytes)
+
+    override fun transformed(dx: Double, dy: Double, pivotX: Double, pivotY: Double, scale: Double, angleRad: Double): ImageObject {
+        val cx = (bounds.left + bounds.right) * 0.5
+        val cy = (bounds.top + bounds.bottom) * 0.5
+        val hw = bounds.width * 0.5 * scale
+        val hh = bounds.height * 0.5 * scale
+        val ncx = pivotX + (cx - pivotX) * scale + dx
+        val ncy = pivotY + (cy - pivotY) * scale + dy
+        return ImageObject(id, layerId, WorldBounds(ncx - hw, ncy - hh, ncx + hw, ncy + hh), pixelWidth, pixelHeight, pngBytes)
+    }
 }
 
 /**
@@ -250,6 +277,108 @@ class SceneDocument(
         objectList = objectList + stroke
         bump(stroke.bounds)
         return stroke
+    }
+
+    fun addStrokeBatch(
+        brush: ProductBrush,
+        color: PaletteColor,
+        widthScale: Float,
+        batches: List<PackedSamples>,
+        layerId: Long = activeLayerId,
+    ): List<StrokeObject> {
+        val target = layerList.firstOrNull { it.id == layerId } ?: return emptyList()
+        if (!target.visible || target.locked || batches.isEmpty()) return emptyList()
+        val created = batches.map { StrokeObject(nextId++, layerId, brush, color, widthScale, it) }
+        val damage = created.fold(created.first().bounds) { acc, s -> acc.union(s.bounds) }
+        pushUndo(damage)
+        objectList = objectList + created
+        bump(damage)
+        return created
+    }
+
+    fun addText(x: Double, y: Double, text: String, fontSize: Float, color: PaletteColor, layerId: Long = activeLayerId): TextObject? {
+        val target = layerList.firstOrNull { it.id == layerId } ?: return null
+        val clean = text.trim()
+        if (!target.visible || target.locked || clean.isEmpty()) return null
+        val item = TextObject(nextId++, layerId, x, y, fontSize.coerceIn(10f, 120f), color, clean)
+        pushUndo(item.bounds)
+        objectList = objectList + item
+        bump(item.bounds)
+        return item
+    }
+
+    fun transformObjects(ids: Set<Long>, dx: Double, dy: Double, pivotX: Double, pivotY: Double, scale: Double = 1.0, angleRad: Double = 0.0): Boolean {
+        if (ids.isEmpty()) return false
+        val locked = layerList.filter { it.locked }.mapTo(hashSetOf()) { it.id }
+        var damage: WorldBounds? = null
+        var changed = false
+        val next = objectList.map { obj ->
+            if (obj.id in ids && obj.layerId !in locked) {
+                changed = true
+                val moved = obj.transformed(dx, dy, pivotX, pivotY, scale, angleRad)
+                damage = (damage?.union(obj.bounds) ?: obj.bounds).union(moved.bounds)
+                moved
+            } else obj
+        }
+        if (!changed) return false
+        pushUndo(damage)
+        objectList = next
+        bump(damage)
+        return true
+    }
+
+    fun recolorObjects(ids: Set<Long>, color: PaletteColor): Boolean {
+        if (ids.isEmpty()) return false
+        val locked = layerList.filter { it.locked }.mapTo(hashSetOf()) { it.id }
+        var damage: WorldBounds? = null
+        var changed = false
+        val next = objectList.map { obj ->
+            if (obj.id in ids && obj.layerId !in locked) {
+                when (obj) {
+                    is StrokeObject -> { changed = true; damage = damage?.union(obj.bounds) ?: obj.bounds; obj.withColor(color) }
+                    is TextObject -> { changed = true; damage = damage?.union(obj.bounds) ?: obj.bounds; obj.copy(color = color) }
+                    else -> obj
+                }
+            } else obj
+        }
+        if (!changed) return false
+        pushUndo(damage)
+        objectList = next
+        bump(damage)
+        return true
+    }
+
+    fun duplicateObjects(ids: Set<Long>, dx: Double, dy: Double): Set<Long> {
+        if (ids.isEmpty()) return emptySet()
+        val locked = layerList.filter { it.locked }.mapTo(hashSetOf()) { it.id }
+        val clones = ArrayList<CanvasObject>()
+        var damage: WorldBounds? = null
+        for (obj in objectList) {
+            if (obj.id in ids && obj.layerId !in locked) {
+                val copy = obj.translated(dx, dy).withId(nextId++)
+                clones.add(copy)
+                damage = damage?.union(copy.bounds) ?: copy.bounds
+            }
+        }
+        if (clones.isEmpty()) return emptySet()
+        pushUndo(damage)
+        objectList = objectList + clones
+        bump(damage)
+        return clones.mapTo(linkedSetOf()) { it.id }
+    }
+
+    fun reorderObjects(ids: Set<Long>, toFront: Boolean): Boolean {
+        if (ids.isEmpty()) return false
+        val picked = objectList.filter { it.id in ids }
+        if (picked.isEmpty()) return false
+        val rest = objectList.filter { it.id !in ids }
+        val reordered = if (toFront) rest + picked else picked + rest
+        if (reordered == objectList) return false
+        val damage = picked.fold(picked.first().bounds) { acc, o -> acc.union(o.bounds) }
+        pushUndo(damage)
+        objectList = reordered
+        bump(damage)
+        return true
     }
 
     fun removeObjects(ids: Set<Long>): Boolean {

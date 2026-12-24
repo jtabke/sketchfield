@@ -6,8 +6,10 @@ import android.os.Build
 import android.util.Log
 import android.view.MotionEvent
 import android.view.View
+import com.onyx.android.sdk.api.device.EpdDeviceManager
 import com.onyx.android.sdk.api.device.epd.EpdController
 import com.onyx.android.sdk.api.device.epd.UpdateMode
+import com.onyx.android.sdk.api.device.epd.UpdateOption
 import com.onyx.android.sdk.data.note.TouchPoint
 import com.onyx.android.sdk.pen.RawInputCallback
 import com.onyx.android.sdk.pen.TouchHelper
@@ -82,6 +84,8 @@ class BooxTouchHelperBridge : FastInkBridge {
             HiddenApiBypass.addHiddenApiExemptions("")
             RxManager.Builder.initAppContext(host.context.applicationContext)
             pressureMax = EpdController.getMaxTouchPressure().takeIf { it.isFinite() && it > 0f } ?: 4096f
+            // Prevent jarring full-screen GC flashes when popovers, IME, or export sheets open.
+            runCatching { EpdController.useGCForNewSurface(false) }
         } catch (e: Throwable) {
             Log.w(TAG, "BOOX init unavailable; using portable path", e)
             failed = true
@@ -92,8 +96,16 @@ class BooxTouchHelperBridge : FastInkBridge {
         this.resumed = resumed
         if (!resumed) {
             exitFastWysiwyg()
+            exitFastNav(clear = false)
             closeHelper(flush = hasPendingRawInk)
-        } else scheduleSync()
+            // Always restore BOOX app-scope EPD state on pause so we never leak into other apps.
+            if (available) runCatching { EpdController.clearAppScopeUpdate(false) }
+        } else {
+            // Official BOOX app-scope BSR balanced-fast mode so UI chrome, popovers, and sliders
+            // feel as snappy as BOOX Notes instead of defaulting to ~300 ms Regal.
+            if (available) runCatching { EpdController.setAppScopeRefreshMode(UpdateOption.FAST_QUALITY) }
+            scheduleSync()
+        }
     }
 
     override fun onWindowFocus(hasFocus: Boolean) {
@@ -141,23 +153,19 @@ class BooxTouchHelperBridge : FastInkBridge {
             if (helper != null) closeHelper(flush = hasPendingRawInk)
             if (!inFastNav) {
                 inFastNav = true
-                runCatching {
-                    EpdController.enableA2ForSpecificView(target)
-                    EpdController.setViewDefaultUpdateMode(target, UpdateMode.ANIMATION_X)
-                    EpdController.applyTransientUpdate(UpdateMode.ANIMATION_X)
-                    EpdController.invalidate(target, UpdateMode.ANIMATION_X)
-                }
+                // Official BOOX EpdDeviceManager animation lifecycle (device-tuned BSR/A2).
+                runCatching { EpdDeviceManager.enterAnimationUpdate(true) }
             }
         } else if (inFastNav) {
-            inFastNav = false
-            runCatching {
-                EpdController.disableA2ForSpecificView(target)
-                EpdController.resetViewUpdateMode(target)
-                EpdController.clearTransientUpdate(false)
-            }
-            // SketchCanvasView will post the razor-sharp re-rendered tile frame with clearGhosting=true.
+            exitFastNav(clear = true)
             scheduleSync()
         }
+    }
+
+    private fun exitFastNav(clear: Boolean) {
+        if (!inFastNav) return
+        inFastNav = false
+        runCatching { EpdDeviceManager.exitAnimationUpdate(clear) }
     }
 
     override fun onNavigationFrame(target: View) {
@@ -171,11 +179,7 @@ class BooxTouchHelperBridge : FastInkBridge {
         if (active) {
             if (!inFastWysiwyg) {
                 inFastWysiwyg = true
-                runCatching {
-                    EpdController.enableA2ForSpecificView(target)
-                    EpdController.setViewDefaultUpdateMode(target, UpdateMode.ANIMATION_X)
-                    EpdController.applyTransientUpdate(UpdateMode.ANIMATION_X)
-                }
+                runCatching { EpdDeviceManager.enterAnimationUpdate(true) }
             }
         } else {
             exitFastWysiwyg(target)
@@ -185,29 +189,44 @@ class BooxTouchHelperBridge : FastInkBridge {
     private fun exitFastWysiwyg(target: View? = host) {
         if (!inFastWysiwyg) return
         inFastWysiwyg = false
-        val v = target ?: return
-        runCatching {
-            EpdController.disableA2ForSpecificView(v)
-            EpdController.resetViewUpdateMode(v)
-            EpdController.clearTransientUpdate(false)
-        }
+        runCatching { EpdDeviceManager.exitAnimationUpdate(false) }
+        if (target != null) runCatching { EpdDeviceManager.resetUpdateMode(target) }
     }
 
     override fun onWysiwygFramePosted(host: View, damage: Rect?, activeContact: Boolean, clearGhosting: Boolean) {
         hasPendingRawInk = false
         if (!available || inFastNav) return
         if (clearGhosting) {
-            // Wipe 100% of A2 pan/zoom/spin ghosting cleanly with one crisp EPD settle.
-            runCatching { EpdController.invalidate(host, UpdateMode.HAND_WRITING_REPAINT_MODE) }
+            // Post AFTER HWUI SwapBuffers so BOOX's official handwritingRepaint clears all
+            // residual animation ghosting on the freshly swapped GPU frame.
+            host.postOnAnimation {
+                runCatching {
+                    EpdController.handwritingRepaint(host, Rect(0, 0, host.width, host.height))
+                }
+            }
             return
         }
         if (damage == null || damage.isEmpty) return
-        // While dragging a WYSIWYG brush (Copic Marker, White highlight, Tilt Pencil), use
-        // fast regional ANIMATION_X for low-lag tracking, then one crisp regional ANIMATION_QUALITY
-        // pass on pen lift to lock Kaleido 3 color fidelity with zero full-screen flash.
-        val mode = if (activeContact) UpdateMode.ANIMATION_X else UpdateMode.ANIMATION_QUALITY
-        runCatching {
-            EpdController.invalidate(host, damage.left, damage.top, damage.right, damage.bottom, mode)
+        val r = Rect(damage)
+        if (activeContact) {
+            // Paced ~30 Hz regional BSR update while actively dragging Marker / White / Shapes.
+            runCatching {
+                EpdController.refreshScreenRegion(host, r.left, r.top, r.right, r.bottom, UpdateMode.ANIMATION_X)
+            }
+        } else {
+            // Post AFTER SwapBuffers so the final committed stroke settles cleanly in its region.
+            host.postOnAnimation {
+                runCatching { EpdController.handwritingRepaint(host, r) }
+            }
+        }
+    }
+
+    override fun settleRegion(host: View, rect: Rect?) {
+        if (!available) return
+        val r = rect?.let { Rect(it) } ?: Rect(0, 0, host.width, host.height)
+        if (r.isEmpty) return
+        host.postOnAnimation {
+            runCatching { EpdController.handwritingRepaint(host, r) }
         }
     }
 
@@ -220,8 +239,8 @@ class BooxTouchHelperBridge : FastInkBridge {
 
     override fun pulseUiView(view: View) {
         if (!available) return
-        // Post AFTER Android draws the new pressed/selected state on the next VSYNC so BOOX
-        // refreshes the newly painted highlight (not the stale pre-click pixels!).
+        // Trigger EPD refresh AFTER Android draws the new state without queuing a second redundant
+        // RenderThread SwapBuffers frame (unlike EpdController.postInvalidate which re-invalidates).
         view.postOnAnimation {
             runCatching { EpdController.invalidate(view, UpdateMode.ANIMATION_QUALITY) }
         }
@@ -234,6 +253,7 @@ class BooxTouchHelperBridge : FastInkBridge {
         }
         closeHelper(flush = false)
         callbacks?.onRequestRepaint(null)
+        runCatching { EpdController.applyGCOnce() }
         runCatching { EpdController.invalidate(host, UpdateMode.GC) }
         scheduleSync()
     }
@@ -287,6 +307,8 @@ class BooxTouchHelperBridge : FastInkBridge {
 
     override fun release() {
         exitFastWysiwyg()
+        exitFastNav(clear = false)
+        if (available) runCatching { EpdController.clearAppScopeUpdate(false) }
         cancelDeferredSync()
         closeHelper(flush = false)
         host = null

@@ -159,8 +159,20 @@ class StudioActivity : Activity() {
         assembleWorkspace(canvasStage)
         shell.addView(workspace, LinearLayout.LayoutParams(-1, 0, 1f))
 
-        overlayHost = OverlayHost(this) { visible ->
+        overlayHost = OverlayHost(this) { visible, dismissedRect ->
             canvasView.onOverlayVisible(visible)
+            if (!visible && dismissedRect != null) {
+                // Wipe only the dismissed popover's card region so zero border ghosting lingers on canvas.
+                val loc = IntArray(2)
+                canvasView.getLocationInWindow(loc)
+                val local = android.graphics.Rect(
+                    dismissedRect.left - loc[0], dismissedRect.top - loc[1],
+                    dismissedRect.right - loc[0], dismissedRect.bottom - loc[1],
+                )
+                if (local.intersect(0, 0, canvasView.width, canvasView.height)) {
+                    canvasView.settleRegion(local)
+                }
+            }
         }
         root.addView(overlayHost, FrameLayout.LayoutParams(-1, -1))
         setContentView(root)
@@ -884,6 +896,7 @@ class StudioActivity : Activity() {
             private val xs = ArrayList<Float>(128)
             private val ys = ArrayList<Float>(128)
             private val ps = ArrayList<Float>(128)
+            private var lastPadDrawMs = 0L
             private val borderPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
                 style = Paint.Style.STROKE
                 strokeWidth = dp(1).toFloat()
@@ -904,6 +917,7 @@ class StudioActivity : Activity() {
                     android.view.MotionEvent.ACTION_DOWN -> {
                         xs.clear(); ys.clear(); ps.clear()
                         xs.add(event.x); ys.add(event.y); ps.add(event.pressure.coerceIn(0f, 1f))
+                        lastPadDrawMs = android.os.SystemClock.uptimeMillis()
                         invalidate()
                         return true
                     }
@@ -913,7 +927,11 @@ class StudioActivity : Activity() {
                             ps.add(event.getHistoricalPressure(h).coerceIn(0f, 1f))
                         }
                         xs.add(event.x); ys.add(event.y); ps.add(event.pressure.coerceIn(0f, 1f))
-                        invalidate()
+                        val now = android.os.SystemClock.uptimeMillis()
+                        if (now - lastPadDrawMs >= 32L) {
+                            lastPadDrawMs = now
+                            invalidate()
+                        }
                         return true
                     }
                     android.view.MotionEvent.ACTION_UP -> {
@@ -1346,10 +1364,22 @@ class StudioActivity : Activity() {
         thumb = getDrawable(R.drawable.eink_slider_thumb)
         thumbOffset = dp(10)
         splitTrack = false
+        var lastEmitMs = 0L
         setOnSeekBarChangeListener(object : SeekBar.OnSeekBarChangeListener {
-            override fun onProgressChanged(bar: SeekBar, value: Int, fromUser: Boolean) = onChange(value, fromUser)
-            override fun onStartTrackingTouch(bar: SeekBar) = Unit
-            override fun onStopTrackingTouch(bar: SeekBar) = Unit
+            override fun onProgressChanged(bar: SeekBar, value: Int, fromUser: Boolean) {
+                if (!fromUser) {
+                    onChange(value, false)
+                    return
+                }
+                // Pace E Ink slider drags to ~20 Hz (48 ms) so dragging opacity/size never floods EPD.
+                val now = android.os.SystemClock.uptimeMillis()
+                if (now - lastEmitMs >= 48L) {
+                    lastEmitMs = now
+                    onChange(value, true)
+                }
+            }
+            override fun onStartTrackingTouch(bar: SeekBar) { lastEmitMs = 0L }
+            override fun onStopTrackingTouch(bar: SeekBar) { onChange(bar.progress, true) }
         })
     }
 

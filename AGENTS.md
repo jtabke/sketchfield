@@ -6,7 +6,7 @@
 
 Use the [roadmap](docs/roadmap.md) to choose work for the current decision gate and the [contributor guide](CONTRIBUTING.md) for build and review checks.
 
-Before adding a vendor wrapper or gesture handler, consult the [pen-path reuse record](docs/research.md#boox-pen-path-baseline-and-reuse) and the actual upstream implementation or a suitable library. Establish a baseline, prefer the compatible sequence through the existing adapter, and give each intentional difference a reason and a test.
+Before adding a vendor wrapper, UI surface, or gesture handler, consult the [pen-path reuse record](docs/research.md#boox-pen-path-baseline-and-reuse), the [E Ink platform rules](docs/eink-platform.md), and the actual upstream implementation or a suitable library. Establish a baseline, prefer the compatible sequence through the existing adapter, and give each intentional difference a reason and a test.
 
 ## Target layout: where new work belongs
 

@@ -29,6 +29,7 @@ interface FastInkBridge {
     fun onNavigationFrame(target: View)
     fun onWysiwygContactChanged(active: Boolean, target: View)
     fun onWysiwygFramePosted(host: View, damage: Rect?, activeContact: Boolean, clearGhosting: Boolean = false)
+    fun settleRegion(host: View, rect: Rect?)
     fun configureFastUiChrome(view: View)
     fun pulseUiView(view: View)
     fun fullRefresh(host: View)
@@ -55,6 +56,7 @@ class NoOpFastInkBridge : FastInkBridge {
     override fun onNavigationFrame(target: View) = Unit
     override fun onWysiwygContactChanged(active: Boolean, target: View) = Unit
     override fun onWysiwygFramePosted(host: View, damage: Rect?, activeContact: Boolean, clearGhosting: Boolean) = Unit
+    override fun settleRegion(host: View, rect: Rect?) = Unit
     override fun configureFastUiChrome(view: View) = Unit
     override fun pulseUiView(view: View) = Unit
     override fun fullRefresh(host: View) { host.invalidate() }

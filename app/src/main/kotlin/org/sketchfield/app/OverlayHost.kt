@@ -16,10 +16,11 @@ import kotlin.math.roundToInt
  */
 class OverlayHost(
     context: Context,
-    private val onVisibilityChanged: (Boolean) -> Unit,
+    private val onVisibilityChanged: (visible: Boolean, dismissedCardRect: android.graphics.Rect?) -> Unit,
 ) : FrameLayout(context) {
 
     val isShowing: Boolean get() = childCount > 0
+    private var activeCard: View? = null
 
     init {
         visibility = GONE
@@ -48,12 +49,17 @@ class OverlayHost(
                 setColor(Color.WHITE)
                 setStroke(dp(1.5f).coerceAtLeast(2), Color.rgb(20, 20, 20))
             }
-            val scroll = ScrollView(context).apply {
+            val scroll = object : ScrollView(context) {
+                // Eliminate Android's 100 ms ScrollView tap-timeout delay inside all E Ink popovers!
+                override fun shouldDelayChildPressedState(): Boolean = false
+            }.apply {
                 overScrollMode = OVER_SCROLL_NEVER
+                isScrollbarFadingEnabled = false
                 addView(content, LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT))
             }
             addView(scroll, LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT))
         }
+        activeCard = card
 
         val lp = LayoutParams(maxW, LayoutParams.WRAP_CONTENT, gravity).apply {
             setMargins(dp(marginStartDp), dp(marginTopDp), dp(marginEndDp), dp(marginBottomDp))
@@ -67,14 +73,18 @@ class OverlayHost(
 
         visibility = VISIBLE
         bringToFront()
-        onVisibilityChanged(true)
+        onVisibilityChanged(true, null)
     }
 
     fun dismiss(): Boolean {
         if (childCount == 0 && visibility != VISIBLE) return false
+        val rect = activeCard?.let { c ->
+            android.graphics.Rect(c.left, c.top, c.right, c.bottom).takeIf { !it.isEmpty }
+        }
+        activeCard = null
         removeAllViews()
         visibility = GONE
-        onVisibilityChanged(false)
+        onVisibilityChanged(false, rect)
         return true
     }
 

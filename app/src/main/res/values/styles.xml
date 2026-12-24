@@ -20,6 +20,8 @@
         <item name="android:windowLightNavigationBar">true</item>
         <item name="android:fontFamily">@font/geist</item>
         <item name="android:colorAccent">@color/editor_ink</item>
+        <item name="android:colorControlHighlight">@android:color/transparent</item>
         <item name="android:windowAnimationStyle">@null</item>
+        <item name="android:windowDisablePreview">true</item>
     </style>
 </resources>

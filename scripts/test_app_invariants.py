@@ -64,6 +64,27 @@ class AppArchitectureInvariantsTest(unittest.TestCase):
         self.assertIn("closeHelper(flush = hasPendingRawInk)", boox)
         self.assertIn("configureFastUiChrome(", boox)
 
+    def test_eink_frame_pacing_overlay_and_theme_best_practices(self) -> None:
+        canvas = self._read("app/src/main/kotlin/org/sketchfield/app/SketchCanvasView.kt")
+        overlay = self._read("app/src/main/kotlin/org/sketchfield/app/OverlayHost.kt")
+        boox = self._read("platform/boox/src/main/kotlin/org/sketchfield/platform/boox/BooxTouchHelperBridge.kt")
+        styles = self._read("app/src/main/res/values/styles.xml")
+        pill = self._read("app/src/main/res/drawable/editor_pill_background.xml")
+        self.assertIn("EINK_FRAME_PACE_MS", canvas)
+        self.assertIn("scheduleInteractiveRedraw(", canvas)
+        self.assertIn("MotionEvent.ACTION_POINTER_UP", canvas)
+        self.assertIn("shouldDelayChildPressedState(): Boolean = false", overlay)
+        self.assertIn("settleRegion(", boox)
+        self.assertIn("EpdDeviceManager.enterAnimationUpdate", boox)
+        self.assertIn("EpdDeviceManager.exitAnimationUpdate", boox)
+        self.assertIn("setAppScopeRefreshMode(UpdateOption.FAST_QUALITY)", boox)
+        self.assertIn("clearAppScopeUpdate(false)", boox)
+        self.assertIn("useGCForNewSurface(false)", boox)
+        self.assertIn("handwritingRepaint(", boox)
+        self.assertIn("host.postOnAnimation", boox)
+        self.assertIn("colorControlHighlight", styles)
+        self.assertIn('state_activated="true"', pill)
+
     def test_generic_release_apk_blocks_vendor_sdk_in_gradle(self) -> None:
         src = self._read("app/build.gradle.kts")
         self.assertIn('if (booxApp) androidComponents.beforeVariants', src)

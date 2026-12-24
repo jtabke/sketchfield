@@ -164,14 +164,15 @@ class SketchCanvasView(
     private var navAccumAngle = 0.0
     private var navRotationUnlocked = false
     private var navStartCam: Camera? = null
-    private var lastNavRedrawMs = 0L
-    private var navRedrawPending = false
-    private val navRedrawRunnable = Runnable {
-        navRedrawPending = false
-        if (navActive) {
-            lastNavRedrawMs = android.os.SystemClock.uptimeMillis()
-            invalidate()
-        }
+    // Unified 30 Hz (32 ms) E Ink frame pacer for ALL continuous canvas gestures (Pan/Zoom/Spin,
+    // Marker/White/WYSIWYG drawing, Shape, Lasso, Selection drag, Floating Ruler, Symmetry handle)
+    // so frames NEVER outrun BOOX's physical EPD refresh queue and cause trailing "momentum"!
+    private var lastPacedRedrawMs = 0L
+    private var pacedRedrawPending = false
+    private val pacedRedrawRunnable = Runnable {
+        pacedRedrawPending = false
+        lastPacedRedrawMs = android.os.SystemClock.uptimeMillis()
+        invalidate()
     }
     private var pendingAntiGhostSettle = false
 
@@ -233,6 +234,7 @@ class SketchCanvasView(
 
     fun configureFastUiChrome(view: View) = fastInk.configureFastUiChrome(view)
     fun pulseUiView(view: View) = fastInk.pulseUiView(view)
+    fun settleRegion(rect: Rect?) = fastInk.settleRegion(this, rect)
 
     private fun mustBypassRawInk(): Boolean =
         mode != EditorMode.DRAW || ruler.visible || symmetry.active || hasSelection
@@ -364,7 +366,7 @@ class SketchCanvasView(
 
     override fun onDetachedFromWindow() {
         viewReady = false
-        removeCallbacks(navRedrawRunnable)
+        removeCallbacks(pacedRedrawRunnable)
         sceneNode.discardDisplayList()
         fastInk.release()
         renderer.clearGeometryCache()
@@ -414,6 +416,7 @@ class SketchCanvasView(
                         activePointerId = event.getPointerId(idx)
                         dragSelection = true
                         dragStartWx = wx; dragStartWy = wy; dragDx = 0.0; dragDy = 0.0
+                        fastInk.onWysiwygContactChanged(true, this)
                         return true
                     } else if (hasSelection && isStylus && mode != EditorMode.LASSO) {
                         clearSelection()
@@ -463,15 +466,15 @@ class SketchCanvasView(
                         val wx = camera.worldX(event.getX(pi).toDouble(), event.getY(pi).toDouble())
                         val wy = camera.worldY(event.getX(pi).toDouble(), event.getY(pi).toDouble())
                         dragDx = wx - dragStartWx; dragDy = wy - dragStartWy
-                        requestRedraw(null)
+                        scheduleInteractiveRedraw(null)
                     }
                     shapeStart != null -> {
                         shapeEnd = sampleFrom(event, pi)
-                        requestRedraw(null)
+                        scheduleInteractiveRedraw(null)
                     }
                     lassoPoly.isNotEmpty() -> {
                         lassoPoly.add(sampleFrom(event, pi))
-                        requestRedraw(null)
+                        scheduleInteractiveRedraw(null)
                     }
                     activeTool != null -> {
                         val tool = activeTool!!
@@ -486,7 +489,7 @@ class SketchCanvasView(
                         tool.onMove(pt, toolState, camera, document)?.let {
                             dmg = dmg?.union(it) ?: it
                         }
-                        if (dmg != null) requestRedraw(if (symmetry.active) null else dmg)
+                        if (dmg != null) scheduleInteractiveRedraw(if (symmetry.active) null else dmg)
                     }
                 }
             }
@@ -497,6 +500,7 @@ class SketchCanvasView(
                 when {
                     dragSelection -> {
                         dragSelection = false
+                        fastInk.onWysiwygContactChanged(false, this)
                         val sb = selectionBounds()
                         if (sb != null && (abs(dragDx) > 0.5 || abs(dragDy) > 0.5)) {
                             val cx = (sb.left + sb.right) * 0.5; val cy = (sb.top + sb.bottom) * 0.5
@@ -506,6 +510,7 @@ class SketchCanvasView(
                             }
                         }
                         dragDx = 0.0; dragDy = 0.0
+                        pendingAntiGhostSettle = true
                         requestRedraw(null)
                     }
                     shapeStart != null -> {
@@ -519,6 +524,7 @@ class SketchCanvasView(
                             sceneNodeDirty = true
                             onDocumentMutated?.invoke()
                         }
+                        pendingAntiGhostSettle = true
                         requestRedraw(null)
                     }
                     lassoPoly.isNotEmpty() -> {
@@ -529,6 +535,7 @@ class SketchCanvasView(
                         selectedIds.clear()
                         selectedIds.addAll(picked)
                         syncFastInk()
+                        pendingAntiGhostSettle = true
                         requestRedraw(null)
                         onSelectionChanged?.invoke()
                     }
@@ -590,6 +597,7 @@ class SketchCanvasView(
                 }
                 if (event.getToolType(0) == MotionEvent.TOOL_TYPE_FINGER && ruler.hitTestBody(sx, sy)) {
                     rulerDragMode = 1; rulerP0Id = event.getPointerId(0); rulerP0X = sx; rulerP0Y = sy
+                    fastInk.onWysiwygContactChanged(true, this)
                     return true
                 }
             }
@@ -602,6 +610,7 @@ class SketchCanvasView(
                         rulerDragMode = 2
                         rulerP0Id = event.getPointerId(0); rulerP0X = x0; rulerP0Y = y0
                         rulerP1Id = event.getPointerId(1); rulerP1X = x1; rulerP1Y = y1
+                        fastInk.onWysiwygContactChanged(true, this)
                         return true
                     }
                 }
@@ -613,7 +622,7 @@ class SketchCanvasView(
                         val nx = event.getX(i0).toDouble(); val ny = event.getY(i0).toDouble()
                         ruler.translate(nx - rulerP0X, ny - rulerP0Y)
                         rulerP0X = nx; rulerP0Y = ny
-                        requestRedraw(null)
+                        scheduleInteractiveRedraw(null)
                     }
                     return true
                 } else if (rulerDragMode == 2) {
@@ -623,7 +632,7 @@ class SketchCanvasView(
                         val nx1 = event.getX(i1).toDouble(); val ny1 = event.getY(i1).toDouble()
                         ruler.transformTwoFinger(rulerP0X, rulerP0Y, rulerP1X, rulerP1Y, nx0, ny0, nx1, ny1, snap15 = angleSnap)
                         rulerP0X = nx0; rulerP0Y = ny0; rulerP1X = nx1; rulerP1Y = ny1
-                        requestRedraw(null)
+                        scheduleInteractiveRedraw(null)
                     }
                     return true
                 }
@@ -632,6 +641,9 @@ class SketchCanvasView(
                 if (rulerDragMode != 0) {
                     if (action == MotionEvent.ACTION_UP || action == MotionEvent.ACTION_CANCEL || event.pointerCount <= 1) {
                         rulerDragMode = 0; rulerP0Id = MotionEvent.INVALID_POINTER_ID; rulerP1Id = MotionEvent.INVALID_POINTER_ID
+                        fastInk.onWysiwygContactChanged(false, this)
+                        pendingAntiGhostSettle = true
+                        requestRedraw(null)
                     }
                     return true
                 }
@@ -656,6 +668,7 @@ class SketchCanvasView(
                 }
                 if (event.getToolType(0) == MotionEvent.TOOL_TYPE_FINGER && hypot(sx - hx, sy - hy) <= 26.0 * d) {
                     symmetryDragId = event.getPointerId(0)
+                    fastInk.onWysiwygContactChanged(true, this)
                     return true
                 }
             }
@@ -665,7 +678,7 @@ class SketchCanvasView(
                     if (i >= 0) {
                         symmetry.axisX = camera.worldX(event.getX(i).toDouble(), event.getY(i).toDouble())
                         symmetry.axisY = camera.worldY(event.getX(i).toDouble(), event.getY(i).toDouble())
-                        requestRedraw(null)
+                        scheduleInteractiveRedraw(null)
                     }
                     return true
                 }
@@ -673,6 +686,9 @@ class SketchCanvasView(
             MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
                 if (symmetryDragId != MotionEvent.INVALID_POINTER_ID) {
                     symmetryDragId = MotionEvent.INVALID_POINTER_ID
+                    fastInk.onWysiwygContactChanged(false, this)
+                    pendingAntiGhostSettle = true
+                    requestRedraw(null)
                     return true
                 }
             }
@@ -745,7 +761,7 @@ class SketchCanvasView(
                             }
                             camera.zoomAround(cx, cy, factor, appliedRot)
                             navLastCx = cx; navLastCy = cy; navLastDist = dist; navLastAngle = ang
-                            scheduleNavRedraw()
+                            scheduleInteractiveRedraw(null)
                         }
                     }
                 }
@@ -777,34 +793,41 @@ class SketchCanvasView(
         }
     }
 
-    private fun scheduleNavRedraw() {
-        // Pace E Ink pan/zoom frames to ~30 Hz (32 ms) matching the physical BOOX EPD panel so
-        // frames NEVER queue up in SurfaceFlinger/EPD and cause "momentum" overshoot after lift!
+    private fun scheduleInteractiveRedraw(bounds: WorldBounds?) {
+        if (!viewReady) return
+        if (bounds == null) {
+            dirtyFull = true
+        } else if (!dirtyFull) {
+            val r = projectBounds(bounds)
+            if (!r.isEmpty) dirtyRect.union(r)
+        }
+        // Unified 30 Hz (32 ms) E Ink frame pacing across ALL continuous canvas gestures so
+        // frames never pile up behind BOOX's physical EPD refresh controller!
         val now = android.os.SystemClock.uptimeMillis()
-        val elapsed = now - lastNavRedrawMs
-        if (elapsed >= 32L) {
-            removeCallbacks(navRedrawRunnable)
-            navRedrawPending = false
-            lastNavRedrawMs = now
+        val elapsed = now - lastPacedRedrawMs
+        if (elapsed >= EINK_FRAME_PACE_MS) {
+            removeCallbacks(pacedRedrawRunnable)
+            pacedRedrawPending = false
+            lastPacedRedrawMs = now
             invalidate()
-        } else if (!navRedrawPending) {
-            navRedrawPending = true
-            postDelayed(navRedrawRunnable, 32L - elapsed)
+        } else if (!pacedRedrawPending) {
+            pacedRedrawPending = true
+            postDelayed(pacedRedrawRunnable, EINK_FRAME_PACE_MS - elapsed)
         }
     }
 
     private fun beginNav() {
         navActive = true
         navStartCam = camera.copy()
-        lastNavRedrawMs = 0L
+        lastPacedRedrawMs = 0L
         fastInk.onNavigationChanged(true, this)
-        scheduleNavRedraw()
+        scheduleInteractiveRedraw(null)
     }
 
     private fun endNav() {
         navActive = false
-        removeCallbacks(navRedrawRunnable)
-        navRedrawPending = false
+        removeCallbacks(pacedRedrawRunnable)
+        pacedRedrawPending = false
         navP0Id = MotionEvent.INVALID_POINTER_ID
         navP1Id = MotionEvent.INVALID_POINTER_ID
         navStartCam = null
@@ -876,6 +899,8 @@ class SketchCanvasView(
 
     fun requestRedraw(bounds: WorldBounds?) {
         if (!viewReady) return
+        removeCallbacks(pacedRedrawRunnable)
+        pacedRedrawPending = false
         if (bounds == null) {
             dirtyFull = true
         } else if (!dirtyFull) {
@@ -926,10 +951,12 @@ class SketchCanvasView(
 
         val settle = pendingAntiGhostSettle
         pendingAntiGhostSettle = false
+        val activeInteractive = activeTool != null || shapeStart != null || lassoPoly.isNotEmpty() ||
+            dragSelection || rulerDragMode != 0 || symmetryDragId != MotionEvent.INVALID_POINTER_ID
         fastInk.onWysiwygFramePosted(
             this,
             reqRect,
-            activeContact = activeTool != null || shapeStart != null || lassoPoly.isNotEmpty(),
+            activeContact = activeInteractive,
             clearGhosting = settle,
         )
     }
@@ -1070,5 +1097,9 @@ class SketchCanvasView(
         guideStrokePaint.strokeWidth = 1.4f * d
         canvas.drawRoundRect(rect, 11f * d, 11f * d, guideStrokePaint)
         canvas.drawText(text, cx, cy + 3.5f * d, guideTextPaint)
+    }
+
+    companion object {
+        private const val EINK_FRAME_PACE_MS = 32L // ~30 Hz physical EPD ceiling
     }
 }

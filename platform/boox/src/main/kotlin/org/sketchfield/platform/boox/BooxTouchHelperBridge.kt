@@ -54,6 +54,8 @@ class BooxTouchHelperBridge : FastInkBridge {
     private var inFastWysiwyg = false
     private var hasPendingRawInk = false
     private var rawContactDown = false
+    private var rawRenderPaused = false
+    private var pendingMarkerBounds: WorldBounds? = null
     private var forceBypass = false
     private var pressureMax = 4096f
     private var syncQueued = false
@@ -69,6 +71,27 @@ class BooxTouchHelperBridge : FastInkBridge {
     private val deferredSync = Runnable {
         syncQueued = false
         trySync()
+    }
+
+    private val rearmRawRender = Runnable {
+        val h = helper ?: return@Runnable
+        if (rawRenderPaused && !overlayVisible && !navigating && resumed && focused) {
+            runCatching { h.setRawDrawingRenderEnabled(true) }
+            rawRenderPaused = false
+        }
+    }
+
+    private val settleMarkerRegion = Runnable {
+        val b = pendingMarkerBounds ?: return@Runnable
+        if (rawContactDown || navigating || overlayVisible) return@Runnable
+        pendingMarkerBounds = null
+        val h = helper
+        if (h != null && !rawRenderPaused) {
+            runCatching { h.setRawDrawingRenderEnabled(false) }
+            rawRenderPaused = true
+        }
+        callbacks?.onRequestRepaint(b)
+        host?.postDelayed(rearmRawRender, 45L)
     }
 
     override val available: Boolean get() = isBoox && !failed
@@ -265,7 +288,15 @@ class BooxTouchHelperBridge : FastInkBridge {
                 closeHelper(flush = hasPendingRawInk)
                 return false
             }
-            if (action == MotionEvent.ACTION_DOWN || action == MotionEvent.ACTION_POINTER_DOWN) rawContactDown = true
+            if (action == MotionEvent.ACTION_DOWN || action == MotionEvent.ACTION_POINTER_DOWN) {
+                rawContactDown = true
+                host?.removeCallbacks(settleMarkerRegion)
+                host?.removeCallbacks(rearmRawRender)
+                if (rawRenderPaused) {
+                    runCatching { h.setRawDrawingRenderEnabled(true) }
+                    rawRenderPaused = false
+                }
+            }
             if (action == MotionEvent.ACTION_UP || action == MotionEvent.ACTION_POINTER_UP || action == MotionEvent.ACTION_CANCEL) {
                 rawContactDown = false
             }
@@ -326,7 +357,9 @@ class BooxTouchHelperBridge : FastInkBridge {
             ProductBrush.CONTOUR -> Triple(TouchHelper.STROKE_STYLE_FOUNTAIN, 1.24f * curveScale, 0f)
             ProductBrush.PENCIL -> Triple(TouchHelper.STROKE_STYLE_FOUNTAIN, 1.28f * curveScale, 0.26f)
             ProductBrush.BRUSH -> Triple(TouchHelper.STROKE_STYLE_FOUNTAIN, 1.18f * curveScale, 0f)
-            ProductBrush.MARKER -> Triple(TouchHelper.STROKE_STYLE_MARKER, 1.00f, 0.50f)
+            // 0.62 tint toward white matches StylusCalibration.MARKER_ALPHA (98/255 = 0.384)
+            // over white paper so live hardware ink matches the settled Copic MULTIPLY tone!
+            ProductBrush.MARKER -> Triple(TouchHelper.STROKE_STYLE_MARKER, 1.00f, 0.62f)
         }
         val minLivePx = if (state.brush.pressureSensitive && camera.scale >= 0.45) 6.0f else 1.2f
         val w = (state.brush.maxWidth * state.widthScale * widthMult * camera.scale).toFloat().coerceAtLeast(minLivePx)
@@ -414,6 +447,15 @@ class BooxTouchHelperBridge : FastInkBridge {
                 }
                 hasPendingRawInk = true
                 callbacks?.onRawStrokeCommitted(st.brush, st.color, st.widthScale, packed)
+                if (st.brush == ProductBrush.MARKER) {
+                    // Rapid consecutive Copic strokes keep running at ~15 ms native hardware speed;
+                    // 160 ms after the user pauses, settle ONLY the marker bbox into true MULTIPLY
+                    // so underlying black linework stays razor crisp with zero full-screen flash.
+                    val b = WorldBounds.ofPoints(packed, st.brush.maxRadius(st.widthScale))
+                    pendingMarkerBounds = pendingMarkerBounds?.union(b) ?: b
+                    host?.removeCallbacks(settleMarkerRegion)
+                    host?.postDelayed(settleMarkerRegion, 160L)
+                }
             }
 
             override fun onPenUpRefresh(refreshRect: RectF?) = Unit
@@ -444,6 +486,10 @@ class BooxTouchHelperBridge : FastInkBridge {
     }
 
     private fun closeHelper(flush: Boolean) {
+        host?.removeCallbacks(settleMarkerRegion)
+        host?.removeCallbacks(rearmRawRender)
+        pendingMarkerBounds = null
+        rawRenderPaused = false
         val h = helper ?: return
         helper = null
         activeBrush = null

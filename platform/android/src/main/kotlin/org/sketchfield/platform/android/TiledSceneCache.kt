@@ -86,9 +86,24 @@ class TiledSceneCache(private val renderer: StrokeRenderer) {
 
         val octave = TileGrid.octaveFor(camera.scale)
         val tileScale = TileGrid.scaleForOctave(octave)
-        val vis = camera.visibleWorldBounds(viewW, viewH)
-        val needed = TileGrid.tilesFor(vis, octave, maxTiles = 48)
         val hasClip = target.getClipBounds(clipRect) && !clipRect.isEmpty
+        // Project the actual locked clipRect into world space so regional updates only touch
+        // the 1–4 intersecting tiles even when the canvas is rotated!
+        val queryWorld = if (hasClip) {
+            val l = clipRect.left.toDouble(); val t = clipRect.top.toDouble()
+            val r = clipRect.right.toDouble(); val b = clipRect.bottom.toDouble()
+            val x0 = camera.worldX(l, t); val y0 = camera.worldY(l, t)
+            val x1 = camera.worldX(r, t); val y1 = camera.worldY(r, t)
+            val x2 = camera.worldX(l, b); val y2 = camera.worldY(l, b)
+            val x3 = camera.worldX(r, b); val y3 = camera.worldY(r, b)
+            WorldBounds(
+                minOf(x0, x1, x2, x3), minOf(y0, y1, y2, y3),
+                maxOf(x0, x1, x2, x3), maxOf(y0, y1, y2, y3),
+            )
+        } else {
+            camera.visibleWorldBounds(viewW, viewH)
+        }
+        val needed = TileGrid.tilesFor(queryWorld, octave, maxTiles = 48)
         val ratio = (camera.scale / tileScale).toFloat()
         val unrotated = camera.angleRad == 0.0
         val tileScreenSpan = TileGrid.TILE_PX * ratio
@@ -99,8 +114,6 @@ class TiledSceneCache(private val renderer: StrokeRenderer) {
             val tb = TileGrid.tileBounds(key)
             val sx = camera.screenX(tb.left, tb.top)
             val sy = camera.screenY(tb.left, tb.top)
-            // Tight clip culling: during regional Marker/White drafting, skip the 15+ tiles
-            // outside the tiny locked segment rect so each move blits only 1–2 tiles!
             if (hasClip && unrotated) {
                 if (sx + tileScreenSpan < clipRect.left || sx > clipRect.right ||
                     sy + tileScreenSpan < clipRect.top || sy > clipRect.bottom) {

@@ -103,9 +103,16 @@ enum class ProductBrush(
         return maxWidth * scale.coerceIn(0.3f, 3.5f) * tiltMax * 0.5
     }
 
-    /** True when this brush + color can run on BOOX zero-flash hardware raw ink. */
+    /**
+     * True when this brush + color can run on BOOX ~15 ms hardware raw ink.
+     * - Opaque dark/colored brushes (Pencil, Fineliner, Contour, Brush) stay zero-flash on lift.
+     * - Marker runs at native ~15 ms hardware speed with Copic-matched tint, then performs one
+     *   tight regional MULTIPLY settle over only the stroke bounds after lift so black linework
+     *   stays razor crisp.
+     * - White highlight ink uses the WYSIWYG overlay so highlights layer accurately over ink.
+     */
     fun supportsHardwareRawInk(color: PaletteColor): Boolean =
-        this != MARKER && color != PaletteColor.WHITE
+        color != PaletteColor.WHITE
 
     companion object {
         fun decode(wire: Int): ProductBrush = entries.firstOrNull { it.wire == wire } ?: CONTOUR

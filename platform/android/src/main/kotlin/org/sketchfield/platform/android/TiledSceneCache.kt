@@ -5,6 +5,7 @@ import android.graphics.Canvas
 import android.graphics.Matrix
 import android.graphics.Paint
 import android.graphics.Rect
+import android.graphics.RectF
 import org.sketchfield.v2.canvas.Camera
 import org.sketchfield.v2.canvas.PaperPattern
 import org.sketchfield.v2.canvas.PaperTone
@@ -25,6 +26,8 @@ class TiledSceneCache(private val renderer: StrokeRenderer) {
     private val tiles = LinkedHashMap<TileKey, Bitmap>(MAX_TILES, 0.75f, true)
     private val tileMatrix = Matrix()
     private val tilePaint = Paint(Paint.FILTER_BITMAP_FLAG)
+    private val clipRect = Rect()
+    private val dstRectF = RectF()
     private var bakedDocId: Int = 0
     private var bakedTone: PaperTone = PaperTone.WHITE
     private var bakedPattern: PaperPattern = PaperPattern.NONE
@@ -85,23 +88,36 @@ class TiledSceneCache(private val renderer: StrokeRenderer) {
         val tileScale = TileGrid.scaleForOctave(octave)
         val vis = camera.visibleWorldBounds(viewW, viewH)
         val needed = TileGrid.tilesFor(vis, octave, maxTiles = 48)
-        val tileWorld = TileGrid.tileWorldSize(octave)
+        val hasClip = target.getClipBounds(clipRect) && !clipRect.isEmpty
+        val ratio = (camera.scale / tileScale).toFloat()
+        val unrotated = camera.angleRad == 0.0
+        val tileScreenSpan = TileGrid.TILE_PX * ratio
+        // Keep pixel-snapped crispness when unrotated and near 1:1 octave scale.
+        tilePaint.isFilterBitmap = !unrotated || kotlin.math.abs(ratio - 1f) > 0.02f
 
         for (key in needed) {
-            val bmp = tiles[key] ?: bakeTile(key, doc, tone, pattern).also { putTile(key, it) }
             val tb = TileGrid.tileBounds(key)
             val sx = camera.screenX(tb.left, tb.top)
             val sy = camera.screenY(tb.left, tb.top)
-            val ratio = (camera.scale / tileScale).toFloat()
-            tileMatrix.reset()
-            tileMatrix.postScale(ratio, ratio)
-            if (camera.angleRad != 0.0) {
-                tileMatrix.postRotate(Math.toDegrees(camera.angleRad).toFloat())
+            // Tight clip culling: during regional Marker/White drafting, skip the 15+ tiles
+            // outside the tiny locked segment rect so each move blits only 1–2 tiles!
+            if (hasClip && unrotated) {
+                if (sx + tileScreenSpan < clipRect.left || sx > clipRect.right ||
+                    sy + tileScreenSpan < clipRect.top || sy > clipRect.bottom) {
+                    continue
+                }
             }
-            tileMatrix.postTranslate(sx, sy)
-            // Keep pixel-snapped crispness when unrotated and near 1:1 octave scale.
-            tilePaint.isFilterBitmap = camera.angleRad != 0.0 || kotlin.math.abs(ratio - 1f) > 0.02f
-            target.drawBitmap(bmp, tileMatrix, tilePaint)
+            val bmp = tiles[key] ?: bakeTile(key, doc, tone, pattern).also { putTile(key, it) }
+            if (unrotated) {
+                dstRectF.set(sx, sy, sx + tileScreenSpan, sy + tileScreenSpan)
+                target.drawBitmap(bmp, null, dstRectF, tilePaint)
+            } else {
+                tileMatrix.reset()
+                tileMatrix.postScale(ratio, ratio)
+                tileMatrix.postRotate(Math.toDegrees(camera.angleRad).toFloat())
+                tileMatrix.postTranslate(sx, sy)
+                target.drawBitmap(bmp, tileMatrix, tilePaint)
+            }
         }
     }
 

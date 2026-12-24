@@ -27,6 +27,7 @@ import kotlin.math.hypot
 import kotlin.math.roundToInt
 import kotlin.math.sin
 import org.sketchfield.platform.android.FastInkBridge
+import org.sketchfield.platform.android.MarkerDraftBuffer
 import org.sketchfield.platform.android.StrokeRenderer
 import org.sketchfield.platform.android.TiledSceneCache
 import org.sketchfield.v2.canvas.Camera
@@ -70,6 +71,7 @@ class SketchCanvasView(
 
     private val freehandTool = FreehandTool()
     private val eraserTool = EraserTool()
+    private val markerDraft = MarkerDraftBuffer()
 
     var mode: EditorMode = EditorMode.DRAW
         set(value) {
@@ -349,6 +351,7 @@ class SketchCanvasView(
         removeCallbacks(postFrame)
         frameQueued = false
         recycleNavSnapshot()
+        markerDraft.release()
         fastInk.release()
         tileCache.clear()
     }
@@ -428,7 +431,18 @@ class SketchCanvasView(
                         else -> {
                             rulerLockedEdge = 0
                             activeTool = freehandTool
-                            freehandTool.onDown(sampleFrom(event, idx, applyRuler = true), toolState, camera, document)?.let(::requestRedraw)
+                            val pt = sampleFrom(event, idx, applyRuler = true)
+                            if (toolState.brush == ProductBrush.MARKER && !symmetry.active) {
+                                val sw = (toolState.brush.widthAt(0.5f, toolState.widthScale) * camera.scale).toFloat()
+                                markerDraft.begin(
+                                    width, height,
+                                    camera.screenX(pt.x, pt.y), camera.screenY(pt.x, pt.y),
+                                    sw, toolState.color, toolState.paperTone,
+                                )
+                            } else {
+                                markerDraft.end()
+                            }
+                            freehandTool.onDown(pt, toolState, camera, document)?.let(::requestRedraw)
                         }
                     }
                 }
@@ -455,11 +469,15 @@ class SketchCanvasView(
                         val tool = activeTool!!
                         var dmg: WorldBounds? = null
                         for (h in 0 until event.historySize) {
-                            tool.onMove(sampleFromHistory(event, pi, h, applyRuler = true), toolState, camera, document)?.let {
+                            val pt = sampleFromHistory(event, pi, h, applyRuler = true)
+                            tool.onMove(pt, toolState, camera, document)?.let {
+                                if (markerDraft.isActive) markerDraft.append(camera.screenX(pt.x, pt.y), camera.screenY(pt.x, pt.y))
                                 dmg = dmg?.union(it) ?: it
                             }
                         }
-                        tool.onMove(sampleFrom(event, pi, applyRuler = true), toolState, camera, document)?.let {
+                        val pt = sampleFrom(event, pi, applyRuler = true)
+                        tool.onMove(pt, toolState, camera, document)?.let {
+                            if (markerDraft.isActive) markerDraft.append(camera.screenX(pt.x, pt.y), camera.screenY(pt.x, pt.y))
                             dmg = dmg?.union(it) ?: it
                         }
                         if (dmg != null) requestRedraw(if (symmetry.active) null else dmg)
@@ -511,6 +529,7 @@ class SketchCanvasView(
                         activeTool = null
                         val pt = sampleFrom(event, idx, applyRuler = true)
                         rulerLockedEdge = 0
+                        markerDraft.end()
                         if (tool === freehandTool && symmetry.active) {
                             val draftPts = freehandTool.draftPoints.toMutableList().apply { add(pt) }
                             freehandTool.onCancel()
@@ -536,6 +555,7 @@ class SketchCanvasView(
             MotionEvent.ACTION_CANCEL -> {
                 activePointerId = MotionEvent.INVALID_POINTER_ID
                 activeTool?.onCancel(); activeTool = null
+                markerDraft.end()
                 shapeStart = null; shapeEnd = null
                 lassoPoly.clear()
                 dragSelection = false; dragDx = 0.0; dragDy = 0.0
@@ -874,7 +894,7 @@ class SketchCanvasView(
             } else {
                 val hidden = if (dragSelection) selectedIds else eraserTool.pendingRemovedIds
                 tileCache.drawCommitted(canvas, camera, width, height, document, toolState.paperTone, paperPattern, hidden)
-                drawOverlaysAndDrafts(canvas)
+                drawOverlaysAndDrafts(canvas, reqRect)
             }
         } finally {
             try { holder.unlockCanvasAndPost(canvas) } catch (_: Exception) { }
@@ -889,7 +909,7 @@ class SketchCanvasView(
         }
     }
 
-    private fun drawOverlaysAndDrafts(canvas: Canvas) {
+    private fun drawOverlaysAndDrafts(canvas: Canvas, clipRect: Rect?) {
         val d = resources.displayMetrics.density
 
         // 1. Dragged selection preview
@@ -901,15 +921,19 @@ class SketchCanvasView(
             }
         }
 
-        // 2. Live Freehand (and Symmetry mirror preview)
+        // 2. Live Freehand (O(1) MarkerDraftBuffer for Copic Marker, vector replay for symmetry/variable brushes)
         if (freehandTool.active) {
-            val pts = freehandTool.draftPoints
-            if (symmetry.active) {
-                for (batch in symmetry.mirrorBatches(PackedSamples.from(pts))) {
-                    renderer.drawStroke(canvas, batch, freehandTool.draftBrush, freehandTool.draftColor, freehandTool.draftWidthScale, camera, toolState.paperTone)
-                }
+            if (markerDraft.isActive) {
+                markerDraft.composite(canvas, clipRect)
             } else {
-                renderer.drawDraft(canvas, pts, freehandTool.draftBrush, freehandTool.draftColor, freehandTool.draftWidthScale, camera, toolState.paperTone)
+                val pts = freehandTool.draftPoints
+                if (symmetry.active) {
+                    for (batch in symmetry.mirrorBatches(PackedSamples.from(pts))) {
+                        renderer.drawStroke(canvas, batch, freehandTool.draftBrush, freehandTool.draftColor, freehandTool.draftWidthScale, camera, toolState.paperTone)
+                    }
+                } else {
+                    renderer.drawDraft(canvas, pts, freehandTool.draftBrush, freehandTool.draftColor, freehandTool.draftWidthScale, camera, toolState.paperTone)
+                }
             }
         }
 

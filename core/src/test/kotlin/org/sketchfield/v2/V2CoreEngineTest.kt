@@ -26,11 +26,16 @@ class V2CoreEngineTest {
         for (feel in PressureFeel.entries) {
             assertEquals(0f, feel.calibrate(0f), 1e-5f)
             assertEquals(1f, feel.calibrate(1f), 1e-5f)
+            // Soft feather touch stays clearly above zero (no low-end cutout), and heavy press
+            // keeps growing smoothly all the way to 1.0 (no top-end flat clip).
+            assertTrue(feel.calibrate(0.02f) > 0.03f)
+            assertTrue(feel.calibrate(0.75f) < 0.96f)
+            assertTrue(feel.calibrate(0.90f) > feel.calibrate(0.75f))
         }
-        assertTrue(PressureFeel.SOFT.calibrate(0.35f) > PressureFeel.BALANCED.calibrate(0.35f))
-        assertTrue(PressureFeel.BALANCED.calibrate(0.35f) > PressureFeel.FIRM.calibrate(0.35f))
-        assertTrue(PressureFeel.BALANCED.calibrate(0.35f) in 0.55f..0.72f)
-        assertEquals(1f, PressureFeel.BALANCED.calibrate(0.75f), 1e-5f)
+        assertTrue(PressureFeel.SOFT.calibrate(0.18f) > PressureFeel.BALANCED.calibrate(0.18f))
+        assertTrue(PressureFeel.BALANCED.calibrate(0.18f) > PressureFeel.FIRM.calibrate(0.18f))
+        assertTrue(PressureFeel.BALANCED.calibrate(0.18f) in 0.44f..0.56f)
+        assertTrue(PressureFeel.BALANCED.calibrate(0.55f) in 0.78f..0.88f)
     }
 
     @Test fun pencilTiltBroadensWidthAndSoftensAlpha() {

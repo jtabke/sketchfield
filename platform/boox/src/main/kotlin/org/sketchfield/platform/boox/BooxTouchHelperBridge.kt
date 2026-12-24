@@ -174,9 +174,13 @@ class BooxTouchHelperBridge : FastInkBridge {
             runCatching { EpdController.invalidate(host, UpdateMode.HAND_WRITING_REPAINT_MODE) }
             return
         }
-        if (!activeContact || damage == null || damage.isEmpty) return
+        if (damage == null || damage.isEmpty) return
+        // While dragging a WYSIWYG brush (Copic Marker, White highlight, Tilt Pencil), use
+        // fast regional ANIMATION_X for low-lag tracking, then one crisp regional ANIMATION_QUALITY
+        // pass on pen lift to lock Kaleido 3 color fidelity with zero full-screen flash.
+        val mode = if (activeContact) UpdateMode.ANIMATION_X else UpdateMode.ANIMATION_QUALITY
         runCatching {
-            EpdController.invalidate(host, damage.left, damage.top, damage.right, damage.bottom, UpdateMode.ANIMATION_QUALITY)
+            EpdController.invalidate(host, damage.left, damage.top, damage.right, damage.bottom, mode)
         }
     }
 
@@ -269,18 +273,24 @@ class BooxTouchHelperBridge : FastInkBridge {
 
     private fun desiredBrush(state: ToolState, camera: Camera): NativeBrush {
         val curveScale = when (state.pressureFeel) {
-            PressureFeel.SOFT -> 1.08f
+            PressureFeel.SOFT -> 1.15f
             PressureFeel.BALANCED -> 1.00f
-            PressureFeel.FIRM -> 0.86f
+            PressureFeel.FIRM -> 0.84f
         }
+        // Calibrate BOOX TouchHelper live widths against the smooth ergonomic PressureFeel curve:
+        // FOUNTAIN computes width roughly linearly from raw force and drops below 1 px on feather
+        // touches if strokeWidth is too narrow. Scaling width slightly upward (1.18–1.28x) with a
+        // solid floor eliminates soft-touch skips and aligns normal/firm sketching closely with
+        // StrokeRenderer's post-lift ribbons.
         val (sdkStyle, widthMult, tintWhite) = when (state.brush) {
             ProductBrush.FINELINER -> Triple(TouchHelper.STROKE_STYLE_PENCIL, 1.00f, 0f)
-            ProductBrush.CONTOUR -> Triple(TouchHelper.STROKE_STYLE_FOUNTAIN, 1.08f * curveScale, 0f)
-            ProductBrush.PENCIL -> Triple(TouchHelper.STROKE_STYLE_FOUNTAIN, 1.14f * curveScale, 0.22f)
-            ProductBrush.BRUSH -> Triple(TouchHelper.STROKE_STYLE_FOUNTAIN, 1.03f * curveScale, 0f)
+            ProductBrush.CONTOUR -> Triple(TouchHelper.STROKE_STYLE_FOUNTAIN, 1.24f * curveScale, 0f)
+            ProductBrush.PENCIL -> Triple(TouchHelper.STROKE_STYLE_FOUNTAIN, 1.28f * curveScale, 0.26f)
+            ProductBrush.BRUSH -> Triple(TouchHelper.STROKE_STYLE_FOUNTAIN, 1.18f * curveScale, 0f)
             ProductBrush.MARKER -> Triple(TouchHelper.STROKE_STYLE_MARKER, 1.00f, 0.50f)
         }
-        val w = (state.brush.maxWidth * state.widthScale * widthMult * camera.scale).toFloat().coerceAtLeast(1f)
+        val minLivePx = if (state.brush.pressureSensitive && camera.scale >= 0.45) 6.0f else 1.2f
+        val w = (state.brush.maxWidth * state.widthScale * widthMult * camera.scale).toFloat().coerceAtLeast(minLivePx)
         val argb = if (tintWhite > 0f) blendWhite(state.color.argb, tintWhite) else state.color.argb
         return NativeBrush(sdkStyle, w, argb)
     }
@@ -345,8 +355,10 @@ class BooxTouchHelperBridge : FastInkBridge {
                 for (i in raw.indices) {
                     val q = raw[i]
                     if (!q.x.isFinite() || !q.y.isFinite()) continue
-                    val normP = (q.pressure / pressureMax).coerceIn(0f, 1f)
+                    val rawNorm = (q.pressure / pressureMax).coerceIn(0f, 1f)
                     val isEnd = i == 0 || i == raw.lastIndex
+                    // Prevent mid-stroke Wacom feather-contact jitter from pinching ribbons to 0.
+                    val normP = if (!isEnd && rawNorm < 0.012f) 0.012f else rawNorm
                     if (!isEnd && lastX.isFinite()) {
                         val dx = q.x - lastX; val dy = q.y - lastY
                         if (dx * dx + dy * dy < 0.56f && abs(normP - lastP) < 0.015f) continue

@@ -29,8 +29,8 @@ enum class ProductBrush(
         shortLabel = "Pencil",
         displayName = "Pencil",
         roleLabel = "Sketch & tilt shade",
-        minWidth = 1.6f,
-        maxWidth = 5.8f,
+        minWidth = 1.4f,
+        maxWidth = 7.2f,
         defaultScale = 1.0f,
         pressureSensitive = true,
         translucent = true,
@@ -53,8 +53,8 @@ enum class ProductBrush(
         shortLabel = "Contour",
         displayName = "Contour pen",
         roleLabel = "Line weight",
-        minWidth = 1.3f,
-        maxWidth = 7.4f,
+        minWidth = 1.2f,
+        maxWidth = 10.5f,
         defaultScale = 1.0f,
         pressureSensitive = true,
         translucent = false,
@@ -77,8 +77,8 @@ enum class ProductBrush(
         shortLabel = "Brush",
         displayName = "Brush",
         roleLabel = "Bold fill & highlights",
-        minWidth = 2.0f,
-        maxWidth = 16.0f,
+        minWidth = 1.4f,
+        maxWidth = 22.0f,
         defaultScale = 1.0f,
         pressureSensitive = true,
         translucent = false,
@@ -146,8 +146,13 @@ enum class PaletteColor(val wire: Int, val rgb: Int, val label: String) {
 
 /**
  * Wacom EMR ergonomic pressure calibration and tilt math.
- * Real 12-bit Wacom EMR digitizers report linear physical force over 0..4095 where comfortable
- * sketching sits at 0.12..0.45 and firm accents around 0.65..0.75.
+ * Real 12-bit Wacom EMR digitizers report linear physical force over 0..4095 where feather touch
+ * sits at 0.01..0.05, comfortable sketching at 0.08..0.30, and firm accents at 0.45..0.85+.
+ *
+ * Uses a smooth rational-power curve `f(p) = (p^g * (1 + k)) / (p^g + k)` so:
+ * - Light touches map smoothly above zero with zero low-end deadzone cutout.
+ * - Normal sketching occupies the rich center of the dynamic range.
+ * - Heavy pressure continues to grow smoothly all the way to 1.0 without hard flat-clipping.
  */
 enum class PressureFeel(val wire: Int, val label: String) {
     SOFT(0, "Soft"),
@@ -156,12 +161,16 @@ enum class PressureFeel(val wire: Int, val label: String) {
 
     fun calibrate(rawNormalized: Float): Float {
         if (!rawNormalized.isFinite()) return 0.5f
-        val p = rawNormalized.coerceIn(0f, 1f)
-        return when (this) {
-            SOFT -> ((p / 0.62f).coerceIn(0f, 1f)).toDouble().pow(0.55).toFloat()
-            BALANCED -> ((p / 0.72f).coerceIn(0f, 1f)).toDouble().pow(0.65).toFloat()
-            FIRM -> ((p / 0.88f).coerceIn(0f, 1f)).toDouble().pow(1.05).toFloat()
+        val p = rawNormalized.coerceIn(0f, 1f).toDouble()
+        if (p <= 0.0) return 0f
+        if (p >= 1.0) return 1f
+        val (gamma, k) = when (this) {
+            SOFT -> 0.68 to 0.38
+            BALANCED -> 0.78 to 0.55
+            FIRM -> 0.95 to 1.15
         }
+        val pg = p.pow(gamma)
+        return ((pg * (1.0 + k)) / (pg + k)).toFloat().coerceIn(0f, 1f)
     }
 
     companion object {

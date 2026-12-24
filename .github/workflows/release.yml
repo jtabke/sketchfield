@@ -48,22 +48,21 @@ jobs:
               "-PsketchfieldVersionName=$VER" \
               :probe:testDebugUnitTest :probe:lintDebug :probe:assembleDebug \
               :core:test \
-              :prototypes:editor:lintDebug :prototypes:editor:assembleRelease \
-              :prototypes:editor:assembleDebugAndroidTest
+              :app:lintDebug :app:assembleRelease \
+              :prototypes:editor:lintDebug :prototypes:editor:assembleDebugAndroidTest
             rm -rf ~/.cache/sketchfield-lab/signing
-            echo "APK_PATH=prototypes/editor/build/outputs/apk/release/editor-release.apk" >> "$GITHUB_ENV"
-            echo "ASSET_NAME=sketchfield-editor-${TAG}-generic-release.apk" >> "$GITHUB_ENV"
+            echo "APK_PATH=app/build/outputs/apk/release/app-release.apk" >> "$GITHUB_ENV"
+            echo "ASSET_NAME=sketchfield-${TAG}-generic-release.apk" >> "$GITHUB_ENV"
           else
             echo "Release signing secrets not configured; building R8-checked + debug-signed generic APK for $TAG"
             ./scripts/lab-build \
               "-PsketchfieldVersionName=$VER" \
               :probe:testDebugUnitTest :probe:lintDebug :probe:assembleDebug \
               :core:test \
-              :prototypes:editor:lintDebug :prototypes:editor:assembleDebug \
-              :prototypes:editor:assembleRelease \
-              :prototypes:editor:assembleDebugAndroidTest
-            echo "APK_PATH=prototypes/editor/build/outputs/apk/debug/editor-debug.apk" >> "$GITHUB_ENV"
-            echo "ASSET_NAME=sketchfield-editor-${TAG}-generic-debug.apk" >> "$GITHUB_ENV"
+              :app:lintDebug :app:assembleDebug :app:assembleRelease \
+              :prototypes:editor:lintDebug :prototypes:editor:assembleDebugAndroidTest
+            echo "APK_PATH=app/build/outputs/apk/debug/app-debug.apk" >> "$GITHUB_ENV"
+            echo "ASSET_NAME=sketchfield-${TAG}-generic-debug.apk" >> "$GITHUB_ENV"
           fi
       - name: Verify generic APK contains no vendor SDK artifacts
         run: |

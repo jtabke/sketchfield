@@ -25,10 +25,19 @@ jobs:
             lab-gradle-${{ runner.os }}-
       - name: Test latency reporting and optical scoring
         run: python3 -m unittest discover -s scripts -p 'test_*.py'
-      - name: Test the core, lint and build the control and generic editor
+      - name: Test the core, lint and build the control, app, and generic editor
         run: >-
           ./scripts/lab-build
           :probe:testDebugUnitTest :probe:lintDebug :probe:assembleDebug
           :core:test
+          :app:lintDebug :app:assembleDebug :app:assembleRelease
           :prototypes:editor:lintDebug :prototypes:editor:assembleDebug
           :prototypes:editor:assembleDebugAndroidTest
+      - name: Verify generic app APK contains no vendor SDK artifacts
+        run: |
+          APK="app/build/outputs/apk/release/app-release-unsigned.apk"
+          test -f "$APK"
+          if unzip -l "$APK" | grep -qiE 'onyx|boox|libonyx_pen'; then
+            echo "ERROR: Vendor artifact found in generic release APK"
+            exit 1
+          fi

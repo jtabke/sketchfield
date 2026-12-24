@@ -6,6 +6,14 @@ plugins {
 }
 
 val booxApp = providers.gradleProperty("booxApp").orNull == "true"
+val appVersionName = providers.gradleProperty("sketchfieldVersionName").orNull ?: "2.0.0-alpha.1"
+val appVersionCode = providers.gradleProperty("sketchfieldVersionCode").orNull?.toIntOrNull() ?: 9
+val releaseKeystorePath = System.getenv("SKETCHFIELD_KEYSTORE_PATH")?.takeIf { it.isNotBlank() }
+val releaseKeystorePassword = System.getenv("SKETCHFIELD_KEYSTORE_PASSWORD")?.takeIf { it.isNotBlank() }
+val releaseKeyAlias = System.getenv("SKETCHFIELD_KEY_ALIAS")?.takeIf { it.isNotBlank() }
+val releaseKeyPassword = System.getenv("SKETCHFIELD_KEY_PASSWORD")?.takeIf { it.isNotBlank() }
+val hasReleaseSigning = releaseKeystorePath != null && releaseKeystorePassword != null &&
+    releaseKeyAlias != null && releaseKeyPassword != null
 
 android {
     namespace = "org.sketchfield.app"
@@ -16,8 +24,19 @@ android {
         applicationId = "org.sketchfield.prototype.editor"
         minSdk = 29
         targetSdk = 34
-        versionCode = 9
-        versionName = "2.0.0-alpha.1"
+        versionCode = appVersionCode
+        versionName = appVersionName
+    }
+
+    if (hasReleaseSigning) {
+        signingConfigs {
+            create("release") {
+                storeFile = file(releaseKeystorePath!!)
+                storePassword = releaseKeystorePassword
+                keyAlias = releaseKeyAlias
+                keyPassword = releaseKeyPassword
+            }
+        }
     }
 
     buildTypes {
@@ -25,6 +44,9 @@ android {
             isMinifyEnabled = true
             isShrinkResources = true
             proguardFiles(getDefaultProguardFile("proguard-android-optimize.txt"), "proguard-rules.pro")
+            if (hasReleaseSigning) {
+                signingConfig = signingConfigs.getByName("release")
+            }
         }
     }
 

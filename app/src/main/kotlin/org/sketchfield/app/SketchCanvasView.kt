@@ -13,6 +13,7 @@ import android.graphics.PixelFormat
 import android.graphics.Rect
 import android.graphics.RectF
 import android.os.Build
+import android.os.SystemClock
 import android.view.InputDevice
 import android.view.MotionEvent
 import android.view.SurfaceHolder
@@ -177,6 +178,7 @@ class SketchCanvasView(
     private var frameQueued = false
     private var dirtyFull = true
     private val dirtyRect = Rect()
+    private var lastImmediateRenderMs = 0L
 
     // Overlay paints (selection box, lasso, ruler, symmetry, shape readout)
     private val guideStrokePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
@@ -442,7 +444,10 @@ class SketchCanvasView(
                             } else {
                                 markerDraft.end()
                             }
-                            freehandTool.onDown(pt, toolState, camera, document)?.let(::requestRedraw)
+                            fastInk.onWysiwygContactChanged(true, this)
+                            freehandTool.onDown(pt, toolState, camera, document)?.let {
+                                requestRedraw(it, immediate = true)
+                            }
                         }
                     }
                 }
@@ -480,7 +485,7 @@ class SketchCanvasView(
                             if (markerDraft.isActive) markerDraft.append(camera.screenX(pt.x, pt.y), camera.screenY(pt.x, pt.y))
                             dmg = dmg?.union(it) ?: it
                         }
-                        if (dmg != null) requestRedraw(if (symmetry.active) null else dmg)
+                        if (dmg != null) requestRedraw(if (symmetry.active) null else dmg, immediate = markerDraft.isActive)
                     }
                 }
             }
@@ -530,6 +535,7 @@ class SketchCanvasView(
                         val pt = sampleFrom(event, idx, applyRuler = true)
                         rulerLockedEdge = 0
                         markerDraft.end()
+                        fastInk.onWysiwygContactChanged(false, this)
                         if (tool === freehandTool && symmetry.active) {
                             val draftPts = freehandTool.draftPoints.toMutableList().apply { add(pt) }
                             freehandTool.onCancel()
@@ -546,7 +552,7 @@ class SketchCanvasView(
                                 tileCache.invalidate(dmg)
                                 onDocumentMutated?.invoke()
                             }
-                            requestRedraw(dmg)
+                            requestRedraw(dmg, immediate = true)
                             syncFastInk()
                         }
                     }
@@ -556,6 +562,7 @@ class SketchCanvasView(
                 activePointerId = MotionEvent.INVALID_POINTER_ID
                 activeTool?.onCancel(); activeTool = null
                 markerDraft.end()
+                fastInk.onWysiwygContactChanged(false, this)
                 shapeStart = null; shapeEnd = null
                 lassoPoly.clear()
                 dragSelection = false; dragDx = 0.0; dragDy = 0.0
@@ -836,13 +843,23 @@ class SketchCanvasView(
         return InputPoint(camera.worldX(sx, sy), camera.worldY(sx, sy), e.getHistoricalEventTime(histIdx), toolState.pressureFeel.calibrate(rawP), tilt)
     }
 
-    fun requestRedraw(bounds: WorldBounds?) {
+    fun requestRedraw(bounds: WorldBounds?, immediate: Boolean = false) {
         if (!surfaceReady) return
         if (bounds == null) {
             dirtyFull = true
         } else if (!dirtyFull) {
             val r = projectBounds(bounds)
             if (!r.isEmpty) dirtyRect.union(r)
+        }
+        val now = SystemClock.uptimeMillis()
+        if (immediate && now - lastImmediateRenderMs >= 10L) {
+            if (frameQueued) {
+                removeCallbacks(postFrame)
+                frameQueued = false
+            }
+            lastImmediateRenderMs = now
+            renderSurface()
+            return
         }
         if (!frameQueued) {
             frameQueued = true

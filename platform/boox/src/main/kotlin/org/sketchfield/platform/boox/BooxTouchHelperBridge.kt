@@ -51,6 +51,7 @@ class BooxTouchHelperBridge : FastInkBridge {
     private var overlayVisible = false
     private var navigating = false
     private var inFastNav = false
+    private var inFastWysiwyg = false
     private var hasPendingRawInk = false
     private var rawContactDown = false
     private var forceBypass = false
@@ -89,17 +90,26 @@ class BooxTouchHelperBridge : FastInkBridge {
 
     override fun onResumed(resumed: Boolean) {
         this.resumed = resumed
-        if (!resumed) closeHelper(flush = hasPendingRawInk) else scheduleSync()
+        if (!resumed) {
+            exitFastWysiwyg()
+            closeHelper(flush = hasPendingRawInk)
+        } else scheduleSync()
     }
 
     override fun onWindowFocus(hasFocus: Boolean) {
         this.focused = hasFocus
-        if (!hasFocus) closeHelper(flush = hasPendingRawInk) else scheduleSync()
+        if (!hasFocus) {
+            exitFastWysiwyg()
+            closeHelper(flush = hasPendingRawInk)
+        } else scheduleSync()
     }
 
     override fun onOverlayVisible(visible: Boolean) {
         this.overlayVisible = visible
-        if (visible) closeHelper(flush = hasPendingRawInk) else scheduleSync()
+        if (visible) {
+            exitFastWysiwyg()
+            closeHelper(flush = hasPendingRawInk)
+        } else scheduleSync()
     }
 
     override fun onToolStateChanged(state: ToolState, camera: Camera, document: SceneDocument, forceBypass: Boolean) {
@@ -137,6 +147,7 @@ class BooxTouchHelperBridge : FastInkBridge {
         navigating = active
         if (!available) return
         if (active) {
+            exitFastWysiwyg()
             cancelDeferredSync()
             if (helper != null) closeHelper(flush = false)
             if (!inFastNav) {
@@ -163,6 +174,33 @@ class BooxTouchHelperBridge : FastInkBridge {
     override fun onNavigationFrame(target: View) {
         if (inFastNav && available) {
             runCatching { EpdController.invalidate(target, UpdateMode.ANIMATION_X) }
+        }
+    }
+
+    override fun onWysiwygContactChanged(active: Boolean, target: View) {
+        if (!available || inFastNav) return
+        if (active) {
+            if (!inFastWysiwyg) {
+                inFastWysiwyg = true
+                runCatching {
+                    EpdController.enableA2ForSpecificView(target)
+                    EpdController.setViewDefaultUpdateMode(target, UpdateMode.ANIMATION_X)
+                    EpdController.applyTransientUpdate(UpdateMode.ANIMATION_X)
+                }
+            }
+        } else {
+            exitFastWysiwyg(target)
+        }
+    }
+
+    private fun exitFastWysiwyg(target: View? = host) {
+        if (!inFastWysiwyg) return
+        inFastWysiwyg = false
+        val v = target ?: return
+        runCatching {
+            EpdController.disableA2ForSpecificView(v)
+            EpdController.resetViewUpdateMode(v)
+            EpdController.clearTransientUpdate(false)
         }
     }
 
@@ -242,6 +280,7 @@ class BooxTouchHelperBridge : FastInkBridge {
     }
 
     override fun release() {
+        exitFastWysiwyg()
         cancelDeferredSync()
         closeHelper(flush = false)
         host = null

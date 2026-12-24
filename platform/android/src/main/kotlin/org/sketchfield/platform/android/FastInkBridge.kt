@@ -27,6 +27,7 @@ interface FastInkBridge {
     fun onExternalSceneEdit(bounds: WorldBounds?)
     fun onNavigationChanged(active: Boolean, target: View)
     fun onNavigationFrame(target: View)
+    fun onWysiwygContactChanged(active: Boolean, target: View)
     fun onWysiwygFramePosted(host: View, damage: Rect?, activeContact: Boolean, clearGhosting: Boolean = false)
     fun fullRefresh(host: View)
     fun dispatchTouch(event: MotionEvent, state: ToolState, camera: Camera, document: SceneDocument, forceBypass: Boolean = false): Boolean
@@ -50,6 +51,7 @@ class NoOpFastInkBridge : FastInkBridge {
     override fun onExternalSceneEdit(bounds: WorldBounds?) = Unit
     override fun onNavigationChanged(active: Boolean, target: View) = Unit
     override fun onNavigationFrame(target: View) = Unit
+    override fun onWysiwygContactChanged(active: Boolean, target: View) = Unit
     override fun onWysiwygFramePosted(host: View, damage: Rect?, activeContact: Boolean, clearGhosting: Boolean) = Unit
     override fun fullRefresh(host: View) { host.invalidate() }
     override fun dispatchTouch(event: MotionEvent, state: ToolState, camera: Camera, document: SceneDocument, forceBypass: Boolean): Boolean = false

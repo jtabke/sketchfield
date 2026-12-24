@@ -537,7 +537,7 @@ class StrokeRenderer {
                     tooth[y * size + x] = (fine * 3 + coarse[(y / 2) * (size / 2) + (x / 2)]) ushr 2
                 }
             }
-            val floors = intArrayOf(130, 165, 200, 230)
+            val floors = intArrayOf(185, 205, 222, 240)
             Array(floors.size) { band ->
                 val floor = floors[band]
                 val span = 255 - floor

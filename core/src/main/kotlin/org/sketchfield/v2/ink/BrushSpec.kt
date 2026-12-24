@@ -49,14 +49,14 @@ enum class ProductBrush(
         roleLabel = "Sketch & tilt shade",
         profile = BrushProfile(
             minWidth = 1.4f,
-            maxWidth = 7.2f,
-            pressureExp = 0.88f,
+            maxWidth = 6.4f,
+            pressureExp = 1.05f,
             tiltWidthMax = 2.4f,
             blendKind = BlendKind.GRAPHITE_GRAIN,
             baseAlpha = 230,
-            booxLiveWidthMult = 1.28f,
-            booxLiveTintWhite = 0.26f,
-            booxLiveMinPx = 6.0f,
+            booxLiveWidthMult = 1.04f,
+            booxLiveTintWhite = 0.24f,
+            booxLiveMinPx = 5.2f,
         ),
         defaultScale = 1.0f,
         pressureSensitive = true,
@@ -87,11 +87,11 @@ enum class ProductBrush(
         roleLabel = "Line weight",
         profile = BrushProfile(
             minWidth = 1.2f,
-            maxWidth = 10.5f,
-            pressureExp = 0.96f,
+            maxWidth = 9.5f,
+            pressureExp = 1.08f,
             blendKind = BlendKind.OPAQUE,
-            booxLiveWidthMult = 1.24f,
-            booxLiveMinPx = 6.0f,
+            booxLiveWidthMult = 1.08f,
+            booxLiveMinPx = 5.6f,
         ),
         defaultScale = 1.0f,
         pressureSensitive = true,
@@ -123,11 +123,11 @@ enum class ProductBrush(
         roleLabel = "Bold fill & highlights",
         profile = BrushProfile(
             minWidth = 1.4f,
-            maxWidth = 22.0f,
+            maxWidth = 20.0f,
             pressureExp = 1.18f,
             blendKind = BlendKind.OPAQUE,
-            booxLiveWidthMult = 1.18f,
-            booxLiveMinPx = 6.5f,
+            booxLiveWidthMult = 1.04f,
+            booxLiveMinPx = 6.0f,
         ),
         defaultScale = 1.0f,
         pressureSensitive = true,
@@ -313,13 +313,15 @@ object StylusCalibration {
 
     fun pencilAlpha(pressure: Float, tiltRad: Float = 0f, densityScale: Float = 1f): Int {
         val p = pressure.coerceIn(0f, 1f).toDouble()
-        val base = (96.0 + 159.0 * p.pow(0.60)) * densityScale.coerceIn(0.5f, 1.25f)
+        // Calibrated with StrokeRenderer's tight graphite tooth (185..240) so effective re-rendered
+        // density (~76% at mid-pressure) matches BOOX TouchHelper's 0.24 white-tinted live preview.
+        val base = (158.0 + 97.0 * p.pow(0.45)) * densityScale.coerceIn(0.5f, 1.25f)
         // Side-shading lowers density slightly so wide graphite strokes layer softly like a real 2B pencil.
         val tiltSoften = if (tiltRad > TILT_START_RAD) {
             val t = ((tiltRad - TILT_START_RAD) / (TILT_FULL_RAD - TILT_START_RAD)).coerceIn(0f, 1f)
             1.0 - 0.25 * t
         } else 1.0
-        return (base * tiltSoften).toInt().coerceIn(64, 255)
+        return (base * tiltSoften).toInt().coerceIn(96, 255)
     }
 
     const val MARKER_ALPHA = 84

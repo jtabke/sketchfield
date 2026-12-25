@@ -396,11 +396,11 @@ class BooxTouchHelperBridge : FastInkBridge {
             else -> TouchHelper.STROKE_STYLE_FOUNTAIN
         }
         val mult = if (state.brush.pressureSensitive) profile.booxLiveWidthMult * curveScale * handComp else profile.booxLiveWidthMult
-        // Scale FOUNTAIN low-end safety floor proportionally when user selects Fine (< 1.0x) sizes
-        // so small brush sizes visibly draw thinner live instead of clamping at 5.4-6.2 px.
+        // Constant screen-space brush width regardless of zoom: zooming in draws fine detail
+        // (stored with worldScale = widthScale / camera.scale) while the nib stays true to the slider.
         val scaledMinPx = (profile.booxLiveMinPx * state.widthScale.coerceAtMost(1.0f)).coerceAtLeast(2.6f)
-        val minLivePx = if (state.brush.pressureSensitive && camera.scale >= 0.45) scaledMinPx else 1.2f
-        val w = (profile.maxWidth * state.widthScale * mult * camera.scale).toFloat().coerceAtLeast(minLivePx)
+        val minLivePx = if (state.brush.pressureSensitive) scaledMinPx else 1.2f
+        val w = (profile.maxWidth * state.widthScale * mult).coerceAtLeast(minLivePx)
         val argb = if (profile.booxLiveTintWhite > 0f) blendWhite(state.color.argb, profile.booxLiveTintWhite) else state.color.argb
         return NativeBrush(sdkStyle, w, argb)
     }
@@ -527,7 +527,8 @@ class BooxTouchHelperBridge : FastInkBridge {
         // so the crisp snapped shape renders LIVE on screen before the user even lifts the pen!
         helper?.let { h -> runCatching { h.setRawDrawingRenderEnabled(false) } }
         flushPendingRawInk()
-        callbacks?.onRawLiveShapeSnapped(st.brush, st.color, st.widthScale, snapped)
+        val worldScale = ProductBrush.worldScaleForZoom(st.widthScale, cam.scale)
+        callbacks?.onRawLiveShapeSnapped(st.brush, st.color, worldScale, snapped)
     }
 
     private fun openHelper(v: View, brush: NativeBrush) {
@@ -555,7 +556,7 @@ class BooxTouchHelperBridge : FastInkBridge {
 
             override fun onRawDrawingTouchPointMoveReceived(pt: TouchPoint?) {
                 if (pt == null) return
-                var updateLine: Pair<ToolState, PackedSamples>? = null
+                var updateLine: Triple<ToolState, Float, PackedSamples>? = null
                 var movedPastHold = false
                 synchronized(draftLock) {
                     val lineStart = liveSnappedLineStart
@@ -567,7 +568,7 @@ class BooxTouchHelperBridge : FastInkBridge {
                         if (wx.isFinite() && wy.isFinite()) {
                             val updated = PackedSamples.from(listOf(lineStart, InputPoint(wx, wy, pt.timestamp, lineStart.pressure, 0f)))
                             liveSnappedShape = updated
-                            updateLine = st to updated
+                            updateLine = Triple(st, ProductBrush.worldScaleForZoom(st.widthScale, cam.scale), updated)
                         }
                     } else if (liveSnappedShape == null) {
                         draftMoves.add(TouchPoint(pt.x, pt.y, pt.pressure, pt.size, pt.timestamp))
@@ -578,8 +579,8 @@ class BooxTouchHelperBridge : FastInkBridge {
                     }
                 }
                 if (updateLine != null) {
-                    val (st, shape) = updateLine!!
-                    v.post { callbacks?.onRawLiveShapeSnapped(st.brush, st.color, st.widthScale, shape) }
+                    val (st, wScale, shape) = updateLine!!
+                    v.post { callbacks?.onRawLiveShapeSnapped(st.brush, st.color, wScale, shape) }
                 } else if (movedPastHold) {
                     v.post { rescheduleHoldSnap() }
                 }
@@ -613,10 +614,11 @@ class BooxTouchHelperBridge : FastInkBridge {
                     }
                     draftCam = null; draftState = null; draftMoves.clear(); draftList = null
                 }
+                val worldScale = ProductBrush.worldScaleForZoom(st.widthScale, cam.scale)
                 if (snappedLive != null) {
                     v.post {
-                        callbacks?.onRawLiveShapeSnapped(st.brush, st.color, st.widthScale, null)
-                        callbacks?.onRawStrokeCommitted(st.brush, st.color, st.widthScale, snappedLive, alreadySnappedLive = true)
+                        callbacks?.onRawLiveShapeSnapped(st.brush, st.color, worldScale, null)
+                        callbacks?.onRawStrokeCommitted(st.brush, st.color, worldScale, snappedLive, alreadySnappedLive = true)
                         helper?.let { h -> if (!rawPausedForUi) runCatching { h.setRawDrawingRenderEnabled(true) } }
                     }
                     return
@@ -626,7 +628,7 @@ class BooxTouchHelperBridge : FastInkBridge {
                 val base = convertPoints(raw, cam, st) ?: return
                 val packed = if (st.smoothing > 0.01f && base.size >= 4) base.smoothed(st.smoothing) else base
                 hasPendingRawInk = true
-                callbacks?.onRawStrokeCommitted(st.brush, st.color, st.widthScale, packed, alreadySnappedLive = false)
+                callbacks?.onRawStrokeCommitted(st.brush, st.color, worldScale, packed, alreadySnappedLive = false)
             }
 
             override fun onPenUpRefresh(refreshRect: RectF?) = Unit

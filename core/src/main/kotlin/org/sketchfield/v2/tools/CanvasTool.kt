@@ -70,7 +70,7 @@ class FreehandTool : CanvasTool {
         points.clear()
         latchedBrush = state.brush
         latchedColor = state.color
-        latchedScale = state.widthScale
+        latchedScale = ProductBrush.worldScaleForZoom(state.widthScale, camera.scale)
         latchedSmoothing = state.smoothing
         points.add(point)
         val r = latchedBrush.maxRadius(latchedScale)

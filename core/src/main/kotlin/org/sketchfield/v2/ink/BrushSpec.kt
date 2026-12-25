@@ -147,13 +147,13 @@ enum class ProductBrush(
             profile.minWidth + (profile.maxWidth - profile.minWidth) * p
         }
         val tiltMult = if (tiltSensitive) StylusCalibration.pencilTiltMultiplier(tiltRad, profile.tiltWidthMax) else 1f
-        return base * scale.coerceIn(0.25f, 5.0f) * tiltMult
+        return base * scale.coerceIn(MIN_WORLD_SCALE, MAX_WORLD_SCALE) * tiltMult
     }
 
     /** Worst-case radius for spatial culling and bounding boxes. */
     fun maxRadius(scale: Float = 1f): Double {
         val tiltMax = if (tiltSensitive) profile.tiltWidthMax else 1f
-        return profile.maxWidth * scale.coerceIn(0.25f, 5.0f) * tiltMax * 0.5
+        return profile.maxWidth * scale.coerceIn(MIN_WORLD_SCALE, MAX_WORLD_SCALE) * tiltMax * 0.5
     }
 
     /**
@@ -167,6 +167,13 @@ enum class ProductBrush(
         this != MARKER && color != PaletteColor.WHITE
 
     companion object {
+        const val MIN_WORLD_SCALE = 0.01f
+        const val MAX_WORLD_SCALE = 200.0f
+
+        /** Convert screen-constant UI brush scale into world-space stroke scale at [cameraScale]. */
+        fun worldScaleForZoom(screenWidthScale: Float, cameraScale: Double): Float =
+            (screenWidthScale / cameraScale.coerceAtLeast(0.05)).toFloat().coerceIn(MIN_WORLD_SCALE, MAX_WORLD_SCALE)
+
         fun decode(wire: Int): ProductBrush = entries.firstOrNull { it.wire == wire } ?: CONTOUR
     }
 }

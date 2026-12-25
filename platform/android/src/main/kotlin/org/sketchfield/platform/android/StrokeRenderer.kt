@@ -399,7 +399,7 @@ class StrokeRenderer {
         val brush = obj.brush
 
         if (!brush.pressureSensitive) {
-            val w = brush.widthAt(0.5f, obj.widthScale).coerceAtLeast(0.8f)
+            val w = brush.widthAt(0.5f, obj.widthScale).coerceAtLeast(0.02f)
             if (brush == ProductBrush.MARKER) {
                 return compileMarkerPasses(ox, oy, obj.widthScale, flow, s, w)
             }
@@ -407,10 +407,11 @@ class StrokeRenderer {
             val p = Path()
             p.moveTo(0f, 0f)
             var lx = 0f; var ly = 0f; var moved = false
+            val minStep = minOf(0.4f, w * 0.2f).coerceAtLeast(0.01f)
             for (i in 1 until n) {
                 val x = (s.x(i) - ox).toFloat()
                 val y = (s.y(i) - oy).toFloat()
-                if (i < n - 1 && abs(x - lx) < 0.4f && abs(y - ly) < 0.4f) continue
+                if (i < n - 1 && abs(x - lx) < minStep && abs(y - ly) < minStep) continue
                 p.lineTo(x, y)
                 lx = x; ly = y; moved = true
             }
@@ -432,7 +433,7 @@ class StrokeRenderer {
         w: Float,
     ): CachedStroke.MarkerPasses {
         val n = samples.size
-        val pad = w * 0.5f + 2f
+        val pad = w * 0.5f + maxOf(0.5f, w * 0.1f)
         var m = 0
         fun ensureCap(need: Int) {
             if (need <= ribX.size) return
@@ -444,11 +445,12 @@ class StrokeRenderer {
         }
         ensureCap(1)
         ribX[0] = 0f; ribY[0] = 0f; ribR[0] = 0f; m = 1
+        val minStep = minOf(0.8f, w * 0.12f).coerceAtLeast(0.02f)
         for (i in 1 until n) {
             val sx = (samples.x(i) - ox).toFloat()
             val sy = (samples.y(i) - oy).toFloat()
             val d = hypot((sx - ribX[m - 1]).toDouble(), (sy - ribY[m - 1]).toDouble()).toFloat()
-            if (i < n - 1 && d < 0.8f) continue
+            if (i < n - 1 && d < minStep) continue
             ensureCap(m + 1)
             ribX[m] = sx; ribY[m] = sy; ribR[m] = ribR[m - 1] + d
             m++
@@ -481,14 +483,15 @@ class StrokeRenderer {
 
         var passStart = 0
         var refDx = 0f; var refDy = 0f; var hasRef = false
-        val minTurnArc = (w * 0.50f).coerceAtLeast(6f)
-        val minCrossArc = (w * 2.0f).coerceAtLeast(24f)
+        val minTurnArc = (w * 0.50f).coerceAtLeast(0.15f)
+        val minCrossArc = (w * 2.0f).coerceAtLeast(0.6f)
         val crossRadSq = (w * 0.58f) * (w * 0.58f)
+        val minSeg = minOf(0.5f, w * 0.08f).coerceAtLeast(0.01f)
 
         for (i in 1 until m) {
             val dx = ribX[i] - ribX[i - 1]; val dy = ribY[i] - ribY[i - 1]
             val segLen = hypot(dx.toDouble(), dy.toDouble()).toFloat()
-            if (segLen < 0.5f) continue
+            if (segLen < minSeg) continue
             val ux = dx / segLen; val uy = dy / segLen
             val passArc = ribR[i] - ribR[passStart]
             var shouldSplit = false
@@ -533,7 +536,7 @@ class StrokeRenderer {
         val out = Path()
         val n = samples.size
         var fx = 0f; var fy = 0f
-        var fw = brush.widthAt(samples.pressure(0), widthScale, samples.tiltRad(0)).coerceAtLeast(0.8f)
+        var fw = brush.widthAt(samples.pressure(0), widthScale, samples.tiltRad(0)).coerceAtLeast(0.02f)
         out.addCircle(fx, fy, fw * 0.5f, Path.Direction.CW)
         if (n == 1) return CachedStroke.RibbonPath(ox, oy, widthScale, flow, out)
 
@@ -551,14 +554,16 @@ class StrokeRenderer {
         for (i in 1 until n) {
             val tx = (samples.x(i) - ox).toFloat()
             val ty = (samples.y(i) - oy).toFloat()
-            val tw = brush.widthAt(samples.pressure(i), widthScale, samples.tiltRad(i)).coerceAtLeast(0.8f)
-            if (i < n - 1 && abs(tx - fx) < 0.45f && abs(ty - fy) < 0.45f && abs(tw - fw) < 0.3f) continue
+            val tw = brush.widthAt(samples.pressure(i), widthScale, samples.tiltRad(i)).coerceAtLeast(0.02f)
+            val minStep = minOf(0.45f, fw * 0.25f).coerceAtLeast(0.01f)
+            val minDw = minOf(0.3f, fw * 0.12f).coerceAtLeast(0.008f)
+            if (i < n - 1 && abs(tx - fx) < minStep && abs(ty - fy) < minStep && abs(tw - fw) < minDw) continue
             if (tx == fx && ty == fy) continue
             push(tx, ty, tw * 0.5f)
             fx = tx; fy = ty; fw = tw
         }
         appendRibbonToPath(out, ribN, addJointCaps = true)
-        if (ribN >= 2 && ribR[ribN - 1] >= 1f) {
+        if (ribN >= 2 && ribR[ribN - 1] >= 0.02f) {
             out.addCircle(ribX[ribN - 1], ribY[ribN - 1], ribR[ribN - 1], Path.Direction.CW)
         }
         return CachedStroke.RibbonPath(ox, oy, widthScale, flow, out)
@@ -575,7 +580,7 @@ class StrokeRenderer {
         val n = samples.size
         val p0 = samples.pressure(0); val t0 = samples.tiltRad(0)
         var fx = 0f; var fy = 0f
-        var fw = ProductBrush.PENCIL.widthAt(p0, widthScale, t0).coerceAtLeast(0.8f)
+        var fw = ProductBrush.PENCIL.widthAt(p0, widthScale, t0).coerceAtLeast(0.02f)
         var runBand = grainBand(p0)
         var runAlpha = quantizeAlpha(StylusCalibration.pencilAlpha(p0, t0, flow))
 
@@ -600,10 +605,12 @@ class StrokeRenderer {
             val sp = samples.pressure(i); val st = samples.tiltRad(i)
             val tx = (samples.x(i) - ox).toFloat()
             val ty = (samples.y(i) - oy).toFloat()
-            val tw = ProductBrush.PENCIL.widthAt(sp, widthScale, st).coerceAtLeast(0.8f)
+            val tw = ProductBrush.PENCIL.widthAt(sp, widthScale, st).coerceAtLeast(0.02f)
             val nextBand = grainBand(sp)
             val nextAlpha = quantizeAlpha(StylusCalibration.pencilAlpha(sp, st, flow))
-            if (i < n - 1 && abs(tx - fx) < 0.45f && abs(ty - fy) < 0.45f && abs(tw - fw) < 0.3f &&
+            val minStep = minOf(0.45f, fw * 0.25f).coerceAtLeast(0.01f)
+            val minDw = minOf(0.3f, fw * 0.12f).coerceAtLeast(0.008f)
+            if (i < n - 1 && abs(tx - fx) < minStep && abs(ty - fy) < minStep && abs(tw - fw) < minDw &&
                 nextBand == runBand && nextAlpha == runAlpha) continue
             if (tx == fx && ty == fy) continue
             if (nextBand != runBand || nextAlpha != runAlpha) {

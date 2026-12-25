@@ -702,7 +702,8 @@ class SketchCanvasView(
                         val pts = ShapeGenerator.build(shapeKind, s, e, angleSnap)
                         if (pts.size >= 2) {
                             val batches = symmetry.mirrorBatches(PackedSamples.from(pts))
-                            document.addStrokeBatch(toolState.brush, toolState.color, toolState.widthScale, batches)
+                            val worldScale = ProductBrush.worldScaleForZoom(toolState.widthScale, camera.scale)
+                            document.addStrokeBatch(toolState.brush, toolState.color, worldScale, batches)
                             sceneNodeDirty = true
                             onDocumentMutated?.invoke()
                         }
@@ -1238,8 +1239,9 @@ class SketchCanvasView(
         if (sStart != null && sEnd != null) {
             val pts = ShapeGenerator.build(shapeKind, sStart, sEnd, angleSnap)
             if (pts.size >= 2) {
+                val worldScale = ProductBrush.worldScaleForZoom(toolState.widthScale, camera.scale)
                 for (batch in symmetry.mirrorBatches(PackedSamples.from(pts))) {
-                    renderer.drawStroke(canvas, batch, toolState.brush, toolState.color, toolState.widthScale, camera, toolState.paperTone)
+                    renderer.drawStroke(canvas, batch, toolState.brush, toolState.color, worldScale, camera, toolState.paperTone)
                 }
                 val dx = sEnd.x - sStart.x; val dy = sEnd.y - sStart.y
                 val len = hypot(dx, dy)

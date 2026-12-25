@@ -127,7 +127,8 @@ class StudioActivity : Activity() {
             onThreeFingerRedo = { performRedo() }
             onTextTap = { wx, wy ->
                 showPromptOverlay("Add annotation", "") { body ->
-                    if (document.addText(wx, wy, body, 22f, toolState.color) != null) {
+                    val worldFont = (22.0 / camera.scale.coerceAtLeast(0.05)).toFloat().coerceIn(2f, 400f)
+                    if (document.addText(wx, wy, body, worldFont, toolState.color) != null) {
                         notifyExternalEdit()
                     }
                     overlayHost.dismiss()

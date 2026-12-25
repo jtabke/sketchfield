@@ -151,4 +151,24 @@ class BrushParityGuardTest {
         val snappedCircle = org.sketchfield.v2.tools.ShapeRecognizer.recognizeHoldSnap(PackedSamples.from(circlePts), 1.0)
         assertTrue("Expected held circle to snap", snappedCircle != null && snappedCircle.size >= 16)
     }
+
+    @Test fun constantScreenBrushSizeHoldsExactAcrossFullZoomRange() {
+        val zooms = doubleArrayOf(0.10, 0.50, 1.0, 4.0, 12.0)
+        val screenScales = floatArrayOf(0.5f, 1.0f, 3.8f)
+        for (brush in ProductBrush.entries) {
+            for (screenScale in screenScales) {
+                val expectedScreenW = brush.widthAt(0.6f, screenScale)
+                for (zoom in zooms) {
+                    val worldScale = ProductBrush.worldScaleForZoom(screenScale, zoom)
+                    val renderedScreenW = (brush.widthAt(0.6f, worldScale) * zoom).toFloat()
+                    assertEquals(
+                        "Screen width drifted for ${brush.displayName} at scale=$screenScale zoom=$zoom",
+                        expectedScreenW,
+                        renderedScreenW,
+                        0.02f,
+                    )
+                }
+            }
+        }
+    }
 }

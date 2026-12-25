@@ -24,6 +24,7 @@ import android.widget.Toast
 import java.io.FileOutputStream
 import java.io.OutputStreamWriter
 import java.util.concurrent.Executors
+import java.util.concurrent.TimeUnit
 import kotlin.math.PI
 import kotlin.math.abs
 import kotlin.math.roundToInt
@@ -127,6 +128,13 @@ class StudioActivity : Activity() {
             onCameraChanged = {
                 syncZoomHud()
                 if (hasSelection) syncSelectionBar()
+            }
+            onNavigationActiveChanged = { navigating ->
+                if (navigating) {
+                    selectionBar.visibility = View.GONE
+                } else if (hasSelection) {
+                    syncSelectionBar()
+                }
             }
             onSelectionChanged = { syncSelectionBar() }
             onTwoFingerUndo = { performUndo() }
@@ -303,8 +311,10 @@ class StudioActivity : Activity() {
 
     override fun onDestroy() {
         canvasView.removeCallbacks(autosaveRunnable)
+        directoryView.clearThumbnailCache()
         canvasView.releaseResources()
         saveExecutor.shutdown()
+        runCatching { saveExecutor.awaitTermination(2L, TimeUnit.SECONDS) }
         store.close()
         super.onDestroy()
     }

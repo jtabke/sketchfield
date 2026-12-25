@@ -6,7 +6,6 @@ import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import org.sketchfield.v2.canvas.Camera
-import org.sketchfield.v2.canvas.TileGrid
 import org.sketchfield.v2.document.SceneDocument
 import org.sketchfield.v2.document.WorldBounds
 import org.sketchfield.v2.ink.BlendKind
@@ -105,7 +104,7 @@ class BrushParityGuardTest {
         }
     }
 
-    @Test fun rotatedRegionalTileQueryStaysTightAndDocumentDamageIsLocalized() {
+    @Test fun rotatedViewportProjectionStaysTightAndDocumentDamageIsLocalized() {
         val cam = Camera(left = 500.0, top = 500.0, scale = 1.0, angleRad = Math.toRadians(37.0))
         val l = 400.0; val t = 400.0; val r = 460.0; val b = 460.0
         val x0 = cam.worldX(l, t); val y0 = cam.worldY(l, t)
@@ -116,8 +115,8 @@ class BrushParityGuardTest {
             minOf(x0, x1, x2, x3), minOf(y0, y1, y2, y3),
             maxOf(x0, x1, x2, x3), maxOf(y0, y1, y2, y3),
         )
-        val tiles = TileGrid.tilesFor(clipWorld, TileGrid.octaveFor(cam.scale))
-        assertTrue("Expected tight rotated clip hit (<= 4 tiles), got ${tiles.size}", tiles.size <= 4)
+        assertTrue("Expected tight rotated projection (< 100w), got ${clipWorld.width}", clipWorld.width < 100.0)
+        assertTrue("Expected tight rotated projection (< 100h), got ${clipWorld.height}", clipWorld.height < 100.0)
 
         val doc = SceneDocument()
         val added = doc.addStroke(

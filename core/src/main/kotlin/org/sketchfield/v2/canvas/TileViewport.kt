@@ -1,10 +1,6 @@
 package org.sketchfield.v2.canvas
 
 import kotlin.math.cos
-import kotlin.math.floor
-import kotlin.math.ln
-import kotlin.math.pow
-import kotlin.math.roundToInt
 import kotlin.math.sin
 import org.sketchfield.v2.document.WorldBounds
 
@@ -142,52 +138,5 @@ class Camera(
     companion object {
         const val MIN_SCALE = 0.10
         const val MAX_SCALE = 12.0
-    }
-}
-
-/**
- * Pure-Kotlin 512x512 world-space tile pyramid addressing for O(1) tiled viewport caching.
- * Zoom levels are quantized to power-of-2 octaves so smooth pinch-zoom reuses cached tiles
- * cleanly until an octave boundary is crossed.
- */
-data class TileKey(val octave: Int, val tx: Long, val ty: Long)
-
-object TileGrid {
-    const val TILE_PX = 512
-
-    /** Nearest power-of-2 octave for [cameraScale] (0 = 1.0x, +1 = 2.0x, -1 = 0.5x). */
-    fun octaveFor(cameraScale: Double): Int =
-        (ln(cameraScale.coerceIn(Camera.MIN_SCALE, Camera.MAX_SCALE)) / ln(2.0)).roundToInt().coerceIn(-4, 4)
-
-    /** Render scale (pixels per world unit) baked into tiles at [octave]. */
-    fun scaleForOctave(octave: Int): Double = 2.0.pow(octave)
-
-    /** World units covered by one 512 px tile at [octave]. */
-    fun tileWorldSize(octave: Int): Double = TILE_PX / scaleForOctave(octave)
-
-    fun tileBounds(key: TileKey): WorldBounds {
-        val sz = tileWorldSize(key.octave)
-        val l = key.tx * sz
-        val t = key.ty * sz
-        return WorldBounds(l, t, l + sz, t + sz)
-    }
-
-    /** All tiles at [octave] intersecting [area] (capped for extreme zoom-out safety). */
-    fun tilesFor(area: WorldBounds, octave: Int, maxTiles: Int = 64): List<TileKey> {
-        val sz = tileWorldSize(octave)
-        val minTx = floor(area.left / sz).toLong()
-        val maxTx = floor(area.right / sz).toLong()
-        val minTy = floor(area.top / sz).toLong()
-        val maxTy = floor(area.bottom / sz).toLong()
-        val cols = (maxTx - minTx + 1L).coerceAtMost(maxTiles.toLong())
-        val rows = (maxTy - minTy + 1L).coerceAtMost(maxTiles.toLong())
-        val out = ArrayList<TileKey>((cols * rows).toInt().coerceAtMost(maxTiles))
-        for (ty in minTy..maxTy) {
-            for (tx in minTx..maxTx) {
-                out.add(TileKey(octave, tx, ty))
-                if (out.size >= maxTiles) return out
-            }
-        }
-        return out
     }
 }

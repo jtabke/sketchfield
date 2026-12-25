@@ -145,32 +145,51 @@ data class TextObject(
 class FillObject(
     override val id: Long,
     override val layerId: Long,
-    override val bounds: WorldBounds,
+    /** Unrotated local box centered at the fill's center; equals [bounds] when [angleRad] is 0. */
+    val localBounds: WorldBounds,
     val color: PaletteColor,
     val mask: PackedMask,
     val angleRad: Double = 0.0,
 ) : CanvasObject {
+    override val bounds: WorldBounds = if (angleRad == 0.0) {
+        localBounds
+    } else {
+        val cx = (localBounds.left + localBounds.right) * 0.5
+        val cy = (localBounds.top + localBounds.bottom) * 0.5
+        val hw = localBounds.width * 0.5
+        val hh = localBounds.height * 0.5
+        val ac = kotlin.math.abs(kotlin.math.cos(angleRad))
+        val as_ = kotlin.math.abs(kotlin.math.sin(angleRad))
+        val rhW = hw * ac + hh * as_
+        val rhH = hw * as_ + hh * ac
+        WorldBounds(cx - rhW, cy - rhH, cx + rhW, cy + rhH)
+    }
+
     override fun withLayer(newLayerId: Long): FillObject =
-        FillObject(id, newLayerId, bounds, color, mask, angleRad)
+        FillObject(id, newLayerId, localBounds, color, mask, angleRad)
 
     override fun withId(newId: Long): FillObject =
-        FillObject(newId, layerId, bounds, color, mask, angleRad)
+        FillObject(newId, layerId, localBounds, color, mask, angleRad)
 
     fun withColor(newColor: PaletteColor): FillObject =
-        FillObject(id, layerId, bounds, newColor, mask, angleRad)
+        FillObject(id, layerId, localBounds, newColor, mask, angleRad)
 
     override fun translated(dx: Double, dy: Double): FillObject =
-        FillObject(id, layerId, WorldBounds(bounds.left + dx, bounds.top + dy, bounds.right + dx, bounds.bottom + dy), color, mask, angleRad)
+        FillObject(
+            id, layerId,
+            WorldBounds(localBounds.left + dx, localBounds.top + dy, localBounds.right + dx, localBounds.bottom + dy),
+            color, mask, angleRad,
+        )
 
     override fun transformed(dx: Double, dy: Double, pivotX: Double, pivotY: Double, scale: Double, angleRad: Double): FillObject {
-        val cx = (bounds.left + bounds.right) * 0.5
-        val cy = (bounds.top + bounds.bottom) * 0.5
+        val cx = (localBounds.left + localBounds.right) * 0.5
+        val cy = (localBounds.top + localBounds.bottom) * 0.5
         val c = kotlin.math.cos(angleRad); val s = kotlin.math.sin(angleRad)
         val rx = (cx - pivotX) * scale; val ry = (cy - pivotY) * scale
         val ncx = pivotX + rx * c - ry * s + dx
         val ncy = pivotY + rx * s + ry * c + dy
-        val hw = bounds.width * 0.5 * scale
-        val hh = bounds.height * 0.5 * scale
+        val hw = localBounds.width * 0.5 * scale
+        val hh = localBounds.height * 0.5 * scale
         return FillObject(
             id, layerId,
             WorldBounds(ncx - hw, ncy - hh, ncx + hw, ncy + hh),
@@ -179,8 +198,8 @@ class FillObject(
     }
 
     fun hitTest(wx: Double, wy: Double): Boolean {
-        val cx = (bounds.left + bounds.right) * 0.5
-        val cy = (bounds.top + bounds.bottom) * 0.5
+        val cx = (localBounds.left + localBounds.right) * 0.5
+        val cy = (localBounds.top + localBounds.bottom) * 0.5
         val lx: Double
         val ly: Double
         if (angleRad == 0.0) {
@@ -191,39 +210,11 @@ class FillObject(
             lx = cx + dx * c - dy * s
             ly = cy + dx * s + dy * c
         }
-        val w = bounds.width; val h = bounds.height
+        val w = localBounds.width; val h = localBounds.height
         if (w <= 1e-6 || h <= 1e-6) return false
-        val u = (lx - bounds.left) / w
-        val v = (ly - bounds.top) / h
+        val u = (lx - localBounds.left) / w
+        val v = (ly - localBounds.top) / h
         return mask.isOpaqueAt(u, v)
-    }
-}
-
-class ImageObject(
-    override val id: Long,
-    override val layerId: Long,
-    override val bounds: WorldBounds,
-    val pixelWidth: Int,
-    val pixelHeight: Int,
-    val pngBytes: ByteArray,
-) : CanvasObject {
-    override fun withLayer(newLayerId: Long): ImageObject =
-        ImageObject(id, newLayerId, bounds, pixelWidth, pixelHeight, pngBytes)
-
-    override fun withId(newId: Long): ImageObject =
-        ImageObject(newId, layerId, bounds, pixelWidth, pixelHeight, pngBytes)
-
-    override fun translated(dx: Double, dy: Double): ImageObject =
-        ImageObject(id, layerId, WorldBounds(bounds.left + dx, bounds.top + dy, bounds.right + dx, bounds.bottom + dy), pixelWidth, pixelHeight, pngBytes)
-
-    override fun transformed(dx: Double, dy: Double, pivotX: Double, pivotY: Double, scale: Double, angleRad: Double): ImageObject {
-        val cx = (bounds.left + bounds.right) * 0.5
-        val cy = (bounds.top + bounds.bottom) * 0.5
-        val hw = bounds.width * 0.5 * scale
-        val hh = bounds.height * 0.5 * scale
-        val ncx = pivotX + (cx - pivotX) * scale + dx
-        val ncy = pivotY + (cy - pivotY) * scale + dy
-        return ImageObject(id, layerId, WorldBounds(ncx - hw, ncy - hh, ncx + hw, ncy + hh), pixelWidth, pixelHeight, pngBytes)
     }
 }
 

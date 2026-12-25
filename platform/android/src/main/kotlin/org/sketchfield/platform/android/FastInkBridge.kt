@@ -68,8 +68,3 @@ class NoOpFastInkBridge : FastInkBridge {
     override fun dispatchTouch(event: MotionEvent, state: ToolState, camera: Camera, document: SceneDocument, forceBypass: Boolean): Boolean = false
     override fun release() = Unit
 }
-
-/** Factory resolved at compile time via sourceSet (`platform/boox/` vs `platform/android-nobox/`). */
-interface FastInkFactory {
-    fun create(): FastInkBridge
-}

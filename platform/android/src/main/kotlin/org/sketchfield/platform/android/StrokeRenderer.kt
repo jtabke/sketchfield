@@ -754,13 +754,14 @@ class StrokeRenderer {
                 copyPixelsFromBuffer(ByteBuffer.wrap(alpha))
             }
         }
-        val cx = (obj.bounds.left + obj.bounds.right) * 0.5
-        val cy = (obj.bounds.top + obj.bounds.bottom) * 0.5
+        val lb = obj.localBounds
+        val cx = (lb.left + lb.right) * 0.5
+        val cy = (lb.top + lb.bottom) * 0.5
         val sx = camera.screenX(cx, cy)
         val sy = camera.screenY(cx, cy)
         val sc = camera.scale.toFloat()
-        val hw = (obj.bounds.width * 0.5).toFloat()
-        val hh = (obj.bounds.height * 0.5).toFloat()
+        val hw = (lb.width * 0.5).toFloat()
+        val hh = (lb.height * 0.5).toFloat()
         val deg = Math.toDegrees(camera.angleRad + obj.angleRad).toFloat()
 
         fillPaint.shader = null
@@ -789,11 +790,17 @@ class StrokeRenderer {
                 val sx = camera.screenX(obj.x, obj.y)
                 val sy = camera.screenY(obj.x, obj.y)
                 val lineH = textPaint.textSize * 1.3f
-                obj.text.split('\n').forEachIndexed { idx, line ->
-                    canvas.drawText(line, sx, sy + textPaint.textSize + idx * lineH, textPaint)
+                canvas.save()
+                canvas.translate(sx, sy)
+                if (camera.angleRad != 0.0) canvas.rotate(Math.toDegrees(camera.angleRad).toFloat())
+                try {
+                    obj.text.split('\n').forEachIndexed { idx, line ->
+                        canvas.drawText(line, 0f, textPaint.textSize + idx * lineH, textPaint)
+                    }
+                } finally {
+                    canvas.restore()
                 }
             }
-            else -> Unit
         }
     }
 

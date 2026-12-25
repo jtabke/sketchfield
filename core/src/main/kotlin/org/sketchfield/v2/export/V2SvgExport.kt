@@ -53,10 +53,11 @@ object V2SvgExport {
         val alpha = fill.mask.decodeAlpha()
         val mw = fill.mask.width
         val mh = fill.mask.height
-        val sx = fill.bounds.width / mw
-        val sy = fill.bounds.height / mh
-        val bx = fill.bounds.left - ox
-        val by = fill.bounds.top - oy
+        val lb = fill.localBounds
+        val sx = lb.width / mw
+        val sy = lb.height / mh
+        val bx = lb.left - ox
+        val by = lb.top - oy
         val d = StringBuilder()
         for (ry in 0 until mh) {
             val rowOff = ry * mw
@@ -78,8 +79,8 @@ object V2SvgExport {
         val col = if (tone.invertBlackInk && fill.color == PaletteColor.BLACK) "#f2f2f2" else hex(fill.color.rgb)
         val rot = if (kotlin.math.abs(fill.angleRad) > 1e-4) {
             val deg = Math.toDegrees(fill.angleRad)
-            val cx = bx + fill.bounds.width * 0.5
-            val cy = by + fill.bounds.height * 0.5
+            val cx = bx + lb.width * 0.5
+            val cy = by + lb.height * 0.5
             " transform=\"rotate(${f(deg)} ${f(cx)} ${f(cy)})\""
         } else ""
         out.append("    <path d=\"$d\" fill=\"$col\"$rot/>\n")

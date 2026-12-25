@@ -4,10 +4,6 @@ import android.annotation.SuppressLint
 import android.content.Context
 import android.graphics.Bitmap
 import android.graphics.Canvas
-import android.graphics.Color
-import android.graphics.DashPathEffect
-import android.graphics.Paint
-import android.graphics.Path
 import android.graphics.Rect
 import android.graphics.RectF
 import android.graphics.RenderNode
@@ -23,7 +19,6 @@ import kotlin.math.ceil
 import kotlin.math.floor
 import kotlin.math.hypot
 import kotlin.math.roundToInt
-import java.nio.ByteBuffer
 import org.sketchfield.platform.android.FastInkBridge
 import org.sketchfield.platform.android.StrokeRenderer
 import org.sketchfield.v2.canvas.Camera
@@ -36,12 +31,10 @@ import org.sketchfield.v2.ink.PackedSamples
 import org.sketchfield.v2.ink.PaletteColor
 import org.sketchfield.v2.ink.ProductBrush
 import org.sketchfield.v2.tools.EraserTool
-import org.sketchfield.v2.tools.FloodFill
 import org.sketchfield.v2.tools.FreehandTool
 import org.sketchfield.v2.tools.HoldSnapMachine
 import org.sketchfield.v2.tools.HoldSnapMoveAction
 import org.sketchfield.v2.tools.LassoSelector
-import org.sketchfield.v2.tools.PackedMask
 import org.sketchfield.v2.tools.RulerGuide
 import org.sketchfield.v2.tools.ShapeGenerator
 import org.sketchfield.v2.tools.ShapeKind
@@ -264,12 +257,12 @@ class SketchCanvasView(
 
     var onDocumentMutated: (() -> Unit)? = null
     var onCameraChanged: (() -> Unit)? = null
+    var onNavigationActiveChanged: ((Boolean) -> Unit)? = null
     var onSelectionChanged: (() -> Unit)? = null
     var onTwoFingerUndo: (() -> Unit)? = null
     var onThreeFingerRedo: (() -> Unit)? = null
     var onTextTap: ((wx: Double, wy: Double) -> Unit)? = null
     var onFillUnenclosed: (() -> Unit)? = null
-    var onGuidesChanged: (() -> Unit)? = null
 
     private var viewReady = false
     private var activeGesture: ActiveGesture = ActiveGesture.Idle
@@ -301,25 +294,7 @@ class SketchCanvasView(
     private val navNode = RenderNode("navBackdrop")
     private var navBackdrop: NavBackdrop = NavBackdrop.Empty
     private var dirtyRegion: DirtyRegion = DirtyRegion.Full
-
-    // Overlay paints (selection box, lasso, ruler, symmetry, shape readout)
-    private val guideStrokePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-        style = Paint.Style.STROKE
-        color = Color.rgb(23, 23, 23)
-    }
-    private val guideFillPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-        style = Paint.Style.FILL
-        color = Color.WHITE
-    }
-    private val guideDashPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-        style = Paint.Style.STROKE
-        color = Color.rgb(40, 40, 40)
-        pathEffect = DashPathEffect(floatArrayOf(12f, 8f), 0f)
-    }
-    private val guideTextPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-        color = Color.rgb(23, 23, 23)
-        textAlign = Paint.Align.CENTER
-    }
+    private val guidesOverlay = CanvasGuidesOverlay()
 
     init {
         setWillNotDraw(false)
@@ -437,7 +412,6 @@ class SketchCanvasView(
         pendingAntiGhostSettle = true
         syncFastInk()
         requestRedraw(null)
-        onGuidesChanged?.invoke()
     }
 
     fun setSymmetryMode(next: SymmetryGuide.Mode) {
@@ -453,7 +427,6 @@ class SketchCanvasView(
         pendingAntiGhostSettle = true
         syncFastInk()
         requestRedraw(null)
-        onGuidesChanged?.invoke()
     }
 
     fun recenterSymmetry() {
@@ -461,7 +434,6 @@ class SketchCanvasView(
         recenterSymmetryInternal()
         pendingAntiGhostSettle = true
         requestRedraw(null)
-        onGuidesChanged?.invoke()
     }
 
     private fun recenterSymmetryInternal() {
@@ -985,7 +957,7 @@ class SketchCanvasView(
                 if (ruler.hitTestClose(sx, sy, 28.0 * d)) {
                     ruler.visible = false
                     pendingAntiGhostSettle = true
-                    syncFastInk(); requestRedraw(null); onGuidesChanged?.invoke()
+                    syncFastInk(); requestRedraw(null)
                     return true
                 }
                 if (event.getToolType(0) == MotionEvent.TOOL_TYPE_FINGER && ruler.hitTestBody(sx, sy)) {
@@ -1066,87 +1038,15 @@ class SketchCanvasView(
         return false
     }
 
-    private sealed interface SymmetryControlsLayout {
-        data class OnAxis(val hx: Float, val hy: Float, val closeX: Float, val closeY: Float) : SymmetryControlsLayout
-        data class OffScreenPill(val recenterRect: RectF, val closeRect: RectF) : SymmetryControlsLayout
-    }
-
-    private fun computeSymmetryControlsLayout(): SymmetryControlsLayout {
-        val d = resources.displayMetrics.density
-        val minHx = chromeInsets.left + 44f * d
-        val maxHx = (width - chromeInsets.right - 84f * d).coerceAtLeast(minHx)
-        val minHy = chromeInsets.top + 44f * d
-        val maxHy = (height - chromeInsets.bottom - 44f * d).coerceAtLeast(minHy)
-
-        val ax = camera.screenX(symmetry.axisX, symmetry.axisY)
-        val ay = camera.screenY(symmetry.axisX, symmetry.axisY)
-
-        if (ax in minHx..maxHx && ay in minHy..maxHy) {
-            return SymmetryControlsLayout.OnAxis(ax, ay, ax + 36f * d, ay)
-        }
-
-        // For single-axis symmetry, slide the handle strictly along the axis line so it never
-        // detaches into empty space when zoomed in or rotated.
-        if (symmetry.mode == SymmetryGuide.Mode.VERTICAL || symmetry.mode == SymmetryGuide.Mode.HORIZONTAL) {
-            val isVert = symmetry.mode == SymmetryGuide.Mode.VERTICAL
-            val dirWx = if (isVert) symmetry.vertDirX() else symmetry.horizDirX()
-            val dirWy = if (isVert) symmetry.vertDirY() else symmetry.horizDirY()
-            val bx = camera.screenX(symmetry.axisX + dirWx * 100.0, symmetry.axisY + dirWy * 100.0)
-            val by = camera.screenY(symmetry.axisX + dirWx * 100.0, symmetry.axisY + dirWy * 100.0)
-            val dx = (bx - ax).toDouble()
-            val dy = (by - ay).toDouble()
-            val seg = clipInfiniteLineToRect(
-                ax.toDouble(), ay.toDouble(), dx, dy,
-                minHx.toDouble(), minHy.toDouble(), maxHx.toDouble(), maxHy.toDouble(),
-            )
-            if (seg != null) {
-                val t = 0.0.coerceIn(seg.first, seg.second)
-                val hx = (ax + t * dx).toFloat()
-                val hy = (ay + t * dy).toFloat()
-                return SymmetryControlsLayout.OnAxis(hx, hy, hx + 36f * d, hy)
-            }
-        }
-
-        // Axis (or 4-way center) is scrolled off-screen: show a compact corner Recenter + Close pill.
-        val pillH = 32f * d
-        val closeW = 32f * d
-        val recenterW = 104f * d
-        val right = width - chromeInsets.right - 12f * d
-        val top = chromeInsets.top + 12f * d
-        val closeRect = RectF(right - closeW, top, right, top + pillH)
-        val recenterRect = RectF(closeRect.left - 6f * d - recenterW, top, closeRect.left - 6f * d, top + pillH)
-        return SymmetryControlsLayout.OffScreenPill(recenterRect, closeRect)
-    }
-
-    private fun clipInfiniteLineToRect(
-        px: Double, py: Double, dx: Double, dy: Double,
-        minX: Double, minY: Double, maxX: Double, maxY: Double,
-    ): Pair<Double, Double>? {
-        var tMin = Double.NEGATIVE_INFINITY
-        var tMax = Double.POSITIVE_INFINITY
-        fun clipAxis(p: Double, d: Double, lo: Double, hi: Double): Boolean {
-            if (abs(d) < 1e-9) return p in lo..hi
-            var t1 = (lo - p) / d
-            var t2 = (hi - p) / d
-            if (t1 > t2) { val tmp = t1; t1 = t2; t2 = tmp }
-            if (t1 > tMin) tMin = t1
-            if (t2 < tMax) tMax = t2
-            return tMin <= tMax
-        }
-        if (!clipAxis(px, dx, minX, maxX)) return null
-        if (!clipAxis(py, dy, minY, maxY)) return null
-        return tMin to tMax
-    }
-
     private fun handleSymmetryTouch(event: MotionEvent): Boolean {
         val action = event.actionMasked
         val d = resources.displayMetrics.density
-        val layout = computeSymmetryControlsLayout()
+        val layout = guidesOverlay.computeSymmetryControlsLayout(symmetry, camera, width, height, chromeInsets, d)
         when (action) {
             MotionEvent.ACTION_DOWN -> {
                 val sx = event.getX(0).toDouble(); val sy = event.getY(0).toDouble()
                 when (layout) {
-                    is SymmetryControlsLayout.OnAxis -> {
+                    is CanvasGuidesOverlay.SymmetryControlsLayout.OnAxis -> {
                         if (hypot(sx - layout.closeX, sy - layout.closeY) <= 26.0 * d) {
                             setSymmetryMode(SymmetryGuide.Mode.OFF)
                             return true
@@ -1166,7 +1066,7 @@ class SketchCanvasView(
                             return true
                         }
                     }
-                    is SymmetryControlsLayout.OffScreenPill -> {
+                    is CanvasGuidesOverlay.SymmetryControlsLayout.OffScreenPill -> {
                         val pad = 8f * d
                         if (sx >= layout.closeRect.left - pad && sx <= layout.closeRect.right + pad &&
                             sy >= layout.closeRect.top - pad && sy <= layout.closeRect.bottom + pad
@@ -1422,6 +1322,7 @@ class SketchCanvasView(
         )
         activeGesture = nav
         lastPacedRedrawMs = 0L
+        onNavigationActiveChanged?.invoke(true)
         fastInk.onNavigationChanged(true, this)
         scheduleInteractiveRedraw(null)
         return nav
@@ -1454,6 +1355,7 @@ class SketchCanvasView(
             }
         }
         onCameraChanged?.invoke()
+        onNavigationActiveChanged?.invoke(false)
         sceneNodeCache = SceneNodeCache.Stale
         pendingAntiGhostSettle = true
         fastInk.onNavigationChanged(false, this)
@@ -1611,7 +1513,10 @@ class SketchCanvasView(
                 renderer.drawScene(canvas, camera, width, height, document, toolState.paperTone, paperPattern)
             }
             if (symmetry.active) {
-                drawSymmetryOverlay(canvas, showControls = false)
+                guidesOverlay.drawSymmetry(
+                    canvas, symmetry, camera, width, height, chromeInsets,
+                    resources.displayMetrics.density, showControls = false,
+                )
             }
             nav.navRenderedCam = camera.copy()
             fastInk.onNavigationFrame(this)
@@ -1690,232 +1595,51 @@ class SketchCanvasView(
                     val label = "$deg° · ${len.roundToInt()} px"
                     val mx = camera.screenX((sStart.x + sEnd.x) * 0.5, (sStart.y + sEnd.y) * 0.5)
                     val my = camera.screenY((sStart.x + sEnd.x) * 0.5, (sStart.y + sEnd.y) * 0.5) - 20f * d
-                    drawBadge(canvas, mx, my, label, d)
+                    guidesOverlay.drawBadge(canvas, mx, my, label, d)
                 }
             }
         }
 
         // 4. Lasso trail
         val lasso = activeGesture as? ActiveGesture.LassoDraw
-        if (lasso != null && lasso.poly.size >= 2) {
-            val p = Path()
-            p.moveTo(camera.screenX(lasso.poly[0].x, lasso.poly[0].y), camera.screenY(lasso.poly[0].x, lasso.poly[0].y))
-            for (i in 1 until lasso.poly.size) {
-                p.lineTo(camera.screenX(lasso.poly[i].x, lasso.poly[i].y), camera.screenY(lasso.poly[i].x, lasso.poly[i].y))
-            }
-            guideDashPaint.strokeWidth = 2f * d
-            canvas.drawPath(p, guideDashPaint)
+        if (lasso != null) {
+            guidesOverlay.drawLassoTrail(canvas, lasso.poly, camera, d)
         }
 
-        // 5. Selection bounding box
-        val sb = selectionBounds()
-        if (sb != null) {
-            val l = camera.screenX(sb.left + dragDx, sb.top + dragDy)
-            val t = camera.screenY(sb.left + dragDx, sb.top + dragDy)
-            val r = camera.screenX(sb.right + dragDx, sb.bottom + dragDy)
-            val b = camera.screenY(sb.right + dragDx, sb.bottom + dragDy)
-            val box = RectF(minOf(l, r) - 8f * d, minOf(t, b) - 8f * d, maxOf(l, r) + 8f * d, maxOf(t, b) + 8f * d)
-            guideDashPaint.strokeWidth = 1.8f * d
-            canvas.drawRect(box, guideDashPaint)
+        // 5. Selection bounding box (projects all 4 rotated corners via selectionScreenRect)
+        selectionScreenRect()?.let { rect ->
+            guidesOverlay.drawSelectionBox(canvas, rect, d)
         }
 
         // 6. Symmetry Guide axes & handle (world-locked, infinite edge-to-edge projection)
         if (symmetry.active) {
-            drawSymmetryOverlay(canvas, showControls = true)
+            guidesOverlay.drawSymmetry(canvas, symmetry, camera, width, height, chromeInsets, d, showControls = true)
         }
 
         // 7. Floating Industrial-Design Straightedge Ruler
         if (ruler.visible) {
-            canvas.save()
-            canvas.translate(ruler.centerX.toFloat(), ruler.centerY.toFloat())
-            canvas.rotate(Math.toDegrees(ruler.angleRad).toFloat())
-            val rect = RectF(-ruler.halfLength.toFloat(), -ruler.halfWidth.toFloat(), ruler.halfLength.toFloat(), ruler.halfWidth.toFloat())
-            guideFillPaint.color = Color.argb(238, 255, 255, 255)
-            canvas.drawRoundRect(rect, 6f * d, 6f * d, guideFillPaint)
-            guideFillPaint.color = Color.WHITE
-            guideStrokePaint.strokeWidth = 1.8f * d
-            canvas.drawRoundRect(rect, 6f * d, 6f * d, guideStrokePaint)
-            // Tick marks along top & bottom edges
-            val step = 12f * d
-            var x = -ruler.halfLength.toFloat() + step
-            var idx = 1
-            guideStrokePaint.strokeWidth = 1.1f * d
-            while (x < ruler.halfLength.toFloat() - step) {
-                val tick = if (idx % 5 == 0) 9f * d else 5f * d
-                canvas.drawLine(x, -ruler.halfWidth.toFloat(), x, -ruler.halfWidth.toFloat() + tick, guideStrokePaint)
-                canvas.drawLine(x, ruler.halfWidth.toFloat(), x, ruler.halfWidth.toFloat() - tick, guideStrokePaint)
-                x += step; idx++
-            }
-            // Angle readout at center + 1-tap × close pill
-            val deg = ((Math.toDegrees(ruler.angleRad).roundToInt() % 180) + 180) % 180
-            guideTextPaint.textSize = 12f * d
-            guideTextPaint.isFakeBoldText = true
-            canvas.drawText("$deg°", 0f, 4.5f * d, guideTextPaint)
-            val closeOffset = (ruler.halfLength * 0.42).toFloat()
-            guideStrokePaint.strokeWidth = 1.6f * d
-            canvas.drawCircle(closeOffset, 0f, 13f * d, guideFillPaint)
-            canvas.drawCircle(closeOffset, 0f, 13f * d, guideStrokePaint)
-            canvas.drawText("×", closeOffset, 4.5f * d, guideTextPaint)
-            canvas.restore()
-        }
-    }
-
-    private fun drawSymmetryOverlay(canvas: Canvas, showControls: Boolean) {
-        val d = resources.displayMetrics.density
-        val refWx = camera.worldX(width * 0.5, height * 0.5)
-        val refWy = camera.worldY(width * 0.5, height * 0.5)
-        val halfSpan = (hypot(width.toDouble(), height.toDouble()) / camera.scale.coerceAtLeast(0.05)) * 1.25
-        guideDashPaint.strokeWidth = 1.6f * d
-        if (symmetry.mode == SymmetryGuide.Mode.VERTICAL || symmetry.mode == SymmetryGuide.Mode.QUADRANT) {
-            val seg = symmetry.axisSegmentNear(refWx, refWy, halfSpan, isVertical = true)
-            canvas.drawLine(
-                camera.screenX(seg.x0, seg.y0), camera.screenY(seg.x0, seg.y0),
-                camera.screenX(seg.x1, seg.y1), camera.screenY(seg.x1, seg.y1),
-                guideDashPaint,
-            )
-        }
-        if (symmetry.mode == SymmetryGuide.Mode.HORIZONTAL || symmetry.mode == SymmetryGuide.Mode.QUADRANT) {
-            val seg = symmetry.axisSegmentNear(refWx, refWy, halfSpan, isVertical = false)
-            canvas.drawLine(
-                camera.screenX(seg.x0, seg.y0), camera.screenY(seg.x0, seg.y0),
-                camera.screenX(seg.x1, seg.y1), camera.screenY(seg.x1, seg.y1),
-                guideDashPaint,
-            )
-        }
-        if (!showControls) return
-
-        when (val layout = computeSymmetryControlsLayout()) {
-            is SymmetryControlsLayout.OnAxis -> {
-                guideStrokePaint.strokeWidth = 1.8f * d
-                if (!symmetry.locked) {
-                    canvas.drawCircle(layout.hx, layout.hy, 14f * d, guideFillPaint)
-                    canvas.drawCircle(layout.hx, layout.hy, 14f * d, guideStrokePaint)
-                    guideTextPaint.textSize = 11f * d
-                    guideTextPaint.isFakeBoldText = false
-                    canvas.drawText("✥", layout.hx, layout.hy + 4f * d, guideTextPaint)
-                }
-                canvas.drawCircle(layout.closeX, layout.closeY, 13f * d, guideFillPaint)
-                canvas.drawCircle(layout.closeX, layout.closeY, 13f * d, guideStrokePaint)
-                guideTextPaint.textSize = 11.5f * d
-                guideTextPaint.isFakeBoldText = true
-                canvas.drawText("×", layout.closeX, layout.closeY + 4f * d, guideTextPaint)
-            }
-            is SymmetryControlsLayout.OffScreenPill -> {
-                val r = 10f * d
-                guideStrokePaint.strokeWidth = 1.6f * d
-                canvas.drawRoundRect(layout.recenterRect, r, r, guideFillPaint)
-                canvas.drawRoundRect(layout.recenterRect, r, r, guideStrokePaint)
-                guideTextPaint.textSize = 11f * d
-                guideTextPaint.isFakeBoldText = true
-                canvas.drawText(
-                    "⌖ Recenter",
-                    layout.recenterRect.centerX(),
-                    layout.recenterRect.centerY() + 4f * d,
-                    guideTextPaint,
-                )
-                canvas.drawRoundRect(layout.closeRect, r, r, guideFillPaint)
-                canvas.drawRoundRect(layout.closeRect, r, r, guideStrokePaint)
-                canvas.drawText(
-                    "×",
-                    layout.closeRect.centerX(),
-                    layout.closeRect.centerY() + 4f * d,
-                    guideTextPaint,
-                )
-            }
+            guidesOverlay.drawRuler(canvas, ruler, d)
         }
     }
 
     private fun performFillAt(wx: Double, wy: Double) {
-        if (!document.canEditActive || width <= 0 || height <= 0) return
-        val total = document.snapshot().totalBounds()
-        if (total == null) {
-            onFillUnenclosed?.invoke()
-            return
-        }
-        val vis = camera.visibleWorldBounds(width, height)
-        val pad = maxOf(vis.width, vis.height) * 0.25
-        val visExpanded = vis.expand(pad)
-        val totalPadded = total.expand(32.0)
-        // Prefer covering the whole sketch if it fits within ~2.5x viewport so partially off-screen
-        // enclosed shapes still fill cleanly; otherwise fill within an expanded local viewport.
-        val fillWorld = if (totalPadded.width <= vis.width * 2.5 && totalPadded.height <= vis.height * 2.5) {
-            visExpanded.union(totalPadded)
-        } else {
-            visExpanded
-        }
-        val fillScale = minOf(
-            camera.scale,
-            FILL_MAX_BUF_DIM / maxOf(fillWorld.width, fillWorld.height).coerceAtLeast(1.0),
-        ).coerceAtLeast(0.05)
-        val bufW = ceil(fillWorld.width * fillScale).toInt().coerceIn(32, FILL_MAX_BUF_DIM)
-        val bufH = ceil(fillWorld.height * fillScale).toInt().coerceIn(32, FILL_MAX_BUF_DIM)
-        val fillCam = Camera(left = fillWorld.left, top = fillWorld.top, scale = fillScale, angleRad = 0.0)
-
-        val bmp = Bitmap.createBitmap(bufW, bufH, Bitmap.Config.ALPHA_8)
-        val blocked = ByteArray(bufW * bufH)
-        try {
-            val c = Canvas(bmp)
-            renderer.drawFillBoundaries(c, fillCam, document)
-            bmp.copyPixelsToBuffer(ByteBuffer.wrap(blocked))
-        } finally {
-            bmp.recycle()
-        }
-        for (i in blocked.indices) {
-            blocked[i] = if ((blocked[i].toInt() and 0xFF) >= 40) 1 else 0
-        }
-
-        val seeds = symmetry.mirrorPoints(wx, wy)
-        val results = ArrayList<Pair<WorldBounds, PackedMask>>(seeds.size)
-        val seenKeys = HashSet<Long>(seeds.size)
-        var anyUnenclosed = false
-        for ((sxW, syW) in seeds) {
-            val sx = fillCam.screenX(sxW, syW).roundToInt()
-            val sy = fillCam.screenY(sxW, syW).roundToInt()
-            when (val res = FloodFill.fill(blocked, bufW, bufH, sx, sy, bleedPx = 2)) {
-                is FloodFill.Result.Filled -> {
-                    val key = (res.minX.toLong() shl 32) xor (res.minY.toLong() shl 16) xor (res.width.toLong() shl 8) xor res.height.toLong()
-                    if (seenKeys.add(key)) {
-                        val b = WorldBounds(
-                            fillCam.worldX(res.minX.toDouble(), res.minY.toDouble()),
-                            fillCam.worldY(res.minX.toDouble(), res.minY.toDouble()),
-                            fillCam.worldX((res.minX + res.width).toDouble(), (res.minY + res.height).toDouble()),
-                            fillCam.worldY((res.minX + res.width).toDouble(), (res.minY + res.height).toDouble()),
-                        )
-                        results.add(b to res.mask)
-                    }
+        when (val outcome = CanvasFillRunner.execute(wx, wy, width, height, camera, document, renderer, symmetry)) {
+            is CanvasFillRunner.Outcome.Filled -> {
+                val added = document.addFillBatch(outcome.regions, toolState.color)
+                if (added.isNotEmpty()) {
+                    sceneNodeCache = SceneNodeCache.Stale
+                    navBackdrop = NavBackdrop.Empty
+                    pendingAntiGhostSettle = true
+                    requestRedraw(document.lastDamageBounds)
+                    onDocumentMutated?.invoke()
                 }
-                FloodFill.Result.Unenclosed -> anyUnenclosed = true
-                FloodFill.Result.BlockedSeed -> Unit
             }
+            CanvasFillRunner.Outcome.Unenclosed -> onFillUnenclosed?.invoke()
+            CanvasFillRunner.Outcome.NoOp -> Unit
         }
-
-        if (results.isNotEmpty()) {
-            val added = document.addFillBatch(results, toolState.color)
-            if (added.isNotEmpty()) {
-                sceneNodeCache = SceneNodeCache.Stale
-                navBackdrop = NavBackdrop.Empty
-                pendingAntiGhostSettle = true
-                requestRedraw(document.lastDamageBounds)
-                onDocumentMutated?.invoke()
-            }
-        } else if (anyUnenclosed) {
-            onFillUnenclosed?.invoke()
-        }
-    }
-
-    private fun drawBadge(canvas: Canvas, cx: Float, cy: Float, text: String, d: Float) {
-        guideTextPaint.textSize = 11.5f * d
-        guideTextPaint.isFakeBoldText = true
-        val tw = guideTextPaint.measureText(text)
-        val rect = RectF(cx - tw * 0.5f - 10f * d, cy - 12f * d, cx + tw * 0.5f + 10f * d, cy + 10f * d)
-        canvas.drawRoundRect(rect, 11f * d, 11f * d, guideFillPaint)
-        guideStrokePaint.strokeWidth = 1.4f * d
-        canvas.drawRoundRect(rect, 11f * d, 11f * d, guideStrokePaint)
-        canvas.drawText(text, cx, cy + 3.5f * d, guideTextPaint)
     }
 
     companion object {
         private const val EINK_FRAME_PACE_MS = 32L // ~30 Hz physical EPD ceiling
-        private const val FILL_MAX_BUF_DIM = 840
     }
 }

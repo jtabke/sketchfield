@@ -266,4 +266,24 @@ class StateMachineTest {
         assertTrue(doc.undo()) // Undo fill
         assertEquals(1, doc.objects.size)
     }
+
+    @Test fun rotatedFillObjectExpandsWorldBoundsAndPreservesHitTesting() {
+        val alpha = ByteArray(16 * 16) { 0xFF.toByte() }
+        val mask = org.sketchfield.v2.tools.PackedMask.fromAlpha(16, 16, alpha)
+        val fill = org.sketchfield.v2.document.FillObject(
+            id = 1L,
+            layerId = 1L,
+            localBounds = org.sketchfield.v2.document.WorldBounds(0.0, 40.0, 100.0, 60.0), // 100w x 20h centered at (50, 50)
+            color = PaletteColor.BLUE,
+            mask = mask,
+        )
+        val rotated = fill.transformed(0.0, 0.0, pivotX = 50.0, pivotY = 50.0, scale = 1.0, angleRad = Math.PI * 0.5)
+        // After 90 deg rotation around (50, 50), bounds should be 20w x 100h -> [40..60, 0..100].
+        assertEquals(40.0, rotated.bounds.left, 1e-4)
+        assertEquals(60.0, rotated.bounds.right, 1e-4)
+        assertEquals(0.0, rotated.bounds.top, 1e-4)
+        assertEquals(100.0, rotated.bounds.bottom, 1e-4)
+        assertTrue(rotated.hitTest(50.0, 10.0))
+        assertFalse(rotated.hitTest(10.0, 50.0))
+    }
 }

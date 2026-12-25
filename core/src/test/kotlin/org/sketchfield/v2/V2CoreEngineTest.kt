@@ -6,7 +6,6 @@ import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import org.sketchfield.v2.canvas.Camera
-import org.sketchfield.v2.canvas.TileGrid
 import org.sketchfield.v2.document.Layer
 import org.sketchfield.v2.document.SceneDocument
 import org.sketchfield.v2.document.WorldBounds
@@ -113,16 +112,18 @@ class V2CoreEngineTest {
         assertEquals(0.5f, doc.activeLayer.opacity, 1e-4f)
     }
 
-    @Test fun tileGridAddressesInfiniteWorldAndInvalidatesTightRegions() {
-        val cam = Camera(left = 100_000.0, top = -50_000.0, scale = 1.0)
+    @Test fun infiniteCameraPreservesPrecisionAndFitsBounds() {
+        val cam = Camera(left = 100_000.0, top = -50_000.0, scale = 1.0, angleRad = Math.toRadians(30.0))
+        val wx = 100_250.5; val wy = -49_820.25
+        val sx = cam.screenX(wx, wy).toDouble()
+        val sy = cam.screenY(wx, wy).toDouble()
+        assertEquals(wx, cam.worldX(sx, sy), 1e-3)
+        assertEquals(wy, cam.worldY(sx, sy), 1e-3)
+        val target = WorldBounds(100_100.0, -49_900.0, 100_400.0, -49_600.0)
+        cam.fitBounds(target, 1024, 512)
         val vis = cam.visibleWorldBounds(1024, 512)
-        val oct = TileGrid.octaveFor(cam.scale)
-        assertEquals(0, oct)
-        val tiles = TileGrid.tilesFor(vis, oct)
-        assertTrue(tiles.size in 2..9)
-        val tinyStroke = WorldBounds(100_100.0, -49_900.0, 100_120.0, -49_880.0)
-        val touched = TileGrid.tilesFor(tinyStroke, oct)
-        assertTrue("Expected tight tile hit (1-2 tiles), got ${touched.size}", touched.size <= 2)
+        assertTrue(vis.left <= target.left && vis.right >= target.right)
+        assertTrue(vis.top <= target.top && vis.bottom >= target.bottom)
     }
 
     @Test fun freehandAndEraserToolsCommitAndEraseCleanly() {

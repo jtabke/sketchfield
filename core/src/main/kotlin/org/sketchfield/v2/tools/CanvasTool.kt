@@ -28,18 +28,12 @@ data class ToolState(
     val paperTone: PaperTone = PaperTone.WHITE,
 )
 
-/** Composable input filter (e.g., ruler, symmetry, grid snap) applied before any tool sees points. */
-fun interface InputFilter {
-    fun filter(point: InputPoint, isFirst: Boolean, isLast: Boolean): InputPoint
-}
-
 /**
  * Clean pluggable tool contract eliminating mega-if/else touch trees.
  * Every tool owns its transient live state and commits atomic edits into [SceneDocument].
  */
 interface CanvasTool {
     val active: Boolean
-    fun wantsHardwareRawInk(state: ToolState, document: SceneDocument): Boolean
     fun onDown(point: InputPoint, state: ToolState, camera: Camera, document: SceneDocument): WorldBounds?
     fun onMove(point: InputPoint, state: ToolState, camera: Camera, document: SceneDocument): WorldBounds?
     fun onUp(point: InputPoint?, state: ToolState, camera: Camera, document: SceneDocument): WorldBounds?
@@ -75,12 +69,6 @@ class FreehandTool : CanvasTool {
     val draftColor: PaletteColor get() = (state as? State.Drawing)?.color ?: PaletteColor.BLACK
     val draftWidthScale: Float get() = (state as? State.Drawing)?.widthScale ?: 1f
     val draftPoints: List<InputPoint> get() = (state as? State.Drawing)?.points ?: emptyList()
-
-    override fun wantsHardwareRawInk(state: ToolState, document: SceneDocument): Boolean =
-        !state.eraserMode &&
-            state.paperTone == PaperTone.WHITE &&
-            state.brush.supportsHardwareRawInk(state.color) &&
-            document.topLayerIsActiveOpaque
 
     override fun onDown(point: InputPoint, state: ToolState, camera: Camera, document: SceneDocument): WorldBounds? {
         if (!document.canEditActive) return null
@@ -165,8 +153,6 @@ class EraserTool : CanvasTool {
 
     override val active: Boolean get() = state is State.Sweeping
     val pendingRemovedIds: Set<Long> get() = (state as? State.Sweeping)?.markedIds ?: emptySet()
-
-    override fun wantsHardwareRawInk(state: ToolState, document: SceneDocument): Boolean = false
 
     override fun onDown(point: InputPoint, state: ToolState, camera: Camera, document: SceneDocument): WorldBounds? {
         if (!document.canEditActive) return null

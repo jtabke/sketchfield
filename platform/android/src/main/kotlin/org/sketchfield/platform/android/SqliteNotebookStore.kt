@@ -54,7 +54,7 @@ class SqliteNotebookStore(context: Context) {
         }
     }
 
-    fun listNotebooks(sortByName: Boolean = false): List<NotebookMeta> {
+    fun listNotebooks(sortByName: Boolean = false): List<NotebookMeta> = synchronized(dbLock) {
         val out = ArrayList<NotebookMeta>()
         val order = if (sortByName) "LOWER(title) ASC, updated_ms DESC" else "updated_ms DESC"
         indexDb.query(
@@ -67,10 +67,10 @@ class SqliteNotebookStore(context: Context) {
                 out.add(NotebookMeta(c.getString(0), c.getString(1), c.getLong(2), c.getInt(3), c.getString(4) ?: ""))
             }
         }
-        return out
+        out
     }
 
-    fun listFolders(): List<String> {
+    fun listFolders(): List<String> = synchronized(dbLock) {
         val set = LinkedHashSet<String>()
         indexDb.query("folders", arrayOf("path"), null, null, null, null, "LOWER(path) ASC").use { c ->
             while (c.moveToNext()) {
@@ -84,20 +84,20 @@ class SqliteNotebookStore(context: Context) {
                 if (p.isNotEmpty()) set.add(p)
             }
         }
-        return set.sortedBy { it.lowercase() }
+        set.sortedBy { it.lowercase() }
     }
 
-    fun createFolder(path: String): String? {
+    fun createFolder(path: String): String? = synchronized(dbLock) {
         val clean = normalizeFolder(path)
         if (clean.isEmpty()) return null
         indexDb.insertWithOnConflict("folders", null, ContentValues(2).apply {
             put("path", clean)
             put("created_ms", System.currentTimeMillis())
         }, SQLiteDatabase.CONFLICT_IGNORE)
-        return clean
+        clean
     }
 
-    fun renameFolder(oldPath: String, newPath: String): String? {
+    fun renameFolder(oldPath: String, newPath: String): String? = synchronized(dbLock) {
         val oldClean = normalizeFolder(oldPath)
         val newClean = normalizeFolder(newPath)
         if (oldClean.isEmpty() || newClean.isEmpty() || oldClean == newClean) return null
@@ -132,36 +132,40 @@ class SqliteNotebookStore(context: Context) {
         } finally {
             indexDb.endTransaction()
         }
-        return newClean
+        newClean
     }
 
     /** Delete a folder while safely moving any sketches inside it to its parent (or root). */
     fun deleteFolder(path: String) {
-        val clean = normalizeFolder(path)
-        if (clean.isEmpty()) return
-        val parent = clean.substringBeforeLast('/', "")
-        indexDb.beginTransaction()
-        try {
-            indexDb.delete("folders", "path = ? OR path LIKE ?", arrayOf(clean, "$clean/%"))
-            indexDb.update("notebooks", ContentValues(1).apply {
-                put("folder", parent)
-            }, "folder = ? OR folder LIKE ?", arrayOf(clean, "$clean/%"))
-            indexDb.setTransactionSuccessful()
-        } finally {
-            indexDb.endTransaction()
+        synchronized(dbLock) {
+            val clean = normalizeFolder(path)
+            if (clean.isEmpty()) return
+            val parent = clean.substringBeforeLast('/', "")
+            indexDb.beginTransaction()
+            try {
+                indexDb.delete("folders", "path = ? OR path LIKE ?", arrayOf(clean, "$clean/%"))
+                indexDb.update("notebooks", ContentValues(1).apply {
+                    put("folder", parent)
+                }, "folder = ? OR folder LIKE ?", arrayOf(clean, "$clean/%"))
+                indexDb.setTransactionSuccessful()
+            } finally {
+                indexDb.endTransaction()
+            }
         }
     }
 
     fun moveNotebook(id: String, folderPath: String) {
-        val clean = normalizeFolder(folderPath)
-        if (clean.isNotEmpty()) createFolder(clean)
-        indexDb.update("notebooks", ContentValues(2).apply {
-            put("folder", clean)
-            put("updated_ms", System.currentTimeMillis())
-        }, "id = ?", arrayOf(id))
+        synchronized(dbLock) {
+            val clean = normalizeFolder(folderPath)
+            if (clean.isNotEmpty()) createFolder(clean)
+            indexDb.update("notebooks", ContentValues(2).apply {
+                put("folder", clean)
+                put("updated_ms", System.currentTimeMillis())
+            }, "id = ?", arrayOf(id))
+        }
     }
 
-    fun createNotebook(title: String, folder: String = ""): NotebookMeta {
+    fun createNotebook(title: String, folder: String = ""): NotebookMeta = synchronized(dbLock) {
         val id = UUID.randomUUID().toString()
         val now = System.currentTimeMillis()
         val clean = title.trim().ifEmpty { "Untitled Sketch" }.take(48)
@@ -175,10 +179,10 @@ class SqliteNotebookStore(context: Context) {
             put("folder", cleanFolder)
         })
         saveSnapshot(id, SceneDocument().snapshot())
-        return NotebookMeta(id, clean, now, 0, cleanFolder)
+        NotebookMeta(id, clean, now, 0, cleanFolder)
     }
 
-    fun duplicateNotebook(src: NotebookMeta): NotebookMeta {
+    fun duplicateNotebook(src: NotebookMeta): NotebookMeta = synchronized(dbLock) {
         val snap = loadDocument(src.id).snapshot()
         val copy = createNotebook("${src.title} Copy", src.folder)
         saveSnapshot(copy.id, snap)
@@ -186,17 +190,19 @@ class SqliteNotebookStore(context: Context) {
         if (srcThumb.exists()) {
             runCatching { srcThumb.copyTo(thumbnailFile(copy.id), overwrite = true) }
         }
-        return copy.copy(strokeCount = snap.objects.size)
+        copy.copy(strokeCount = snap.objects.size)
     }
 
     fun thumbnailFile(id: String): File = File(File(rootDir, id), "thumb.png")
 
     fun renameNotebook(id: String, title: String) {
-        val clean = title.trim().ifEmpty { return }.take(48)
-        indexDb.update("notebooks", ContentValues(2).apply {
-            put("title", clean)
-            put("updated_ms", System.currentTimeMillis())
-        }, "id = ?", arrayOf(id))
+        synchronized(dbLock) {
+            val clean = title.trim().ifEmpty { return }.take(48)
+            indexDb.update("notebooks", ContentValues(2).apply {
+                put("title", clean)
+                put("updated_ms", System.currentTimeMillis())
+            }, "id = ?", arrayOf(id))
+        }
     }
 
     fun deleteNotebook(id: String) {
@@ -306,12 +312,13 @@ class SqliteNotebookStore(context: Context) {
                             put("text_body", obj.text)
                         })
                         is FillObject -> {
+                            val lb = obj.localBounds
                             val maskBytes = obj.mask.encode()
                             val payload = ByteBuffer.allocate(40 + maskBytes.size).apply {
-                                putDouble(obj.bounds.left)
-                                putDouble(obj.bounds.top)
-                                putDouble(obj.bounds.right)
-                                putDouble(obj.bounds.bottom)
+                                putDouble(lb.left)
+                                putDouble(lb.top)
+                                putDouble(lb.right)
+                                putDouble(lb.bottom)
                                 putDouble(obj.angleRad)
                                 put(maskBytes)
                             }.array()

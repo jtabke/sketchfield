@@ -1,6 +1,7 @@
 package org.sketchfield.app
 
 import android.content.Context
+import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import android.graphics.Color
 import android.graphics.Typeface
@@ -43,10 +44,18 @@ class DirectoryView(
         data class Folder(val path: String) : Filter
     }
 
+    private data class CachedThumb(val lastModified: Long, val bitmap: Bitmap)
+
     var selectedFilter: Filter = Filter.All
         private set
     private var sortByName: Boolean = false
     private var activeNotebookId: String? = null
+    private val thumbCache = HashMap<String, CachedThumb>()
+
+    fun clearThumbnailCache() {
+        for (entry in thumbCache.values) entry.bitmap.recycle()
+        thumbCache.clear()
+    }
 
     private val headerSubTitle: TextView
     private val sortBtn: TextView
@@ -143,6 +152,9 @@ class DirectoryView(
         sortBtn.text = if (sortByName) "A–Z" else "Recent"
 
         val allNotebooks = store.listNotebooks(sortByName = sortByName)
+        val liveIds = allNotebooks.mapTo(HashSet(allNotebooks.size)) { it.id }
+        val staleIds = thumbCache.keys.filter { it !in liveIds }
+        for (id in staleIds) thumbCache.remove(id)?.bitmap?.recycle()
         val folders = store.listFolders()
         val activeFilter = selectedFilter
         if (activeFilter is Filter.Folder && activeFilter.path !in folders) {
@@ -293,7 +305,7 @@ class DirectoryView(
         // Transparent over pure-white card background so the card's rounded border stays razor-sharp on all 4 sides.
         val thumbWrap = FrameLayout(context)
         val thumbFile = store.thumbnailFile(meta.id)
-        val bmp = if (thumbFile.exists()) runCatching { BitmapFactory.decodeFile(thumbFile.absolutePath) }.getOrNull() else null
+        val bmp = loadCachedThumbnail(meta.id, thumbFile)
         if (bmp != null) {
             thumbWrap.addView(ImageView(context).apply {
                 setImageBitmap(bmp)
@@ -355,6 +367,26 @@ class DirectoryView(
         footer.addView(moreBtn, LayoutParams(context.dp(34), context.dp(34)))
         card.addView(footer, LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT))
         return card
+    }
+
+    private fun loadCachedThumbnail(id: String, thumbFile: java.io.File): Bitmap? {
+        if (!thumbFile.exists()) {
+            thumbCache.remove(id)?.bitmap?.recycle()
+            return null
+        }
+        val mtime = thumbFile.lastModified()
+        val cached = thumbCache[id]
+        if (cached != null && cached.lastModified == mtime && !cached.bitmap.isRecycled) {
+            return cached.bitmap
+        }
+        val decoded = runCatching { BitmapFactory.decodeFile(thumbFile.absolutePath) }.getOrNull()
+        cached?.bitmap?.recycle()
+        if (decoded != null) {
+            thumbCache[id] = CachedThumb(mtime, decoded)
+        } else {
+            thumbCache.remove(id)
+        }
+        return decoded
     }
 
     private fun sectionLabel(label: String): TextView = TextView(context).apply {

@@ -85,7 +85,13 @@ class SketchCanvasView(
     var shapeKind: ShapeKind = ShapeKind.LINE
     var angleSnap: Boolean = false
     var shapeRecognition: Boolean = true
+        set(value) {
+            field = value
+            fastInk.setShapeRecognition(value)
+            if (!value) clearLiveSnap()
+        }
     var rotationLocked: Boolean = false
+    val chromeInsets = Rect()
 
     var document: SceneDocument = SceneDocument()
         set(value) {
@@ -137,6 +143,19 @@ class SketchCanvasView(
     private var activeTool: CanvasTool? = null
     private var activePointerId = MotionEvent.INVALID_POINTER_ID
     private var rulerLockedEdge = 0
+
+    // Live hold-to-snap shape draft (shown BEFORE lifting pen for both BOOX raw ink and GPU tools!)
+    private data class LiveSnapDraft(
+        val brush: ProductBrush,
+        val color: PaletteColor,
+        val widthScale: Float,
+        val samples: PackedSamples,
+    )
+    private var liveSnapDraft: LiveSnapDraft? = null
+    private var liveSnapLineStart: InputPoint? = null
+    private var holdAnchorSx = Float.NaN
+    private var holdAnchorSy = Float.NaN
+    private val gpuHoldSnapRunnable = Runnable { attemptGpuLiveHoldSnap() }
 
     // Shape / Lasso / Selection drag transient states
     private var shapeStart: InputPoint? = null
@@ -222,18 +241,48 @@ class SketchCanvasView(
     init {
         setWillNotDraw(false)
         fastInk.bind(this, object : FastInkBridge.Callbacks {
-            override fun onRawStrokeCommitted(brush: ProductBrush, color: PaletteColor, widthScale: Float, samples: PackedSamples) {
-                val snapped = if (shapeRecognition) ShapeRecognizer.recognizeHoldSnap(samples, camera.scale) else null
+            override fun onRawStrokeCommitted(
+                brush: ProductBrush,
+                color: PaletteColor,
+                widthScale: Float,
+                samples: PackedSamples,
+                alreadySnappedLive: Boolean,
+            ) {
+                liveSnapDraft = null
+                liveSnapLineStart = null
+                val snapped = if (!alreadySnappedLive && shapeRecognition) {
+                    ShapeRecognizer.recognizeHoldSnap(samples, camera.scale)
+                } else null
                 val finalSamples = snapped ?: samples
                 val added = document.addStroke(brush, color, widthScale, finalSamples)
                 if (added != null) {
                     sceneNodeDirty = true
-                    if (snapped != null) {
-                        // Replace BOOX's freehand raw ink overlay immediately with the crisp snapped shape.
+                    if (alreadySnappedLive || snapped != null) {
                         val dmg = added.bounds.union(WorldBounds.ofPoints(samples, brush.maxRadius(widthScale)))
-                        fastInk.onExternalSceneEdit(dmg)
+                        if (alreadySnappedLive) {
+                            pendingAntiGhostSettle = true
+                            requestRedraw(dmg)
+                        } else {
+                            fastInk.onExternalSceneEdit(dmg)
+                        }
                     }
                     onDocumentMutated?.invoke()
+                }
+            }
+
+            override fun onRawLiveShapeSnapped(brush: ProductBrush, color: PaletteColor, widthScale: Float, samples: PackedSamples?) {
+                if (samples == null) {
+                    liveSnapDraft = null
+                    return
+                }
+                val isFirstSnap = liveSnapDraft == null
+                liveSnapDraft = LiveSnapDraft(brush, color, widthScale, samples)
+                if (isFirstSnap) {
+                    // Immediate crisp settle when transitioning from wobbly raw ink to snapped shape!
+                    pendingAntiGhostSettle = true
+                    requestRedraw(null)
+                } else {
+                    scheduleInteractiveRedraw(null)
                 }
             }
 
@@ -254,8 +303,51 @@ class SketchCanvasView(
     fun onOverlayVisible(visible: Boolean) = fastInk.onOverlayVisible(visible)
     fun fullRefresh() = fastInk.fullRefresh(this)
 
+    /** Update insets covered by floating top/side toolbars without resizing or shifting the canvas. */
+    fun setChromeInsets(insets: Rect) {
+        if (chromeInsets == insets) return
+        chromeInsets.set(insets)
+        fastInk.setChromeInsets(insets)
+        pendingAntiGhostSettle = true
+        requestRedraw(null)
+    }
+
+    private fun clearLiveSnap() {
+        removeCallbacks(gpuHoldSnapRunnable)
+        liveSnapDraft = null
+        liveSnapLineStart = null
+        holdAnchorSx = Float.NaN
+        holdAnchorSy = Float.NaN
+    }
+
+    private fun rescheduleGpuHoldSnap(sx: Float, sy: Float) {
+        if (!shapeRecognition || liveSnapDraft != null) return
+        if (!holdAnchorSx.isFinite() || hypot((sx - holdAnchorSx).toDouble(), (sy - holdAnchorSy).toDouble()) > 16.0) {
+            holdAnchorSx = sx; holdAnchorSy = sy
+            removeCallbacks(gpuHoldSnapRunnable)
+            postDelayed(gpuHoldSnapRunnable, 380L)
+        }
+    }
+
+    private fun attemptGpuLiveHoldSnap() {
+        if (!shapeRecognition || activeTool !== freehandTool || !freehandTool.active || liveSnapDraft != null) return
+        val pts = freehandTool.draftPoints
+        if (pts.size < 5) return
+        val snapped = ShapeRecognizer.recognizeLiveSnap(PackedSamples.from(pts), camera.scale) ?: return
+        liveSnapDraft = LiveSnapDraft(freehandTool.draftBrush, freehandTool.draftColor, freehandTool.draftWidthScale, snapped)
+        liveSnapLineStart = if (snapped.size == 2) snapped.point(0) else null
+        pendingAntiGhostSettle = true
+        requestRedraw(null)
+    }
+
     fun toggleRuler() {
-        if (!ruler.visible && width > 0 && height > 0) ruler.reset(width, height, resources.displayMetrics.density)
+        if (!ruler.visible && width > 0 && height > 0) {
+            val openW = (width - chromeInsets.left - chromeInsets.right).coerceAtLeast(200)
+            val openH = (height - chromeInsets.top - chromeInsets.bottom).coerceAtLeast(200)
+            ruler.reset(openW, openH, resources.displayMetrics.density)
+            ruler.centerX += chromeInsets.left
+            ruler.centerY += chromeInsets.top
+        }
         ruler.visible = !ruler.visible
         rulerDragMode = 0; rulerP0Id = MotionEvent.INVALID_POINTER_ID; rulerP1Id = MotionEvent.INVALID_POINTER_ID
         pendingAntiGhostSettle = true
@@ -266,8 +358,10 @@ class SketchCanvasView(
 
     fun setSymmetryMode(next: SymmetryGuide.Mode) {
         if (next != SymmetryGuide.Mode.OFF && !symmetry.active && width > 0 && height > 0) {
-            symmetry.axisX = camera.worldX(width * 0.5, height * 0.5)
-            symmetry.axisY = camera.worldY(width * 0.5, height * 0.5)
+            val cx = chromeInsets.left + (width - chromeInsets.left - chromeInsets.right) * 0.5
+            val cy = chromeInsets.top + (height - chromeInsets.top - chromeInsets.bottom) * 0.5
+            symmetry.axisX = camera.worldX(cx, cy)
+            symmetry.axisY = camera.worldY(cx, cy)
         }
         symmetry.mode = next
         symmetryDragId = MotionEvent.INVALID_POINTER_ID
@@ -279,6 +373,7 @@ class SketchCanvasView(
 
     /** Cancel any transient gesture pointers (e.g., when an overlay opens or activity pauses). */
     fun cancelTransientGestures() {
+        clearLiveSnap()
         activePointerId = MotionEvent.INVALID_POINTER_ID
         activeTool?.onCancel(); activeTool = null
         shapeStart = null; shapeEnd = null
@@ -522,10 +617,12 @@ class SketchCanvasView(
                         }
                         else -> {
                             rulerLockedEdge = 0
+                            clearLiveSnap()
                             activeTool = freehandTool
                             val pt = sampleFrom(event, idx, applyRuler = true)
                             fastInk.onWysiwygContactChanged(true, this)
                             freehandTool.onDown(pt, toolState, camera, document)?.let(::requestRedraw)
+                            rescheduleGpuHoldSnap(event.getX(idx), event.getY(idx))
                         }
                     }
                 }
@@ -550,6 +647,17 @@ class SketchCanvasView(
                     }
                     activeTool != null -> {
                         val tool = activeTool!!
+                        val curSnap = liveSnapDraft
+                        val lineStart = liveSnapLineStart
+                        if (tool === freehandTool && curSnap != null) {
+                            if (lineStart != null) {
+                                val pt = sampleFrom(event, pi, applyRuler = false)
+                                val updated = PackedSamples.from(listOf(lineStart, pt.copy(pressure = lineStart.pressure, tiltRad = 0f)))
+                                liveSnapDraft = curSnap.copy(samples = updated)
+                                scheduleInteractiveRedraw(null)
+                            }
+                            return true
+                        }
                         var dmg: WorldBounds? = null
                         for (h in 0 until event.historySize) {
                             val pt = sampleFromHistory(event, pi, h, applyRuler = true)
@@ -561,6 +669,7 @@ class SketchCanvasView(
                         tool.onMove(pt, toolState, camera, document)?.let {
                             dmg = dmg?.union(it) ?: it
                         }
+                        if (tool === freehandTool) rescheduleGpuHoldSnap(event.getX(pi), event.getY(pi))
                         if (dmg != null) scheduleInteractiveRedraw(if (symmetry.active) null else dmg)
                     }
                 }
@@ -619,19 +728,22 @@ class SketchCanvasView(
                         rulerLockedEdge = 0
                         fastInk.onWysiwygContactChanged(false, this)
                         if (tool === freehandTool) {
+                            val preSnapped = liveSnapDraft
+                            clearLiveSnap()
                             val draftPts = freehandTool.draftPoints.toMutableList().apply { add(pt) }
-                            val b = freehandTool.draftBrush
-                            val col = freehandTool.draftColor
-                            val sc = freehandTool.draftWidthScale
+                            val b = preSnapped?.brush ?: freehandTool.draftBrush
+                            val col = preSnapped?.color ?: freehandTool.draftColor
+                            val sc = preSnapped?.widthScale ?: freehandTool.draftWidthScale
                             freehandTool.onCancel()
-                            if (draftPts.isNotEmpty()) {
-                                val raw = PackedSamples.from(draftPts)
-                                val snapped = if (shapeRecognition) ShapeRecognizer.recognizeHoldSnap(raw, camera.scale) else null
+                            if (preSnapped != null || draftPts.isNotEmpty()) {
+                                val raw = if (draftPts.isNotEmpty()) PackedSamples.from(draftPts) else preSnapped!!.samples
+                                val snapped = preSnapped?.samples ?: if (shapeRecognition) ShapeRecognizer.recognizeHoldSnap(raw, camera.scale) else null
                                 val finalSamples = snapped ?: if (toolState.smoothing > 0.01f && raw.size >= 4) raw.smoothed(toolState.smoothing) else raw
                                 if (symmetry.active) {
                                     document.addStrokeBatch(b, col, sc, symmetry.mirrorBatches(finalSamples))
                                     sceneNodeDirty = true
                                     onDocumentMutated?.invoke()
+                                    if (snapped != null) pendingAntiGhostSettle = true
                                     requestRedraw(null)
                                 } else {
                                     val added = document.addStroke(b, col, sc, finalSamples)
@@ -640,6 +752,7 @@ class SketchCanvasView(
                                         onDocumentMutated?.invoke()
                                     }
                                     val dmg = added?.bounds?.union(WorldBounds.ofPoints(raw, b.maxRadius(sc))) ?: added?.bounds
+                                    if (snapped != null) pendingAntiGhostSettle = true
                                     requestRedraw(dmg)
                                     syncFastInk()
                                 }
@@ -750,8 +863,12 @@ class SketchCanvasView(
     private fun handleSymmetryTouch(event: MotionEvent): Boolean {
         val action = event.actionMasked
         val d = resources.displayMetrics.density
-        val hx = camera.screenX(symmetry.axisX, symmetry.axisY).toDouble().coerceIn(48.0 * d, (width - 48.0 * d).coerceAtLeast(48.0 * d))
-        val hy = camera.screenY(symmetry.axisX, symmetry.axisY).toDouble().coerceIn(48.0 * d, (height - 48.0 * d).coerceAtLeast(48.0 * d))
+        val minHx = chromeInsets.left + 48.0 * d
+        val maxHx = (width - chromeInsets.right - 64.0 * d).coerceAtLeast(minHx)
+        val minHy = chromeInsets.top + 48.0 * d
+        val maxHy = (height - chromeInsets.bottom - 48.0 * d).coerceAtLeast(minHy)
+        val hx = camera.screenX(symmetry.axisX, symmetry.axisY).toDouble().coerceIn(minHx, maxHx)
+        val hy = camera.screenY(symmetry.axisX, symmetry.axisY).toDouble().coerceIn(minHy, maxHy)
         val closeX = hx + 36.0 * d
         when (action) {
             MotionEvent.ACTION_DOWN -> {
@@ -1077,7 +1194,7 @@ class SketchCanvasView(
 
         val settle = pendingAntiGhostSettle
         pendingAntiGhostSettle = false
-        val activeInteractive = activeTool != null || shapeStart != null || lassoPoly.isNotEmpty() ||
+        val activeInteractive = activeTool != null || liveSnapDraft != null || shapeStart != null || lassoPoly.isNotEmpty() ||
             dragSelection || rulerDragMode != 0 || symmetryDragId != MotionEvent.INVALID_POINTER_ID
         fastInk.onWysiwygFramePosted(
             this,
@@ -1099,8 +1216,13 @@ class SketchCanvasView(
             }
         }
 
-        // 2. Live Freehand (GPU multi-pass Copic Marker buildup, symmetry mirror, & variable brushes)
-        if (freehandTool.active) {
+        // 2. Live Freehand (or live hold-snapped shape preview while pen is still down!)
+        val snap = liveSnapDraft
+        if (snap != null) {
+            for (batch in symmetry.mirrorBatches(snap.samples)) {
+                renderer.drawStroke(canvas, batch, snap.brush, snap.color, snap.widthScale, camera, toolState.paperTone)
+            }
+        } else if (freehandTool.active) {
             val pts = freehandTool.draftPoints
             if (symmetry.active) {
                 for (batch in symmetry.mirrorBatches(PackedSamples.from(pts))) {
@@ -1178,8 +1300,12 @@ class SketchCanvasView(
                     guideDashPaint,
                 )
             }
-            val hx = sx.coerceIn(48f * d, (width - 48f * d).coerceAtLeast(48f * d))
-            val hy = sy.coerceIn(48f * d, (height - 48f * d).coerceAtLeast(48f * d))
+            val minHx = chromeInsets.left + 48f * d
+            val maxHx = (width - chromeInsets.right - 64f * d).coerceAtLeast(minHx)
+            val minHy = chromeInsets.top + 48f * d
+            val maxHy = (height - chromeInsets.bottom - 48f * d).coerceAtLeast(minHy)
+            val hx = sx.coerceIn(minHx, maxHx)
+            val hy = sy.coerceIn(minHy, maxHy)
             guideStrokePaint.strokeWidth = 1.8f * d
             canvas.drawCircle(hx, hy, 14f * d, guideFillPaint)
             canvas.drawCircle(hx, hy, 14f * d, guideStrokePaint)

@@ -304,6 +304,40 @@ object LassoSelector {
  * raw-ink strokes and GPU WYSIWYG strokes with zero extra latency during normal freehand drawing.
  */
 object ShapeRecognizer {
+    /** Recognize a crisp geometric shape from stroke samples (used by live hold-still timer). */
+    fun recognizeLiveSnap(
+        samples: PackedSamples,
+        cameraScale: Double,
+        minSizePx: Double = 28.0,
+    ): PackedSamples? {
+        val n = samples.size
+        if (n < 5) return null
+        val scale = cameraScale.coerceAtLeast(0.05)
+        val viewSamples = ArrayList<org.sketchfield.core.ink.StrokeSample>(n)
+        var pSum = 0f
+        for (i in 0 until n) {
+            val p = samples.pressure(i)
+            pSum += p
+            viewSamples.add(
+                org.sketchfield.core.ink.StrokeSample(
+                    x = samples.x(i) * scale,
+                    y = samples.y(i) * scale,
+                    timeMs = samples.timeMs(i),
+                    pressure = p,
+                )
+            )
+        }
+        val recognized = org.sketchfield.core.ink.ShapeInk.recognize(viewSamples, minSize = minSizePx) ?: return null
+        if (recognized.size < 2) return null
+        val avgP = (pSum / n).coerceIn(0.35f, 0.85f)
+        val inv = 1.0 / scale
+        val out = ArrayList<InputPoint>(recognized.size)
+        for (s in recognized) {
+            out.add(InputPoint(s.x * inv, s.y * inv, s.timeMs, avgP, 0f))
+        }
+        return PackedSamples.from(out)
+    }
+
     fun recognizeHoldSnap(
         samples: PackedSamples,
         cameraScale: Double,
@@ -326,28 +360,13 @@ object ShapeRecognizer {
         if (dwellMs < minHoldMs) return null
 
         val bodyCount = (dwellStart + 1).coerceIn(5, n)
-        val viewSamples = ArrayList<org.sketchfield.core.ink.StrokeSample>(bodyCount)
-        var pSum = 0f
-        for (i in 0 until bodyCount) {
-            val p = samples.pressure(i)
-            pSum += p
-            viewSamples.add(
-                org.sketchfield.core.ink.StrokeSample(
-                    x = samples.x(i) * scale,
-                    y = samples.y(i) * scale,
-                    timeMs = samples.timeMs(i),
-                    pressure = p,
-                )
-            )
-        }
-        val recognized = org.sketchfield.core.ink.ShapeInk.recognize(viewSamples, minSize = minSizePx) ?: return null
-        if (recognized.size < 2) return null
-        val avgP = (pSum / bodyCount).coerceIn(0.35f, 0.85f)
-        val inv = 1.0 / scale
-        val out = ArrayList<InputPoint>(recognized.size)
-        for (s in recognized) {
-            out.add(InputPoint(s.x * inv, s.y * inv, s.timeMs, avgP, 0f))
-        }
-        return PackedSamples.from(out)
+        val body = if (bodyCount == n) samples else PackedSamples(
+            samples.xs.copyOf(bodyCount),
+            samples.ys.copyOf(bodyCount),
+            samples.times.copyOf(bodyCount),
+            samples.pressures.copyOf(bodyCount),
+            samples.tilts.copyOf(bodyCount),
+        )
+        return recognizeLiveSnap(body, scale, minSizePx)
     }
 }

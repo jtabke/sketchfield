@@ -16,6 +16,7 @@ import com.onyx.android.sdk.pen.TouchHelper
 import com.onyx.android.sdk.pen.data.TouchPointList
 import com.onyx.android.sdk.rx.RxManager
 import kotlin.math.abs
+import kotlin.math.hypot
 import org.lsposed.hiddenapibypass.HiddenApiBypass
 import org.sketchfield.platform.android.FastInkBridge
 import org.sketchfield.v2.canvas.Camera
@@ -26,6 +27,7 @@ import org.sketchfield.v2.ink.InputPoint
 import org.sketchfield.v2.ink.PackedSamples
 import org.sketchfield.v2.ink.PressureFeel
 import org.sketchfield.v2.ink.ProductBrush
+import org.sketchfield.v2.tools.ShapeRecognizer
 import org.sketchfield.v2.tools.ToolState
 
 /**
@@ -60,11 +62,19 @@ class BooxTouchHelperBridge : FastInkBridge {
     private var forceBypass = false
     private var pressureMax = 4096f
     private var syncQueued = false
+    private val chromeInsets = Rect()
+    private val activeLimitRect = Rect()
+    private var shapeRecognition = true
 
+    private val draftLock = Any()
     private var draftCam: Camera? = null
     private var draftState: ToolState? = null
     private val draftMoves = ArrayList<TouchPoint>(256)
     private var draftList: List<TouchPoint>? = null
+    private var holdAnchorX = Float.NaN
+    private var holdAnchorY = Float.NaN
+    private var liveSnappedShape: PackedSamples? = null
+    private var liveSnappedLineStart: InputPoint? = null
     private var lastToolState = ToolState()
     private var lastCamera = Camera()
     private var lastDoc: SceneDocument? = null
@@ -72,6 +82,10 @@ class BooxTouchHelperBridge : FastInkBridge {
     private val deferredSync = Runnable {
         syncQueued = false
         trySync()
+    }
+
+    private val holdSnapRunnable = Runnable {
+        attemptLiveHoldSnap()
     }
 
     override val available: Boolean get() = isBoox && !failed
@@ -139,6 +153,22 @@ class BooxTouchHelperBridge : FastInkBridge {
         // Coalesce rapid rail browsing (80 ms) off the click frame so UI taps stay ~7 ms while
         // flushing pending raw ink promptly before the stylus moves back to the canvas.
         scheduleSync(delayMs = 80L)
+    }
+
+    override fun setChromeInsets(insets: Rect) {
+        if (chromeInsets == insets) return
+        chromeInsets.set(insets)
+        val v = host ?: return
+        val nextLimit = computeLimitRect(v)
+        if (helper != null && nextLimit != activeLimitRect) {
+            closeHelper(flush = hasPendingRawInk)
+            scheduleSync(delayMs = 60L)
+        }
+    }
+
+    override fun setShapeRecognition(enabled: Boolean) {
+        shapeRecognition = enabled
+        if (!enabled) cancelHoldSnap()
     }
 
     override fun onExternalSceneEdit(bounds: WorldBounds?) {
@@ -427,65 +457,176 @@ class BooxTouchHelperBridge : FastInkBridge {
         openHelper(checkNotNull(host), desired)
     }
 
+    private fun computeLimitRect(v: View): Rect {
+        val r = Rect(
+            chromeInsets.left.coerceAtLeast(0),
+            chromeInsets.top.coerceAtLeast(0),
+            (v.width - chromeInsets.right).coerceAtLeast(0),
+            (v.height - chromeInsets.bottom).coerceAtLeast(0),
+        )
+        if (!r.intersect(0, 0, v.width, v.height)) r.setEmpty()
+        return r
+    }
+
+    private fun cancelHoldSnap() {
+        host?.removeCallbacks(holdSnapRunnable)
+        holdAnchorX = Float.NaN
+        holdAnchorY = Float.NaN
+    }
+
+    private fun rescheduleHoldSnap() {
+        val v = host ?: return
+        v.removeCallbacks(holdSnapRunnable)
+        if (shapeRecognition && rawContactDown && liveSnappedShape == null) {
+            v.postDelayed(holdSnapRunnable, LIVE_HOLD_SNAP_MS)
+        }
+    }
+
+    private fun convertPoints(raw: List<TouchPoint>, cam: Camera, st: ToolState): PackedSamples? {
+        val pts = ArrayList<InputPoint>(raw.size)
+        var lastX = Float.NaN; var lastY = Float.NaN; var lastP = Float.NaN
+        for (i in raw.indices) {
+            val q = raw[i]
+            if (!q.x.isFinite() || !q.y.isFinite()) continue
+            val rawNorm = (q.pressure / pressureMax).coerceIn(0f, 1f)
+            val isEnd = i == 0 || i == raw.lastIndex
+            // Prevent mid-stroke Wacom feather-contact jitter from pinching ribbons to 0.
+            val normP = if (!isEnd && rawNorm < 0.012f) 0.012f else rawNorm
+            if (!isEnd && lastX.isFinite()) {
+                val dx = q.x - lastX; val dy = q.y - lastY
+                if (dx * dx + dy * dy < 0.56f && abs(normP - lastP) < 0.015f) continue
+            }
+            val wx = cam.worldX(q.x.toDouble(), q.y.toDouble())
+            val wy = cam.worldY(q.x.toDouble(), q.y.toDouble())
+            if (!wx.isFinite() || !wy.isFinite()) continue
+            pts.add(InputPoint(wx, wy, q.timestamp, st.pressureFeel.calibrate(normP, st.stylusProfile), tiltRad = 0f))
+            lastX = q.x; lastY = q.y; lastP = normP
+        }
+        return if (pts.isEmpty()) null else PackedSamples.from(pts)
+    }
+
+    private fun attemptLiveHoldSnap() {
+        if (!shapeRecognition || !rawContactDown || liveSnappedShape != null) return
+        val snapshot: List<TouchPoint>
+        val cam: Camera
+        val st: ToolState
+        synchronized(draftLock) {
+            cam = draftCam ?: return
+            st = draftState ?: return
+            if (draftMoves.size < 5) return
+            snapshot = ArrayList(draftMoves)
+        }
+        val packed = convertPoints(snapshot, cam, st) ?: return
+        val snapped = ShapeRecognizer.recognizeLiveSnap(packed, cam.scale) ?: return
+        synchronized(draftLock) {
+            if (!rawContactDown) return
+            liveSnappedShape = snapped
+            liveSnappedLineStart = if (snapped.size == 2) snapped.point(0) else null
+        }
+        // Clear BOOX's wobbly hardware raw-ink overlay immediately while keeping Wacom input active
+        // so the crisp snapped shape renders LIVE on screen before the user even lifts the pen!
+        helper?.let { h -> runCatching { h.setRawDrawingRenderEnabled(false) } }
+        flushPendingRawInk()
+        callbacks?.onRawLiveShapeSnapped(st.brush, st.color, st.widthScale, snapped)
+    }
+
     private fun openHelper(v: View, brush: NativeBrush) {
-        val limit = Rect()
-        if (!v.getLocalVisibleRect(limit) || limit.isEmpty) return
+        val limit = computeLimitRect(v)
+        if (limit.isEmpty) return
+        activeLimitRect.set(limit)
         val cb = object : RawInputCallback() {
             override fun onBeginRawDrawing(flag: Boolean, pt: TouchPoint?) {
-                draftCam = lastCamera.copy()
-                draftState = lastToolState
-                draftMoves.clear()
-                draftList = null
-                if (pt != null) draftMoves.add(TouchPoint(pt.x, pt.y, pt.pressure, pt.size, pt.timestamp))
+                synchronized(draftLock) {
+                    draftCam = lastCamera.copy()
+                    draftState = lastToolState
+                    draftMoves.clear()
+                    draftList = null
+                    liveSnappedShape = null
+                    liveSnappedLineStart = null
+                    if (pt != null) {
+                        draftMoves.add(TouchPoint(pt.x, pt.y, pt.pressure, pt.size, pt.timestamp))
+                        holdAnchorX = pt.x; holdAnchorY = pt.y
+                    } else {
+                        holdAnchorX = Float.NaN; holdAnchorY = Float.NaN
+                    }
+                }
+                v.post { rescheduleHoldSnap() }
             }
 
             override fun onRawDrawingTouchPointMoveReceived(pt: TouchPoint?) {
-                if (pt != null) draftMoves.add(TouchPoint(pt.x, pt.y, pt.pressure, pt.size, pt.timestamp))
+                if (pt == null) return
+                var updateLine: Pair<ToolState, PackedSamples>? = null
+                var movedPastHold = false
+                synchronized(draftLock) {
+                    val lineStart = liveSnappedLineStart
+                    val cam = draftCam
+                    val st = draftState
+                    if (lineStart != null && cam != null && st != null) {
+                        val wx = cam.worldX(pt.x.toDouble(), pt.y.toDouble())
+                        val wy = cam.worldY(pt.x.toDouble(), pt.y.toDouble())
+                        if (wx.isFinite() && wy.isFinite()) {
+                            val updated = PackedSamples.from(listOf(lineStart, InputPoint(wx, wy, pt.timestamp, lineStart.pressure, 0f)))
+                            liveSnappedShape = updated
+                            updateLine = st to updated
+                        }
+                    } else if (liveSnappedShape == null) {
+                        draftMoves.add(TouchPoint(pt.x, pt.y, pt.pressure, pt.size, pt.timestamp))
+                        if (!holdAnchorX.isFinite() || hypot((pt.x - holdAnchorX).toDouble(), (pt.y - holdAnchorY).toDouble()) > 16.0) {
+                            holdAnchorX = pt.x; holdAnchorY = pt.y
+                            movedPastHold = true
+                        }
+                    }
+                }
+                if (updateLine != null) {
+                    val (st, shape) = updateLine!!
+                    v.post { callbacks?.onRawLiveShapeSnapped(st.brush, st.color, st.widthScale, shape) }
+                } else if (movedPastHold) {
+                    v.post { rescheduleHoldSnap() }
+                }
             }
 
             override fun onRawDrawingTouchPointListReceived(list: TouchPointList?) {
                 list?.points?.takeIf { it.isNotEmpty() }?.let { pts ->
-                    draftList = pts.map { TouchPoint(it.x, it.y, it.pressure, it.size, it.timestamp) }
+                    synchronized(draftLock) {
+                        draftList = pts.map { TouchPoint(it.x, it.y, it.pressure, it.size, it.timestamp) }
+                    }
                 }
             }
 
             override fun onEndRawDrawing(outside: Boolean, pt: TouchPoint?) {
                 rawContactDown = false
-                val cam = draftCam ?: return
-                val st = draftState ?: return
-                val raw = ArrayList<TouchPoint>()
-                raw.addAll(draftList ?: draftMoves)
-                if (pt != null && (raw.isEmpty() || raw.last().x != pt.x || raw.last().y != pt.y)) {
-                    raw.add(TouchPoint(pt.x, pt.y, pt.pressure, pt.size, pt.timestamp))
+                v.post { cancelHoldSnap() }
+                val cam: Camera
+                val st: ToolState
+                val raw: ArrayList<TouchPoint>
+                val snappedLive: PackedSamples?
+                synchronized(draftLock) {
+                    cam = draftCam ?: return
+                    st = draftState ?: return
+                    snappedLive = liveSnappedShape
+                    liveSnappedShape = null
+                    liveSnappedLineStart = null
+                    raw = ArrayList<TouchPoint>()
+                    raw.addAll(draftList ?: draftMoves)
+                    if (pt != null && (raw.isEmpty() || raw.last().x != pt.x || raw.last().y != pt.y)) {
+                        raw.add(TouchPoint(pt.x, pt.y, pt.pressure, pt.size, pt.timestamp))
+                    }
+                    draftCam = null; draftState = null; draftMoves.clear(); draftList = null
                 }
-                draftCam = null; draftState = null; draftMoves.clear(); draftList = null
+                if (snappedLive != null) {
+                    v.post {
+                        callbacks?.onRawLiveShapeSnapped(st.brush, st.color, st.widthScale, null)
+                        callbacks?.onRawStrokeCommitted(st.brush, st.color, st.widthScale, snappedLive, alreadySnappedLive = true)
+                        helper?.let { h -> if (!rawPausedForUi) runCatching { h.setRawDrawingRenderEnabled(true) } }
+                    }
+                    return
+                }
                 if (outside || raw.isEmpty()) return
 
-                val pts = ArrayList<InputPoint>(raw.size)
-                var lastX = Float.NaN; var lastY = Float.NaN; var lastP = Float.NaN
-                for (i in raw.indices) {
-                    val q = raw[i]
-                    if (!q.x.isFinite() || !q.y.isFinite()) continue
-                    val rawNorm = (q.pressure / pressureMax).coerceIn(0f, 1f)
-                    val isEnd = i == 0 || i == raw.lastIndex
-                    // Prevent mid-stroke Wacom feather-contact jitter from pinching ribbons to 0.
-                    val normP = if (!isEnd && rawNorm < 0.012f) 0.012f else rawNorm
-                    if (!isEnd && lastX.isFinite()) {
-                        val dx = q.x - lastX; val dy = q.y - lastY
-                        if (dx * dx + dy * dy < 0.56f && abs(normP - lastP) < 0.015f) continue
-                    }
-                    val wx = cam.worldX(q.x.toDouble(), q.y.toDouble())
-                    val wy = cam.worldY(q.x.toDouble(), q.y.toDouble())
-                    if (!wx.isFinite() || !wy.isFinite()) continue
-                    pts.add(InputPoint(wx, wy, q.timestamp, st.pressureFeel.calibrate(normP, st.stylusProfile), tiltRad = 0f))
-                    lastX = q.x; lastY = q.y; lastP = normP
-                }
-                if (pts.isEmpty()) return
-                val packed = PackedSamples.from(pts).let {
-                    if (st.smoothing > 0.01f && it.size >= 4) it.smoothed(st.smoothing) else it
-                }
+                val base = convertPoints(raw, cam, st) ?: return
+                val packed = if (st.smoothing > 0.01f && base.size >= 4) base.smoothed(st.smoothing) else base
                 hasPendingRawInk = true
-                callbacks?.onRawStrokeCommitted(st.brush, st.color, st.widthScale, packed)
+                callbacks?.onRawStrokeCommitted(st.brush, st.color, st.widthScale, packed, alreadySnappedLive = false)
             }
 
             override fun onPenUpRefresh(refreshRect: RectF?) = Unit
@@ -523,11 +664,17 @@ class BooxTouchHelperBridge : FastInkBridge {
     }
 
     private fun closeHelper(flush: Boolean) {
+        cancelHoldSnap()
         val h = helper ?: return
         helper = null
         activeBrush = null
+        activeLimitRect.setEmpty()
         rawContactDown = false
         rawPausedForUi = false
+        synchronized(draftLock) {
+            liveSnappedShape = null
+            liveSnappedLineStart = null
+        }
         runCatching { h.setRawDrawingEnabled(false) }
         runCatching { h.closeRawDrawing() }
         if (flush) flushPendingRawInk()
@@ -545,5 +692,6 @@ class BooxTouchHelperBridge : FastInkBridge {
 
     companion object {
         private const val TAG = "SketchfieldV2Boox"
+        private const val LIVE_HOLD_SNAP_MS = 380L
     }
 }

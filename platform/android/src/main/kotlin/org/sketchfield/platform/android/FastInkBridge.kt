@@ -24,6 +24,8 @@ interface FastInkBridge {
     fun onWindowFocus(hasFocus: Boolean)
     fun onOverlayVisible(visible: Boolean)
     fun onToolStateChanged(state: ToolState, camera: Camera, document: SceneDocument, forceBypass: Boolean = false)
+    fun setChromeInsets(insets: Rect)
+    fun setShapeRecognition(enabled: Boolean)
     fun onExternalSceneEdit(bounds: WorldBounds?)
     fun onNavigationChanged(active: Boolean, target: View)
     fun onNavigationFrame(target: View)
@@ -37,7 +39,8 @@ interface FastInkBridge {
     fun release()
 
     interface Callbacks {
-        fun onRawStrokeCommitted(brush: ProductBrush, color: PaletteColor, widthScale: Float, samples: PackedSamples)
+        fun onRawStrokeCommitted(brush: ProductBrush, color: PaletteColor, widthScale: Float, samples: PackedSamples, alreadySnappedLive: Boolean = false)
+        fun onRawLiveShapeSnapped(brush: ProductBrush, color: PaletteColor, widthScale: Float, samples: PackedSamples?)
         fun onRequestRepaint(bounds: WorldBounds?)
     }
 }
@@ -51,6 +54,8 @@ class NoOpFastInkBridge : FastInkBridge {
     override fun onWindowFocus(hasFocus: Boolean) = Unit
     override fun onOverlayVisible(visible: Boolean) = Unit
     override fun onToolStateChanged(state: ToolState, camera: Camera, document: SceneDocument, forceBypass: Boolean) = Unit
+    override fun setChromeInsets(insets: Rect) = Unit
+    override fun setShapeRecognition(enabled: Boolean) = Unit
     override fun onExternalSceneEdit(bounds: WorldBounds?) = Unit
     override fun onNavigationChanged(active: Boolean, target: View) = Unit
     override fun onNavigationFrame(target: View) = Unit

@@ -107,18 +107,9 @@ class StudioActivity : Activity() {
         railOnRight = prefs.getBoolean("rail_right", false)
 
         val root = FrameLayout(this).apply { setBackgroundColor(Color.WHITE) }
-        val shell = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
-        root.addView(shell, FrameLayout.LayoutParams(-1, -1))
 
-        topBar = buildTopBar()
-        topDivider = divider()
-        shell.addView(topBar, LinearLayout.LayoutParams(-1, dp(50)))
-        shell.addView(topDivider, LinearLayout.LayoutParams(-1, dp(1).coerceAtLeast(1)))
-
-        workspace = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
-        leftRail = buildToolRail()
-        railDivider = divider()
-
+        // Full-bleed canvas fills 100% behind floating toolbars so toggling Focus mode or swapping
+        // rail sides NEVER shifts or resizes the canvas — it simply uncovers the area behind chrome!
         val canvasStage = FrameLayout(this)
         canvasView = SketchCanvasView(this, createFastInkBridge()).apply {
             rotationLocked = prefs.getBoolean("rotation_locked", false)
@@ -148,18 +139,30 @@ class StudioActivity : Activity() {
         // Floating Selection Action Pill (anchored near selected strokes when Lasso selects)
         selectionBar = buildSelectionBar()
         canvasStage.addView(selectionBar, FrameLayout.LayoutParams(-2, -2, Gravity.TOP or Gravity.START))
+        root.addView(canvasStage, FrameLayout.LayoutParams(-1, -1))
+
+        // Floating chrome overlay (top bar + side tool rail; transparent non-clickable open center)
+        val chromeShell = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
+        topBar = buildTopBar().apply { isClickable = true }
+        topDivider = divider()
+        chromeShell.addView(topBar, LinearLayout.LayoutParams(-1, dp(50)))
+        chromeShell.addView(topDivider, LinearLayout.LayoutParams(-1, dp(1).coerceAtLeast(1)))
+
+        workspace = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
+        leftRail = buildToolRail().apply { isClickable = true }
+        railDivider = divider()
+        assembleWorkspace()
+        chromeShell.addView(workspace, LinearLayout.LayoutParams(-1, 0, 1f))
+        root.addView(chromeShell, FrameLayout.LayoutParams(-1, -1))
 
         // Floating Focus-mode exit button (visible only in Focus mode)
         focusExitBtn = iconActionButton(R.drawable.ic_focus_exit, "Exit focus mode") { toggleFocusMode(false) }.apply {
             background = ContextCompatPill(selected = false)
             visibility = View.GONE
         }
-        canvasStage.addView(focusExitBtn, FrameLayout.LayoutParams(dp(44), dp(44), Gravity.TOP or Gravity.END).apply {
+        root.addView(focusExitBtn, FrameLayout.LayoutParams(dp(44), dp(44), Gravity.TOP or Gravity.END).apply {
             topMargin = dp(10); marginEnd = dp(10)
         })
-
-        assembleWorkspace(canvasStage)
-        shell.addView(workspace, LinearLayout.LayoutParams(-1, 0, 1f))
 
         overlayHost = OverlayHost(this) { visible, dismissedRect ->
             if (visible) canvasView.cancelTransientGestures()
@@ -187,22 +190,40 @@ class StudioActivity : Activity() {
         canvasView.configureFastUiChrome(leftRail)
         canvasView.configureFastUiChrome(selectionBar)
         canvasView.configureFastUiChrome(overlayHost)
+        syncChromeInsets()
 
         applyInitialState()
         openLastOrCreateNotebook()
     }
 
-    private fun assembleWorkspace(canvasStage: View) {
+    private fun assembleWorkspace() {
         workspace.removeAllViews()
+        val openCenter = View(this) // Transparent non-clickable spacer letting touches reach canvasStage!
         if (railOnRight) {
-            workspace.addView(canvasStage, LinearLayout.LayoutParams(0, -1, 1f))
+            workspace.addView(openCenter, LinearLayout.LayoutParams(0, -1, 1f))
             workspace.addView(railDivider, LinearLayout.LayoutParams(dp(1).coerceAtLeast(1), -1))
             workspace.addView(leftRail, LinearLayout.LayoutParams(dp(58), -1))
         } else {
             workspace.addView(leftRail, LinearLayout.LayoutParams(dp(58), -1))
             workspace.addView(railDivider, LinearLayout.LayoutParams(dp(1).coerceAtLeast(1), -1))
-            workspace.addView(canvasStage, LinearLayout.LayoutParams(0, -1, 1f))
+            workspace.addView(openCenter, LinearLayout.LayoutParams(0, -1, 1f))
         }
+    }
+
+    private fun syncChromeInsets() {
+        val insets = if (focusMode) {
+            android.graphics.Rect(0, 0, 0, 0)
+        } else {
+            val railW = dp(59)
+            val topH = dp(51)
+            android.graphics.Rect(
+                if (railOnRight) 0 else railW,
+                topH,
+                if (railOnRight) railW else 0,
+                0,
+            )
+        }
+        canvasView.setChromeInsets(insets)
     }
 
     override fun onResume() {
@@ -590,7 +611,8 @@ class StudioActivity : Activity() {
         leftRail.visibility = vis
         railDivider.visibility = vis
         focusExitBtn.visibility = if (enable) View.VISIBLE else View.GONE
-        canvasView.syncFastInk()
+        syncChromeInsets()
+        if (canvasView.hasSelection) syncSelectionBar()
     }
 
     private fun syncRailVisuals() {
@@ -652,16 +674,21 @@ class StudioActivity : Activity() {
         val barH = selectionBar.measuredHeight
         val stageW = canvasView.width.coerceAtLeast(barW + dp(20))
         val stageH = canvasView.height.coerceAtLeast(barH + dp(20))
+        val ins = canvasView.chromeInsets
         val pad = dp(10).toFloat()
         val gap = dp(14).toFloat()
-        val desiredX = (rect.centerX() - barW * 0.5f).coerceIn(pad, (stageW - barW - pad).coerceAtLeast(pad))
+        val minX = ins.left + pad
+        val maxX = (stageW - ins.right - barW - pad).coerceAtLeast(minX)
+        val minY = ins.top + pad
+        val maxY = (stageH - ins.bottom - barH - pad).coerceAtLeast(minY)
+        val desiredX = (rect.centerX() - barW * 0.5f).coerceIn(minX, maxX)
         val aboveY = rect.top - barH - gap
         val belowY = rect.bottom + gap
         val desiredY = when {
-            aboveY >= pad -> aboveY
-            belowY + barH <= stageH - pad -> belowY
-            else -> pad
-        }.coerceIn(pad, (stageH - barH - pad).coerceAtLeast(pad))
+            aboveY >= minY -> aboveY
+            belowY + barH <= stageH - ins.bottom - pad -> belowY
+            else -> minY
+        }.coerceIn(minY, maxY)
         selectionBar.translationX = desiredX
         selectionBar.translationY = desiredY
         canvasView.pulseUiView(selectionBar)
@@ -870,10 +897,9 @@ class StudioActivity : Activity() {
         box.addView(menuRow("Tool Rail Side", if (railOnRight) "Right" else "Left", false) {
             railOnRight = !railOnRight
             prefs.edit().putBoolean("rail_right", railOnRight).apply()
-            val stage = (0 until workspace.childCount).map { workspace.getChildAt(it) }
-                .first { it !== leftRail && it !== railDivider }
-            assembleWorkspace(stage)
-            canvasView.onHostResumed(true)
+            assembleWorkspace()
+            syncChromeInsets()
+            if (canvasView.hasSelection) syncSelectionBar()
             overlayHost.dismiss()
         }, LinearLayout.LayoutParams(-1, dp(42)))
 

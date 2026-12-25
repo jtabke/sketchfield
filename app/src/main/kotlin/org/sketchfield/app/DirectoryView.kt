@@ -12,9 +12,7 @@ import android.widget.FrameLayout
 import android.widget.ImageButton
 import android.widget.ImageView
 import android.widget.LinearLayout
-import android.widget.ScrollView
 import android.widget.TextView
-import kotlin.math.roundToInt
 import org.sketchfield.platform.android.NotebookMeta
 import org.sketchfield.platform.android.SqliteNotebookStore
 
@@ -34,12 +32,8 @@ class DirectoryView(
         fun onResumeCurrent()
         fun onCreateNotebook(folder: String)
         fun onCreateFolder(parentFolder: String)
-        fun onRenameNotebook(meta: NotebookMeta)
-        fun onMoveNotebook(meta: NotebookMeta)
-        fun onDuplicateNotebook(meta: NotebookMeta)
-        fun onDeleteNotebook(meta: NotebookMeta)
-        fun onRenameFolder(folderPath: String)
-        fun onDeleteFolder(folderPath: String)
+        fun onSketchActionsRequested(meta: NotebookMeta)
+        fun onFolderActionsRequested(folderPath: String)
         fun onPulseView(view: View)
     }
 
@@ -68,7 +62,7 @@ class DirectoryView(
         val topBar = LinearLayout(context).apply {
             orientation = HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
-            setPadding(dp(14), dp(4), dp(12), dp(4))
+            setPadding(context.dp(14), context.dp(4), context.dp(12), context.dp(4))
             setBackgroundColor(context.getColor(R.color.editor_paper))
         }
 
@@ -92,50 +86,47 @@ class DirectoryView(
             refresh(activeNotebookId)
             callbacks.onPulseView(this)
         }
-        topBar.addView(sortBtn, LayoutParams(LayoutParams.WRAP_CONTENT, dp(36)).apply { marginEnd = dp(8) })
+        topBar.addView(sortBtn, LayoutParams(LayoutParams.WRAP_CONTENT, context.dp(36)).apply { marginEnd = context.dp(8) })
 
-        val newFolderBtn = pillButton("+ Folder") {
-            val parent = if (selectedFilter == FILTER_ALL || selectedFilter == FILTER_UNFILED) "" else selectedFilter
-            callbacks.onCreateFolder(parent)
-        }
-        topBar.addView(newFolderBtn, LayoutParams(LayoutParams.WRAP_CONTENT, dp(36)).apply { marginEnd = dp(8) })
+        val newFolderBtn = pillButton("+ Folder") { callbacks.onCreateFolder(activeTargetFolder()) }
+        topBar.addView(newFolderBtn, LayoutParams(LayoutParams.WRAP_CONTENT, context.dp(36)).apply { marginEnd = context.dp(8) })
 
-        val newSketchBtn = pillButton("+ New sketch", primary = true) {
-            val targetFolder = if (selectedFilter == FILTER_ALL || selectedFilter == FILTER_UNFILED) "" else selectedFilter
-            callbacks.onCreateNotebook(targetFolder)
-        }
-        topBar.addView(newSketchBtn, LayoutParams(LayoutParams.WRAP_CONTENT, dp(36)).apply { marginEnd = dp(8) })
+        val newSketchBtn = pillButton("+ New sketch", primary = true) { callbacks.onCreateNotebook(activeTargetFolder()) }
+        topBar.addView(newSketchBtn, LayoutParams(LayoutParams.WRAP_CONTENT, context.dp(36)).apply { marginEnd = context.dp(8) })
 
         resumeBtn = pillButton("Canvas →") { callbacks.onResumeCurrent() }
-        topBar.addView(resumeBtn, LayoutParams(LayoutParams.WRAP_CONTENT, dp(36)))
+        topBar.addView(resumeBtn, LayoutParams(LayoutParams.WRAP_CONTENT, context.dp(36)))
 
-        addView(topBar, LayoutParams(LayoutParams.MATCH_PARENT, dp(56)))
-        addView(dividerView(), LayoutParams(LayoutParams.MATCH_PARENT, dp(1).coerceAtLeast(1)))
+        addView(topBar, LayoutParams(LayoutParams.MATCH_PARENT, context.dp(56)))
+        addView(context.einkDivider(), LayoutParams(LayoutParams.MATCH_PARENT, context.dp(1).coerceAtLeast(1)))
 
         // ── Split Body: Folder Tree (Left) + Sketch Gallery Grid (Right) ──────
         val body = LinearLayout(context).apply { orientation = HORIZONTAL }
 
         folderTreeContainer = LinearLayout(context).apply {
             orientation = VERTICAL
-            setPadding(dp(10), dp(12), dp(10), dp(16))
+            setPadding(context.dp(10), context.dp(12), context.dp(10), context.dp(16))
         }
-        val folderScroll = einkScroll().apply {
+        val folderScroll = context.einkScroll().apply {
             addView(folderTreeContainer, FrameLayout.LayoutParams(FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.WRAP_CONTENT))
         }
-        body.addView(folderScroll, LayoutParams(dp(206), LayoutParams.MATCH_PARENT))
-        body.addView(dividerView(), LayoutParams(dp(1).coerceAtLeast(1), LayoutParams.MATCH_PARENT))
+        body.addView(folderScroll, LayoutParams(context.dp(206), LayoutParams.MATCH_PARENT))
+        body.addView(context.einkDivider(), LayoutParams(context.dp(1).coerceAtLeast(1), LayoutParams.MATCH_PARENT))
 
         galleryContainer = LinearLayout(context).apply {
             orientation = VERTICAL
-            setPadding(dp(16), dp(14), dp(16), dp(24))
+            setPadding(context.dp(16), context.dp(14), context.dp(16), context.dp(24))
         }
-        val galleryScroll = einkScroll().apply {
+        val galleryScroll = context.einkScroll().apply {
             addView(galleryContainer, FrameLayout.LayoutParams(FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.WRAP_CONTENT))
         }
         body.addView(galleryScroll, LayoutParams(0, LayoutParams.MATCH_PARENT, 1f))
 
         addView(body, LayoutParams(LayoutParams.MATCH_PARENT, 0, 1f))
     }
+
+    private fun activeTargetFolder(): String =
+        if (selectedFilter == FILTER_ALL || selectedFilter == FILTER_UNFILED) "" else selectedFilter
 
     fun selectFolder(filter: String, activeId: String?) {
         selectedFilter = filter
@@ -169,21 +160,19 @@ class DirectoryView(
                 orientation = HORIZONTAL
                 gravity = Gravity.CENTER_VERTICAL
                 setBackgroundResource(R.drawable.editor_pill_background)
-                isSelected = active
-                isActivated = active
-                setPadding(dp(10 + indentLevel * 12), dp(6), dp(4), dp(6))
+                markActive(active)
+                setPadding(context.dp(10 + indentLevel * 12), context.dp(6), context.dp(4), context.dp(6))
                 setOnClickListener {
                     selectedFilter = filterKey
                     refresh(activeNotebookId)
                     callbacks.onPulseView(this@DirectoryView)
                 }
             }
-            val icon = ImageView(context).apply {
+            row.addView(ImageView(context).apply {
                 setImageResource(R.drawable.ic_folder)
                 setColorFilter(context.getColor(R.color.editor_ink))
                 scaleType = ImageView.ScaleType.CENTER_INSIDE
-            }
-            row.addView(icon, LayoutParams(dp(16), dp(16)).apply { marginEnd = dp(8) })
+            }, LayoutParams(context.dp(16), context.dp(16)).apply { marginEnd = context.dp(8) })
             row.addView(TextView(context).apply {
                 text = label
                 textSize = 13f
@@ -196,7 +185,7 @@ class DirectoryView(
                 text = count.toString()
                 textSize = 11.5f
                 setTextColor(context.getColor(R.color.editor_disabled))
-                setPadding(dp(4), 0, dp(4), 0)
+                setPadding(context.dp(4), 0, context.dp(4), 0)
             })
             if (manageablePath != null) {
                 val more = ImageButton(context).apply {
@@ -206,27 +195,26 @@ class DirectoryView(
                     setBackgroundResource(R.drawable.editor_action_background)
                     stateListAnimator = null
                     scaleType = ImageView.ScaleType.CENTER_INSIDE
-                    setPadding(dp(4), dp(4), dp(4), dp(4))
-                    setOnClickListener { showFolderActionsMenu(manageablePath) }
+                    setPadding(context.dp(4), context.dp(4), context.dp(4), context.dp(4))
+                    setOnClickListener { callbacks.onFolderActionsRequested(manageablePath) }
                 }
-                row.addView(more, LayoutParams(dp(28), dp(28)))
+                row.addView(more, LayoutParams(context.dp(28), context.dp(28)))
             }
-            folderTreeContainer.addView(row, LayoutParams(LayoutParams.MATCH_PARENT, dp(38)).apply { bottomMargin = dp(4) })
+            folderTreeContainer.addView(row, LayoutParams(LayoutParams.MATCH_PARENT, context.dp(38)).apply { bottomMargin = context.dp(4) })
         }
 
         addFolderRow("All Sketches", allNotebooks.size, FILTER_ALL)
         addFolderRow("Unfiled", allNotebooks.count { it.folder.isEmpty() }, FILTER_UNFILED)
 
         if (folders.isNotEmpty()) {
-            folderTreeContainer.addView(dividerView(), LayoutParams(LayoutParams.MATCH_PARENT, dp(1).coerceAtLeast(1)).apply {
-                topMargin = dp(6); bottomMargin = dp(8)
+            folderTreeContainer.addView(context.einkDivider(), LayoutParams(LayoutParams.MATCH_PARENT, context.dp(1).coerceAtLeast(1)).apply {
+                topMargin = context.dp(6); bottomMargin = context.dp(8)
             })
             for (folder in folders) {
                 val parts = folder.split('/')
                 val depth = (parts.size - 1).coerceAtMost(3)
-                val leaf = parts.last()
                 val count = allNotebooks.count { it.folder == folder || it.folder.startsWith("$folder/") }
-                addFolderRow(leaf, count, folder, indentLevel = depth, manageablePath = folder)
+                addFolderRow(parts.last(), count, folder, indentLevel = depth, manageablePath = folder)
             }
         }
 
@@ -242,7 +230,7 @@ class DirectoryView(
             val emptyBox = LinearLayout(context).apply {
                 orientation = VERTICAL
                 gravity = Gravity.CENTER
-                setPadding(dp(24), dp(64), dp(24), dp(64))
+                setPadding(context.dp(24), context.dp(64), context.dp(24), context.dp(64))
             }
             emptyBox.addView(TextView(context).apply {
                 text = if (selectedFilter == FILTER_ALL) "No sketches yet" else "This folder is empty"
@@ -255,12 +243,11 @@ class DirectoryView(
                 textSize = 13f
                 setTextColor(context.getColor(R.color.editor_disabled))
                 gravity = Gravity.CENTER
-                setPadding(0, dp(6), 0, dp(14))
+                setPadding(0, context.dp(6), 0, context.dp(14))
             })
             emptyBox.addView(pillButton("+ New sketch here", primary = true) {
-                val targetFolder = if (selectedFilter == FILTER_ALL || selectedFilter == FILTER_UNFILED) "" else selectedFilter
-                callbacks.onCreateNotebook(targetFolder)
-            }, LayoutParams(LayoutParams.WRAP_CONTENT, dp(40)))
+                callbacks.onCreateNotebook(activeTargetFolder())
+            }, LayoutParams(LayoutParams.WRAP_CONTENT, context.dp(40)))
             galleryContainer.addView(emptyBox, LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT))
             return
         }
@@ -271,16 +258,11 @@ class DirectoryView(
             val row = LinearLayout(context).apply { orientation = HORIZONTAL }
             for (c in 0 until cols) {
                 val idx = i + c
-                if (idx < visible.size) {
-                    val card = buildSketchCard(visible[idx])
-                    row.addView(card, LayoutParams(0, LayoutParams.WRAP_CONTENT, 1f).apply {
-                        if (c > 0) marginStart = dp(12)
-                    })
-                } else {
-                    row.addView(View(context), LayoutParams(0, 1, 1f).apply { if (c > 0) marginStart = dp(12) })
-                }
+                val child = if (idx < visible.size) buildSketchCard(visible[idx]) else View(context)
+                val height = if (idx < visible.size) LayoutParams.WRAP_CONTENT else 1
+                row.addView(child, LayoutParams(0, height, 1f).apply { if (c > 0) marginStart = context.dp(12) })
             }
-            galleryContainer.addView(row, LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT).apply { bottomMargin = dp(12) })
+            galleryContainer.addView(row, LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT).apply { bottomMargin = context.dp(12) })
             i += cols
         }
     }
@@ -291,10 +273,10 @@ class DirectoryView(
             orientation = VERTICAL
             background = GradientDrawable().apply {
                 shape = GradientDrawable.RECTANGLE
-                cornerRadius = dp(10).toFloat()
+                cornerRadius = context.dp(10).toFloat()
                 setColor(Color.WHITE)
                 setStroke(
-                    if (isCurrent) dp(2.2f).coerceAtLeast(3) else dp(1.1f).coerceAtLeast(1),
+                    if (isCurrent) context.dp(2.2f).coerceAtLeast(3) else context.dp(1.1f).coerceAtLeast(1),
                     context.getColor(if (isCurrent) R.color.editor_ink else R.color.editor_divider),
                 )
             }
@@ -303,33 +285,30 @@ class DirectoryView(
             setOnClickListener { callbacks.onOpenNotebook(meta) }
         }
 
-        // Thumbnail preview box
-        val thumbWrap = FrameLayout(context).apply {
-            setBackgroundColor(Color.rgb(250, 250, 250))
-        }
+        val thumbWrap = FrameLayout(context).apply { setBackgroundColor(Color.rgb(250, 250, 250)) }
         val thumbFile = store.thumbnailFile(meta.id)
-        if (thumbFile.exists()) {
-            val bmp = runCatching { BitmapFactory.decodeFile(thumbFile.absolutePath) }.getOrNull()
-            if (bmp != null) {
-                thumbWrap.addView(ImageView(context).apply {
-                    setImageBitmap(bmp)
-                    scaleType = ImageView.ScaleType.FIT_CENTER
-                    setPadding(dp(4), dp(4), dp(4), dp(4))
-                }, FrameLayout.LayoutParams(FrameLayout.LayoutParams.MATCH_PARENT, dp(148)))
-            } else {
-                addEmptyThumbHint(thumbWrap, meta)
-            }
+        val bmp = if (thumbFile.exists()) runCatching { BitmapFactory.decodeFile(thumbFile.absolutePath) }.getOrNull() else null
+        if (bmp != null) {
+            thumbWrap.addView(ImageView(context).apply {
+                setImageBitmap(bmp)
+                scaleType = ImageView.ScaleType.FIT_CENTER
+                setPadding(context.dp(4), context.dp(4), context.dp(4), context.dp(4))
+            }, FrameLayout.LayoutParams(FrameLayout.LayoutParams.MATCH_PARENT, context.dp(148)))
         } else {
-            addEmptyThumbHint(thumbWrap, meta)
+            thumbWrap.addView(TextView(context).apply {
+                text = if (meta.strokeCount == 0) "Blank canvas" else "${meta.strokeCount} strokes"
+                textSize = 12f
+                setTextColor(context.getColor(R.color.editor_disabled))
+                gravity = Gravity.CENTER
+            }, FrameLayout.LayoutParams(FrameLayout.LayoutParams.MATCH_PARENT, context.dp(148)))
         }
-        card.addView(thumbWrap, LayoutParams(LayoutParams.MATCH_PARENT, dp(148)))
-        card.addView(dividerView(), LayoutParams(LayoutParams.MATCH_PARENT, dp(1).coerceAtLeast(1)))
+        card.addView(thumbWrap, LayoutParams(LayoutParams.MATCH_PARENT, context.dp(148)))
+        card.addView(context.einkDivider(), LayoutParams(LayoutParams.MATCH_PARENT, context.dp(1).coerceAtLeast(1)))
 
-        // Footer with title, metadata, and ⋯ menu
         val footer = LinearLayout(context).apply {
             orientation = HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
-            setPadding(dp(10), dp(8), dp(4), dp(8))
+            setPadding(context.dp(10), context.dp(8), context.dp(4), context.dp(8))
         }
         val textCol = LinearLayout(context).apply { orientation = VERTICAL }
         textCol.addView(TextView(context).apply {
@@ -364,40 +343,12 @@ class DirectoryView(
             setBackgroundResource(R.drawable.editor_action_background)
             stateListAnimator = null
             scaleType = ImageView.ScaleType.CENTER_INSIDE
-            setPadding(dp(6), dp(6), dp(6), dp(6))
-            setOnClickListener { showSketchActionsDialog(meta) }
+            setPadding(context.dp(6), context.dp(6), context.dp(6), context.dp(6))
+            setOnClickListener { callbacks.onSketchActionsRequested(meta) }
         }
-        footer.addView(moreBtn, LayoutParams(dp(34), dp(34)))
+        footer.addView(moreBtn, LayoutParams(context.dp(34), context.dp(34)))
         card.addView(footer, LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT))
         return card
-    }
-
-    private fun addEmptyThumbHint(wrap: FrameLayout, meta: NotebookMeta) {
-        wrap.addView(TextView(context).apply {
-            text = if (meta.strokeCount == 0) "Blank canvas" else "${meta.strokeCount} strokes"
-            textSize = 12f
-            setTextColor(context.getColor(R.color.editor_disabled))
-            gravity = Gravity.CENTER
-        }, FrameLayout.LayoutParams(FrameLayout.LayoutParams.MATCH_PARENT, dp(148)))
-    }
-
-    private fun showSketchActionsDialog(meta: NotebookMeta) {
-        // Delegate clean actions to callbacks via StudioActivity's OverlayHost!
-        onSketchActionsRequested?.invoke(meta)
-    }
-
-    private fun showFolderActionsMenu(folderPath: String) {
-        onFolderActionsRequested?.invoke(folderPath)
-    }
-
-    var onSketchActionsRequested: ((NotebookMeta) -> Unit)? = null
-    var onFolderActionsRequested: ((String) -> Unit)? = null
-
-    private fun einkScroll(): ScrollView = object : ScrollView(context) {
-        override fun shouldDelayChildPressedState(): Boolean = false
-    }.apply {
-        overScrollMode = OVER_SCROLL_NEVER
-        isScrollbarFadingEnabled = false
     }
 
     private fun sectionLabel(label: String): TextView = TextView(context).apply {
@@ -406,7 +357,7 @@ class DirectoryView(
         typeface = Typeface.DEFAULT_BOLD
         letterSpacing = 0.08f
         setTextColor(context.getColor(R.color.editor_disabled))
-        setPadding(dp(6), dp(2), dp(6), dp(8))
+        setPadding(context.dp(6), context.dp(2), context.dp(6), context.dp(8))
     }
 
     private fun pillButton(label: String, primary: Boolean = false, onClick: () -> Unit): TextView = TextView(context).apply {
@@ -417,17 +368,13 @@ class DirectoryView(
         setTextColor(if (primary) Color.WHITE else context.getColor(R.color.editor_ink))
         background = GradientDrawable().apply {
             shape = GradientDrawable.RECTANGLE
-            cornerRadius = dp(8).toFloat()
+            cornerRadius = context.dp(8).toFloat()
             setColor(if (primary) context.getColor(R.color.editor_ink) else Color.WHITE)
-            setStroke(dp(1.2f).coerceAtLeast(1), context.getColor(R.color.editor_ink))
+            setStroke(context.dp(1.2f).coerceAtLeast(1), context.getColor(R.color.editor_ink))
         }
-        setPadding(dp(12), dp(6), dp(12), dp(6))
+        setPadding(context.dp(12), context.dp(6), context.dp(12), context.dp(6))
         isClickable = true
         setOnClickListener { onClick() }
-    }
-
-    private fun dividerView(): View = View(context).apply {
-        setBackgroundColor(context.getColor(R.color.editor_divider))
     }
 
     private fun formatRelativeTime(ts: Long): String {
@@ -443,7 +390,4 @@ class DirectoryView(
             else -> android.text.format.DateFormat.format("MMM d", ts).toString()
         }
     }
-
-    private fun dp(v: Int): Int = (v * resources.displayMetrics.density).roundToInt()
-    private fun dp(v: Float): Int = (v * resources.displayMetrics.density).roundToInt()
 }

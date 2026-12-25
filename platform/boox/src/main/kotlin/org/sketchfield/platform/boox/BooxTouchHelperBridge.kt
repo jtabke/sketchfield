@@ -136,10 +136,9 @@ class BooxTouchHelperBridge : FastInkBridge {
         lastCamera = camera
         lastDoc = document
         this.forceBypass = forceBypass
-        // Coalesce rapid rail browsing (140 ms) so tapping across brushes/colors never triggers
-        // BOOX IPC mid-tap and gives leftRail's EPD pulse time to finish while PEN_PAUSE is active.
-        // Stylus ACTION_DOWN flushes immediately with zero drawing latency.
-        scheduleSync(delayMs = 140L)
+        // Coalesce rapid rail browsing (80 ms) off the click frame so UI taps stay ~7 ms while
+        // flushing pending raw ink promptly before the stylus moves back to the canvas.
+        scheduleSync(delayMs = 80L)
     }
 
     override fun onExternalSceneEdit(bounds: WorldBounds?) {
@@ -254,16 +253,8 @@ class BooxTouchHelperBridge : FastInkBridge {
     override fun pulseUiView(view: View) {
         if (!available) return
         // Trigger EPD refresh AFTER Android draws the new state without queuing a second redundant
-        // RenderThread SwapBuffers frame (unlike EpdController.postInvalidate which re-invalidates).
-        // Briefly pause raw-drawing PEN_DRAWING (without closing /dev/input) if active so
-        // HWEpdcManager never blocks or delays left-rail color/brush highlights.
+        // RenderThread SwapBuffers frame or blocking Choreographer with synchronous TouchHelper IPC.
         view.postOnAnimation {
-            val h = helper
-            if (h != null && !rawContactDown && !rawPausedForUi) {
-                rawPausedForUi = true
-                runCatching { h.setRawDrawingEnabled(false) }
-                scheduleSync(delayMs = 140L)
-            }
             runCatching { EpdController.invalidate(view, UpdateMode.ANIMATION_QUALITY) }
         }
     }
@@ -301,7 +292,7 @@ class BooxTouchHelperBridge : FastInkBridge {
 
         if (action == MotionEvent.ACTION_DOWN && hasStylus) {
             cancelDeferredSync()
-            trySync()
+            trySync(immediateResume = true)
         }
 
         val h = helper
@@ -381,7 +372,7 @@ class BooxTouchHelperBridge : FastInkBridge {
         return NativeBrush(sdkStyle, w, argb)
     }
 
-    private fun trySync() {
+    private fun trySync(immediateResume: Boolean = false) {
         val doc = lastDoc
         if (!canOwnRaw(lastToolState, doc, forceBypass)) {
             if (helper != null) closeHelper(flush = hasPendingRawInk)
@@ -393,15 +384,38 @@ class BooxTouchHelperBridge : FastInkBridge {
             if (activeBrush == desired && !rawPausedForUi) return
             if (!rawContactDown) {
                 runCatching {
-                    // Always pause raw drawing before updating stroke style/width/color so BOOX's
-                    // HWEpdcManager latches the new color cleanly without needing a screen pan.
-                    if (!rawPausedForUi) h.setRawDrawingEnabled(false)
-                    if (activeBrush != desired) {
-                        h.setStrokeStyle(desired.sdkStyle).setStrokeWidth(desired.widthPx).setStrokeColor(desired.argb)
-                        activeBrush = desired
+                    val brushChanged = activeBrush != desired
+                    if (brushChanged) {
+                        if (hasPendingRawInk) {
+                            // After drawing a stroke, pause raw drawing so HWEpdcManager latches
+                            // the new color/style cleanly AND flush the pending raw stroke to the
+                            // GPU View before BOOX's raw overlay clears. Keep PEN_PAUSE open for
+                            // ~160 ms so the flushed stroke & rail highlight finish painting.
+                            if (!rawPausedForUi) {
+                                rawPausedForUi = true
+                                h.setRawDrawingEnabled(false)
+                            }
+                            flushPendingRawInk()
+                            h.setStrokeStyle(desired.sdkStyle).setStrokeWidth(desired.widthPx).setStrokeColor(desired.argb)
+                            activeBrush = desired
+                            if (!immediateResume) {
+                                scheduleSync(delayMs = 160L)
+                                return
+                            }
+                        } else {
+                            // No pending raw ink on screen: update in-place without inserting a
+                            // 25 ms EPD VSYNC barrier during rapid rail browsing.
+                            h.setStrokeStyle(desired.sdkStyle).setStrokeWidth(desired.widthPx).setStrokeColor(desired.argb)
+                            activeBrush = desired
+                            if (!rawPausedForUi) return
+                        }
                     }
-                    h.setRawDrawingEnabled(true)
-                    rawPausedForUi = false
+                    // Phase 2 (or immediate stylus touch): resume hardware raw drawing with the
+                    // newly latched brush & color.
+                    if (rawPausedForUi) {
+                        h.setRawDrawingEnabled(true)
+                        rawPausedForUi = false
+                    }
                     return
                 }
             }
@@ -499,6 +513,12 @@ class BooxTouchHelperBridge : FastInkBridge {
         }
     }
 
+    private fun flushPendingRawInk() {
+        if (!hasPendingRawInk) return
+        hasPendingRawInk = false
+        callbacks?.onRequestRepaint(null)
+    }
+
     private fun closeHelper(flush: Boolean) {
         val h = helper ?: return
         helper = null
@@ -507,10 +527,7 @@ class BooxTouchHelperBridge : FastInkBridge {
         rawPausedForUi = false
         runCatching { h.setRawDrawingEnabled(false) }
         runCatching { h.closeRawDrawing() }
-        if (flush) {
-            hasPendingRawInk = false
-            callbacks?.onRequestRepaint(null)
-        }
+        if (flush) flushPendingRawInk()
     }
 
     private fun blendWhite(argb: Int, amt: Float): Int {

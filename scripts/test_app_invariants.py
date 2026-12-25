@@ -81,6 +81,7 @@ class AppArchitectureInvariantsTest(unittest.TestCase):
         self.assertIn("EpdDeviceManager.exitAnimationUpdate", boox)
         self.assertIn("exitFastNav(clear = false)", boox)
         self.assertIn("rawPausedForUi", boox)
+        self.assertIn("flushPendingRawInk()", boox)
         self.assertIn("scheduleSync(delayMs = 240L)", boox)
         self.assertIn("UpdateMode.ANIMATION_QUALITY", boox)
         self.assertIn("setAppScopeRefreshMode(UpdateOption.FAST_QUALITY)", boox)

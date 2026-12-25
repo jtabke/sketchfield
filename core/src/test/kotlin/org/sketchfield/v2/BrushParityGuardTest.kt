@@ -171,4 +171,31 @@ class BrushParityGuardTest {
             }
         }
     }
+
+    @Test fun kaleido3PaletteNeverCrossesHardwareRawInkOctantOnPencilTint() {
+        fun octant(r: Int, g: Int, b: Int): Int =
+            (if (r >= 128) 4 else 0) or (if (g >= 128) 2 else 0) or (if (b >= 128) 1 else 0)
+
+        val tint = ProductBrush.PENCIL.profile.booxLiveTintWhite
+        for (color in PaletteColor.entries) {
+            val r = (color.rgb ushr 16) and 0xFF
+            val g = (color.rgb ushr 8) and 0xFF
+            val b = color.rgb and 0xFF
+            val lr = (r + (255 - r) * tint).toInt().coerceIn(0, 255)
+            val lg = (g + (255 - g) * tint).toInt().coerceIn(0, 255)
+            val lb = (b + (255 - b) * tint).toInt().coerceIn(0, 255)
+            assertEquals(
+                "Kaleido 3 raw-ink hue flip risk on ${color.label}: base=($r,$g,$b) vs pencilLive=($lr,$lg,$lb)",
+                octant(r, g, b),
+                octant(lr, lg, lb),
+            )
+        }
+        // The 6 left-rail accent colors must span all 6 distinct Kaleido 3 RGB/CMY octants.
+        val railAccents = PaletteColor.quickDefaults.drop(4)
+        assertEquals(6, railAccents.size)
+        val railOctants = railAccents.map { c ->
+            octant((c.rgb ushr 16) and 0xFF, (c.rgb ushr 8) and 0xFF, c.rgb and 0xFF)
+        }.toSet()
+        assertEquals("Left-rail accents must occupy 6 distinct Kaleido 3 octants", 6, railOctants.size)
+    }
 }

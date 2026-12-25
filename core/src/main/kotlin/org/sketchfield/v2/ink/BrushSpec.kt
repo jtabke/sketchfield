@@ -181,21 +181,24 @@ enum class ProductBrush(
 /**
  * Product-sketching palette tuned for Kaleido 3 E Ink & Copic workflows.
  * Top row: Black, Cool Gray 7 (C7), Cool Gray 2 (C2), White (Gelly Roll highlights).
+ * Chromatic values are calibrated so every RGB channel stays safely on one side of Kaleido 3's
+ * ~128 hardware fast-draw CFA threshold (both opaque and Pencil-tinted), preventing live-to-rerender
+ * hue flips (e.g. Orange -> Yellow/Red or Purple -> Pink/Blue).
  */
 enum class PaletteColor(val wire: Int, val rgb: Int, val label: String) {
     BLACK(0, 0x000000, "Black"),
     GRAY_DARK(1, 0x585858, "Cool Gray 7"),
     GRAY_LIGHT(2, 0xA6A6A6, "Cool Gray 2"),
     WHITE(3, 0xFFFFFF, "White"),
-    BLUE(4, 0x1757AF, "Cobalt Blue"),
-    TEAL(5, 0x1698A2, "Teal"),
-    GREEN(6, 0x24905B, "Forest"),
-    PURPLE(7, 0x6E38A8, "Violet"),
-    RED(8, 0xBE2431, "Signal Red"),
-    ORANGE(9, 0xD96514, "Design Orange"),
-    YELLOW(10, 0xE4AE00, "Ochre Yellow"),
-    PINK(11, 0xC73B78, "Magenta"),
-    BROWN(12, 0x8E5832, "Warm Umber");
+    BLUE(4, 0x1646C8, "Cobalt Blue"),
+    TEAL(5, 0x0A9BA6, "Teal"),
+    GREEN(6, 0x1E9B4B, "Forest Green"),
+    PURPLE(7, 0xA028D8, "Violet"),
+    RED(8, 0xC81826, "Signal Red"),
+    ORANGE(9, 0xF58400, "Design Orange"),
+    YELLOW(10, 0xE8B800, "Ochre Yellow"),
+    PINK(11, 0xD82894, "Magenta"),
+    BROWN(12, 0x8E5228, "Warm Umber");
 
     val argb: Int get() = (0xFF shl 24) or rgb
 
@@ -204,10 +207,13 @@ enum class PaletteColor(val wire: Int, val rgb: Int, val label: String) {
         val coolRow: List<PaletteColor> = listOf(BLUE, TEAL, GREEN, PURPLE)
         val warmRow: List<PaletteColor> = listOf(RED, ORANGE, YELLOW, PINK)
         val earthRow: List<PaletteColor> = listOf(BROWN)
-        /** Left-rail quick palette: 4 sketching neutrals + 6 high-contrast Kaleido 3 accents. */
+        /**
+         * Left-rail quick palette: 4 sketching neutrals + Kaleido 3's 6 distinct native
+         * RGB/CMY hardware primaries/secondaries (zero hue flip between raw ink & re-render).
+         */
         val quickDefaults: List<PaletteColor> = listOf(
             BLACK, GRAY_DARK, GRAY_LIGHT, WHITE,
-            RED, ORANGE, YELLOW, TEAL, BLUE, PURPLE,
+            RED, YELLOW, GREEN, TEAL, BLUE, PURPLE,
         )
 
         fun decode(wire: Int): PaletteColor = entries.firstOrNull { it.wire == wire } ?: BLACK

@@ -178,6 +178,7 @@ class V2CoreEngineTest {
         val svg = java.io.StringWriter().also {
             org.sketchfield.v2.export.V2SvgExport.write(doc.snapshot(), org.sketchfield.v2.canvas.PaperTone.WHITE, it)
         }.toString()
-        assertTrue(svg.contains("<svg") && svg.contains("Chamfer R3") && svg.contains("#1757af"))
+        val blueHex = String.format("#%06x", PaletteColor.BLUE.rgb)
+        assertTrue(svg.contains("<svg") && svg.contains("Chamfer R3") && svg.contains(blueHex))
     }
 }

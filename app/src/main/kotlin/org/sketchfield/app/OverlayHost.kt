@@ -2,6 +2,7 @@ package org.sketchfield.app
 
 import android.content.Context
 import android.graphics.Color
+import android.graphics.Rect
 import android.graphics.drawable.GradientDrawable
 import android.graphics.drawable.LayerDrawable
 import android.view.Gravity
@@ -14,14 +15,26 @@ import kotlin.math.roundToInt
  * Single root-level overlay host inside the Activity's layout.
  * Replaces nested Android PopupWindows completely, making WindowManager BadTokenException
  * crashes structurally impossible across Layers, Brush Tune, Paper/Grid, and Notebook sheets.
+ *
+ * Uses an explicit [State] machine so chained sheet replacements (e.g. Layers -> Layer Actions ->
+ * Rename) never double-fire visibility callbacks and always accumulate the full bounding rect for
+ * clean regional E Ink anti-ghosting settle on final dismiss.
  */
 class OverlayHost(
     context: Context,
-    private val onVisibilityChanged: (visible: Boolean, dismissedCardRect: android.graphics.Rect?) -> Unit,
+    private val onVisibilityChanged: (visible: Boolean, dismissedCardRect: Rect?) -> Unit,
 ) : FrameLayout(context) {
 
-    val isShowing: Boolean get() = childCount > 0
-    private var activeCard: View? = null
+    private sealed interface State {
+        data object Hidden : State
+        data class Showing(
+            val card: View,
+            val sessionBounds: Rect,
+        ) : State
+    }
+
+    private var state: State = State.Hidden
+    val isShowing: Boolean get() = state is State.Showing
 
     init {
         visibility = GONE
@@ -38,6 +51,14 @@ class OverlayHost(
         marginEndDp: Int = 12,
         marginBottomDp: Int = 16,
     ) {
+        val prevState = state
+        val accumulated = Rect()
+        if (prevState is State.Showing) {
+            accumulated.set(prevState.sessionBounds)
+            val prevRect = Rect(prevState.card.left, prevState.card.top, prevState.card.right, prevState.card.bottom)
+            if (!prevRect.isEmpty) accumulated.union(prevRect)
+        }
+
         removeAllViews()
         val maxW = minOf(dp(maxWidthDp), (resources.displayMetrics.widthPixels - dp(24)).coerceAtLeast(dp(220)))
         val maxH = (resources.displayMetrics.heightPixels * 0.80f).roundToInt()
@@ -74,7 +95,6 @@ class OverlayHost(
             }
             addView(scroll, LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT))
         }
-        activeCard = card
 
         val lp = LayoutParams(maxW, LayoutParams.WRAP_CONTENT, gravity).apply {
             setMargins(dp(marginStartDp), dp(marginTopDp), dp(marginEndDp), dp(marginBottomDp))
@@ -84,23 +104,27 @@ class OverlayHost(
             MeasureSpec.makeMeasureSpec(maxH, MeasureSpec.AT_MOST),
         )
         if (card.measuredHeight > maxH) lp.height = maxH
-        // Notify host (closing BOOX raw-drawing lock) BEFORE showing the overlay card so
+
+        state = State.Showing(card = card, sessionBounds = accumulated)
+        // Notify host (closing BOOX raw-drawing lock) BEFORE showing the first overlay card so
         // the card's first E Ink frame never fights an active hardware scribble lock.
-        onVisibilityChanged(true, null)
+        if (prevState is State.Hidden) {
+            onVisibilityChanged(true, null)
+        }
         addView(card, lp)
         visibility = VISIBLE
         bringToFront()
     }
 
     fun dismiss(): Boolean {
-        if (childCount == 0 && visibility != VISIBLE) return false
-        val rect = activeCard?.let { c ->
-            android.graphics.Rect(c.left, c.top, c.right, c.bottom).takeIf { !it.isEmpty }
-        }
-        activeCard = null
+        val showing = state as? State.Showing ?: return false
+        val settleRect = Rect(showing.sessionBounds)
+        val curRect = Rect(showing.card.left, showing.card.top, showing.card.right, showing.card.bottom)
+        if (!curRect.isEmpty) settleRect.union(curRect)
+        state = State.Hidden
         removeAllViews()
         visibility = GONE
-        onVisibilityChanged(false, rect)
+        onVisibilityChanged(false, settleRect.takeIf { !it.isEmpty })
         return true
     }
 

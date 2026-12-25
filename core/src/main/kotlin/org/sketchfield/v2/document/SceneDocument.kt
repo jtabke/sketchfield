@@ -3,6 +3,7 @@ package org.sketchfield.v2.document
 import org.sketchfield.v2.ink.PackedSamples
 import org.sketchfield.v2.ink.PaletteColor
 import org.sketchfield.v2.ink.ProductBrush
+import org.sketchfield.v2.tools.PackedMask
 
 /** Double-precision world-space bounding rectangle including painted stroke radius. */
 data class WorldBounds(val left: Double, val top: Double, val right: Double, val bottom: Double) {
@@ -141,6 +142,63 @@ data class TextObject(
     }
 }
 
+class FillObject(
+    override val id: Long,
+    override val layerId: Long,
+    override val bounds: WorldBounds,
+    val color: PaletteColor,
+    val mask: PackedMask,
+    val angleRad: Double = 0.0,
+) : CanvasObject {
+    override fun withLayer(newLayerId: Long): FillObject =
+        FillObject(id, newLayerId, bounds, color, mask, angleRad)
+
+    override fun withId(newId: Long): FillObject =
+        FillObject(newId, layerId, bounds, color, mask, angleRad)
+
+    fun withColor(newColor: PaletteColor): FillObject =
+        FillObject(id, layerId, bounds, newColor, mask, angleRad)
+
+    override fun translated(dx: Double, dy: Double): FillObject =
+        FillObject(id, layerId, WorldBounds(bounds.left + dx, bounds.top + dy, bounds.right + dx, bounds.bottom + dy), color, mask, angleRad)
+
+    override fun transformed(dx: Double, dy: Double, pivotX: Double, pivotY: Double, scale: Double, angleRad: Double): FillObject {
+        val cx = (bounds.left + bounds.right) * 0.5
+        val cy = (bounds.top + bounds.bottom) * 0.5
+        val c = kotlin.math.cos(angleRad); val s = kotlin.math.sin(angleRad)
+        val rx = (cx - pivotX) * scale; val ry = (cy - pivotY) * scale
+        val ncx = pivotX + rx * c - ry * s + dx
+        val ncy = pivotY + rx * s + ry * c + dy
+        val hw = bounds.width * 0.5 * scale
+        val hh = bounds.height * 0.5 * scale
+        return FillObject(
+            id, layerId,
+            WorldBounds(ncx - hw, ncy - hh, ncx + hw, ncy + hh),
+            color, mask, this.angleRad + angleRad,
+        )
+    }
+
+    fun hitTest(wx: Double, wy: Double): Boolean {
+        val cx = (bounds.left + bounds.right) * 0.5
+        val cy = (bounds.top + bounds.bottom) * 0.5
+        val lx: Double
+        val ly: Double
+        if (angleRad == 0.0) {
+            lx = wx; ly = wy
+        } else {
+            val c = kotlin.math.cos(-angleRad); val s = kotlin.math.sin(-angleRad)
+            val dx = wx - cx; val dy = wy - cy
+            lx = cx + dx * c - dy * s
+            ly = cy + dx * s + dy * c
+        }
+        val w = bounds.width; val h = bounds.height
+        if (w <= 1e-6 || h <= 1e-6) return false
+        val u = (lx - bounds.left) / w
+        val v = (ly - bounds.top) / h
+        return mask.isOpaqueAt(u, v)
+    }
+}
+
 class ImageObject(
     override val id: Long,
     override val layerId: Long,
@@ -233,16 +291,35 @@ class SceneDocument(
     private val undoStack = ArrayDeque<UndoFrame>()
     private val redoStack = ArrayDeque<UndoFrame>()
 
+    enum class LayerEditStatus {
+        EDITABLE_RAW_INK_ELIGIBLE,
+        EDITABLE_GPU_ONLY,
+        READ_ONLY_HIDDEN,
+        READ_ONLY_LOCKED,
+    }
+
     val layers: List<Layer> get() = layerList
     val objects: List<CanvasObject> get() = objectList
     val activeLayer: Layer get() = layerList.firstOrNull { it.id == activeLayerId } ?: layerList.last()
-    val canEditActive: Boolean get() = activeLayer.let { it.visible && !it.locked }
+    val activeLayerEditStatus: LayerEditStatus
+        get() {
+            val layer = activeLayer
+            if (!layer.visible) return LayerEditStatus.READ_ONLY_HIDDEN
+            if (layer.locked) return LayerEditStatus.READ_ONLY_LOCKED
+            val topVisible = layerList.lastOrNull { it.visible }
+            return if (topVisible?.id == layer.id && layer.opacity >= 0.999f) {
+                LayerEditStatus.EDITABLE_RAW_INK_ELIGIBLE
+            } else {
+                LayerEditStatus.EDITABLE_GPU_ONLY
+            }
+        }
+    val canEditActive: Boolean
+        get() = activeLayerEditStatus == LayerEditStatus.EDITABLE_RAW_INK_ELIGIBLE ||
+            activeLayerEditStatus == LayerEditStatus.EDITABLE_GPU_ONLY
     val canUndo: Boolean get() = undoStack.isNotEmpty()
     val canRedo: Boolean get() = redoStack.isNotEmpty()
-    val topLayerIsActiveOpaque: Boolean get() {
-        val topVisible = layerList.lastOrNull { it.visible } ?: return false
-        return topVisible.id == activeLayerId && !topVisible.locked && topVisible.opacity >= 0.999f
-    }
+    val topLayerIsActiveOpaque: Boolean
+        get() = activeLayerEditStatus == LayerEditStatus.EDITABLE_RAW_INK_ELIGIBLE
 
     fun snapshot(): Snapshot = Snapshot(revision, nextId, layerList, activeLayerId, objectList)
 
@@ -296,6 +373,49 @@ class SceneDocument(
         return created
     }
 
+    fun addFill(bounds: WorldBounds, color: PaletteColor, mask: PackedMask, layerId: Long = activeLayerId): FillObject? {
+        val target = layerList.firstOrNull { it.id == layerId } ?: return null
+        if (!target.visible || target.locked) return null
+        val item = FillObject(nextId++, layerId, bounds, color, mask)
+        pushUndo(item.bounds)
+        objectList = insertFillsBehindLayerStrokes(objectList, listOf(item), layerId)
+        bump(item.bounds)
+        return item
+    }
+
+    fun addFillBatch(
+        items: List<Pair<WorldBounds, PackedMask>>,
+        color: PaletteColor,
+        layerId: Long = activeLayerId,
+    ): List<FillObject> {
+        val target = layerList.firstOrNull { it.id == layerId } ?: return emptyList()
+        if (!target.visible || target.locked || items.isEmpty()) return emptyList()
+        val created = items.map { (b, m) -> FillObject(nextId++, layerId, b, color, m) }
+        val damage = created.fold(created.first().bounds) { acc, f -> acc.union(f.bounds) }
+        pushUndo(damage)
+        objectList = insertFillsBehindLayerStrokes(objectList, created, layerId)
+        bump(damage)
+        return created
+    }
+
+    /**
+     * Place new fills after existing fills on [layerId] but before strokes/text on [layerId] so
+     * anti-halo fill bleeds tuck cleanly behind enclosing outlines while nested fills layer properly.
+     */
+    private fun insertFillsBehindLayerStrokes(
+        current: List<CanvasObject>,
+        fills: List<FillObject>,
+        layerId: Long,
+    ): List<CanvasObject> {
+        val firstNonFillOnLayer = current.indexOfFirst { it.layerId == layerId && it !is FillObject }
+        if (firstNonFillOnLayer < 0) return current + fills
+        val out = ArrayList<CanvasObject>(current.size + fills.size)
+        out.addAll(current.subList(0, firstNonFillOnLayer))
+        out.addAll(fills)
+        out.addAll(current.subList(firstNonFillOnLayer, current.size))
+        return out
+    }
+
     fun addText(x: Double, y: Double, text: String, fontSize: Float, color: PaletteColor, layerId: Long = activeLayerId): TextObject? {
         val target = layerList.firstOrNull { it.id == layerId } ?: return null
         val clean = text.trim()
@@ -336,6 +456,7 @@ class SceneDocument(
             if (obj.id in ids && obj.layerId !in locked) {
                 when (obj) {
                     is StrokeObject -> { changed = true; damage = damage?.union(obj.bounds) ?: obj.bounds; obj.withColor(color) }
+                    is FillObject -> { changed = true; damage = damage?.union(obj.bounds) ?: obj.bounds; obj.withColor(color) }
                     is TextObject -> { changed = true; damage = damage?.union(obj.bounds) ?: obj.bounds; obj.copy(color = color) }
                     else -> obj
                 }

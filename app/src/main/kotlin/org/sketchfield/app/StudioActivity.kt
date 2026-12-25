@@ -68,21 +68,33 @@ class StudioActivity : Activity() {
     private lateinit var lassoBtn: ImageButton
     private lateinit var shapeBtn: ImageButton
     private lateinit var textBtn: ImageButton
+    private lateinit var fillBtn: ImageButton
     private lateinit var quickColorBtns: List<ImageButton>
+
+    private sealed interface ScreenState {
+        data class Canvas(val focusMode: Boolean = false) : ScreenState
+        data object Directory : ScreenState
+    }
+
+    private sealed interface AutosaveState {
+        data object Clean : AutosaveState
+        data class Debouncing(val notebookId: String) : AutosaveState
+    }
 
     private val saveExecutor = Executors.newSingleThreadExecutor()
     internal val prefs: SharedPreferences by lazy { getSharedPreferences("sketchfield-v2", Context.MODE_PRIVATE) }
-    private var autosaveQueued = false
+    private var autosaveState: AutosaveState = AutosaveState.Clean
     private val autosaveRunnable = Runnable {
-        autosaveQueued = false
-        val id = currentNotebook?.id ?: return@Runnable
+        val pending = autosaveState as? AutosaveState.Debouncing ?: return@Runnable
+        autosaveState = AutosaveState.Clean
+        val cur = currentNotebook ?: return@Runnable
+        if (cur.id != pending.notebookId) return@Runnable
         val snap = canvasView.document.snapshot()
-        saveExecutor.execute { runCatching { store.saveSnapshot(id, snap) } }
+        saveExecutor.execute { runCatching { store.saveSnapshot(cur.id, snap) } }
     }
 
     internal var currentNotebook: NotebookMeta? = null
-    private var directoryVisible = false
-    private var focusMode = false
+    private var screenState: ScreenState = ScreenState.Canvas(focusMode = false)
     internal var railOnRight = false
     internal val collapsedTreeFolders = HashSet<String>()
     private val brushColors = HashMap<ProductBrush, PaletteColor>()
@@ -128,6 +140,9 @@ class StudioActivity : Activity() {
                     overlayHost.dismiss()
                 }
             }
+            onFillUnenclosed = {
+                Toast.makeText(this@StudioActivity, "Area isn't enclosed", Toast.LENGTH_SHORT).show()
+            }
         }
         canvasStage.addView(canvasView, FrameLayout.LayoutParams(-1, -1))
 
@@ -171,7 +186,7 @@ class StudioActivity : Activity() {
                 promptCreateSubfolder(parentFolder) { created ->
                     overlayHost.dismiss()
                     if (created != null) {
-                        directoryView.selectFolder(created, currentNotebook?.id)
+                        directoryView.selectFolder(DirectoryView.Filter.Folder(created), currentNotebook?.id)
                         canvasView.pulseUiView(directoryView)
                     }
                 }
@@ -188,7 +203,7 @@ class StudioActivity : Activity() {
                 canvasView.cancelTransientGestures()
                 canvasView.onOverlayVisible(true)
                 canvasView.pulseUiView(overlayHost)
-            } else if (directoryVisible) {
+            } else if (screenState is ScreenState.Directory) {
                 // Keep BOOX raw-ink paused while DirectoryView covers the canvas.
                 canvasView.pulseUiView(directoryView)
             } else {
@@ -244,7 +259,8 @@ class StudioActivity : Activity() {
     }
 
     private fun syncChromeInsets() {
-        val insets = if (focusMode) {
+        val isFocus = (screenState as? ScreenState.Canvas)?.focusMode == true
+        val insets = if (isFocus) {
             Rect(0, 0, 0, 0)
         } else {
             val railW = dp(59)
@@ -268,14 +284,21 @@ class StudioActivity : Activity() {
     @Deprecated("Deprecated in Java")
     override fun onBackPressed() {
         if (overlayHost.dismiss()) return
-        if (directoryVisible) {
-            @Suppress("DEPRECATION")
-            super.onBackPressed()
-            return
+        when (val s = screenState) {
+            ScreenState.Directory -> {
+                @Suppress("DEPRECATION")
+                super.onBackPressed()
+            }
+            is ScreenState.Canvas -> {
+                if (s.focusMode) {
+                    toggleFocusMode(false)
+                } else if (canvasView.hasSelection) {
+                    canvasView.clearSelection()
+                } else {
+                    showDirectory()
+                }
+            }
         }
-        if (focusMode) { toggleFocusMode(false); return }
-        if (canvasView.hasSelection) { canvasView.clearSelection(); return }
-        showDirectory()
     }
 
     override fun onDestroy() {
@@ -430,13 +453,11 @@ class StudioActivity : Activity() {
 
         eraserBtn = iconActionButton(R.drawable.ic_eraser, "Eraser") {
             canvasView.mode = if (canvasView.mode == EditorMode.ERASER) EditorMode.DRAW else EditorMode.ERASER
-            canvasView.toolState = canvasView.toolState.copy(eraserMode = canvasView.mode == EditorMode.ERASER)
             syncRailVisuals()
             canvasView.pulseUiView(leftRail)
         }
         lassoBtn = iconActionButton(R.drawable.ic_lasso, "Lasso select") {
             canvasView.mode = if (canvasView.mode == EditorMode.LASSO) EditorMode.DRAW else EditorMode.LASSO
-            canvasView.toolState = canvasView.toolState.copy(eraserMode = false)
             syncRailVisuals()
             canvasView.pulseUiView(leftRail)
         }
@@ -445,18 +466,21 @@ class StudioActivity : Activity() {
                 showShapePickerOverlay()
             } else {
                 canvasView.mode = EditorMode.SHAPE
-                canvasView.toolState = canvasView.toolState.copy(eraserMode = false)
                 syncRailVisuals()
                 canvasView.pulseUiView(leftRail)
             }
         }
         textBtn = iconActionButton(R.drawable.ic_text, "Text callout") {
             canvasView.mode = if (canvasView.mode == EditorMode.TEXT) EditorMode.DRAW else EditorMode.TEXT
-            canvasView.toolState = canvasView.toolState.copy(eraserMode = false)
             syncRailVisuals()
             canvasView.pulseUiView(leftRail)
         }
-        listOf(eraserBtn, lassoBtn, shapeBtn, textBtn).forEach {
+        fillBtn = iconActionButton(R.drawable.ic_fill, "Fill bucket") {
+            canvasView.mode = if (canvasView.mode == EditorMode.FILL) EditorMode.DRAW else EditorMode.FILL
+            syncRailVisuals()
+            canvasView.pulseUiView(leftRail)
+        }
+        listOf(eraserBtn, lassoBtn, shapeBtn, textBtn, fillBtn).forEach {
             col.addView(it, LinearLayout.LayoutParams(dp(46), dp(40)).apply { bottomMargin = dp(2) })
         }
 
@@ -648,16 +672,38 @@ class StudioActivity : Activity() {
         if (canvasView.document.redo()) canvasView.notifyExternalEdit()
     }
 
+    private fun applyScreenState(next: ScreenState) {
+        val prev = screenState
+        screenState = next
+        when (next) {
+            is ScreenState.Canvas -> {
+                val chromeVis = if (next.focusMode) View.GONE else View.VISIBLE
+                topBar.visibility = chromeVis
+                topDivider.visibility = chromeVis
+                leftRail.visibility = chromeVis
+                railDivider.visibility = chromeVis
+                focusExitBtn.visibility = if (next.focusMode) View.VISIBLE else View.GONE
+                directoryView.visibility = View.GONE
+                syncChromeInsets()
+                if (prev is ScreenState.Directory) {
+                    canvasView.onOverlayVisible(false)
+                    canvasView.settleRegion(null)
+                }
+                if (canvasView.hasSelection) syncSelectionBar()
+            }
+            ScreenState.Directory -> {
+                canvasView.onOverlayVisible(true)
+                directoryView.refresh(currentNotebook?.id)
+                directoryView.visibility = View.VISIBLE
+                directoryView.bringToFront()
+                overlayHost.bringToFront()
+                canvasView.pulseUiView(directoryView)
+            }
+        }
+    }
+
     private fun toggleFocusMode(enable: Boolean) {
-        focusMode = enable
-        val vis = if (enable) View.GONE else View.VISIBLE
-        topBar.visibility = vis
-        topDivider.visibility = vis
-        leftRail.visibility = vis
-        railDivider.visibility = vis
-        focusExitBtn.visibility = if (enable) View.VISIBLE else View.GONE
-        syncChromeInsets()
-        if (canvasView.hasSelection) syncSelectionBar()
+        applyScreenState(ScreenState.Canvas(focusMode = enable))
     }
 
     internal fun syncRailVisuals() {
@@ -678,6 +724,7 @@ class StudioActivity : Activity() {
         lassoBtn.markActive(m == EditorMode.LASSO)
         shapeBtn.markActive(m == EditorMode.SHAPE)
         textBtn.markActive(m == EditorMode.TEXT)
+        fillBtn.markActive(m == EditorMode.FILL)
 
         PaletteColor.quickDefaults.forEachIndexed { idx, color ->
             quickColorBtns[idx].markActive(!st.eraserMode && st.color == color)
@@ -746,21 +793,12 @@ class StudioActivity : Activity() {
         overlayHost.dismiss()
         if (canvasView.hasSelection) canvasView.clearSelection()
         canvasView.cancelTransientGestures()
-        directoryVisible = true
-        canvasView.onOverlayVisible(true)
-        directoryView.refresh(currentNotebook?.id)
-        directoryView.visibility = View.VISIBLE
-        directoryView.bringToFront()
-        overlayHost.bringToFront()
-        canvasView.pulseUiView(directoryView)
+        applyScreenState(ScreenState.Directory)
     }
 
     internal fun hideDirectory() {
-        if (!directoryVisible) return
-        directoryVisible = false
-        directoryView.visibility = View.GONE
-        canvasView.onOverlayVisible(false)
-        canvasView.settleRegion(null)
+        if (screenState !is ScreenState.Directory) return
+        applyScreenState(ScreenState.Canvas(focusMode = false))
     }
 
     private fun renameCurrentNotebook() {
@@ -877,20 +915,27 @@ class StudioActivity : Activity() {
     }
 
     private fun scheduleAutosave() {
+        val id = currentNotebook?.id ?: return
         // Coalesce rapid consecutive strokes into one background SQLite write after 1.2s pause.
         canvasView.removeCallbacks(autosaveRunnable)
-        autosaveQueued = true
+        autosaveState = AutosaveState.Debouncing(id)
         canvasView.postDelayed(autosaveRunnable, 1200L)
     }
 
     internal fun flushSaveSync() {
-        if (autosaveQueued) {
+        if (autosaveState is AutosaveState.Debouncing) {
             canvasView.removeCallbacks(autosaveRunnable)
-            autosaveQueued = false
+            autosaveState = AutosaveState.Clean
         }
         val id = currentNotebook?.id ?: return
         val snap = canvasView.document.snapshot()
-        runCatching { store.saveSnapshot(id, snap) }
+        // Submit onto the single-threaded FIFO saveExecutor and await completion so any older
+        // queued async write finishes BEFORE this latest snapshot commits (zero stale overwrite).
+        runCatching {
+            saveExecutor.submit { runCatching { store.saveSnapshot(id, snap) } }.get()
+        }.onFailure {
+            runCatching { store.saveSnapshot(id, snap) }
+        }
     }
 
     companion object {

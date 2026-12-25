@@ -88,6 +88,20 @@ internal fun StudioActivity.showSymmetryOverlay() {
             overlayHost.dismiss()
         }.apply { markActive(canvasView.symmetry.mode == m) }, LinearLayout.LayoutParams(-1, dp(42)).apply { bottomMargin = dp(6) })
     }
+    if (canvasView.symmetry.active) {
+        box.addView(einkDivider(), LinearLayout.LayoutParams(-1, dp(1.5f).coerceAtLeast(2)).apply {
+            topMargin = dp(4); bottomMargin = dp(8)
+        })
+        box.addView(menuRow("Lock axis", if (canvasView.symmetry.locked) "Locked" else "Movable", canvasView.symmetry.locked) {
+            canvasView.symmetry.locked = !canvasView.symmetry.locked
+            canvasView.requestRedraw(null)
+            showSymmetryOverlay()
+        }, LinearLayout.LayoutParams(-1, dp(40)).apply { bottomMargin = dp(6) })
+        box.addView(chipButton("Recenter in view") {
+            canvasView.recenterSymmetry()
+            overlayHost.dismiss()
+        }, LinearLayout.LayoutParams(-1, dp(40)))
+    }
     overlayHost.showCard(box, gravity = Gravity.END or Gravity.TOP, maxWidthDp = 260, marginTopDp = 54, marginEndDp = 10)
 }
 

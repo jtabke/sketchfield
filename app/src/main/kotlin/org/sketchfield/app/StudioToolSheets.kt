@@ -217,8 +217,20 @@ internal fun StudioActivity.showRecolorSelectionOverlay() {
     overlayHost.showCard(box, gravity = Gravity.TOP or Gravity.CENTER_HORIZONTAL, maxWidthDp = 250, marginTopDp = marginTop)
 }
 
+private sealed interface CalibrationPadState {
+    data object Waiting : CalibrationPadState
+    class Sweeping(
+        val xs: ArrayList<Float> = ArrayList(128),
+        val ys: ArrayList<Float> = ArrayList(128),
+        val ps: ArrayList<Float> = ArrayList(128),
+        var lastDrawMs: Long = 0L,
+    ) : CalibrationPadState
+    data class FitFailed(val xs: List<Float>, val ys: List<Float>, val ps: List<Float>) : CalibrationPadState
+    data class Ready(val profile: StylusProfile, val xs: List<Float>, val ys: List<Float>, val ps: List<Float>) : CalibrationPadState
+}
+
 internal fun StudioActivity.showPenCalibrationOverlay() {
-    var candidate: StylusProfile? = null
+    var padState: CalibrationPadState = CalibrationPadState.Waiting
     var curFeel = canvasView.toolState.pressureFeel
     val box = LinearLayout(this).apply {
         orientation = LinearLayout.VERTICAL
@@ -255,7 +267,8 @@ internal fun StudioActivity.showPenCalibrationOverlay() {
     box.addView(readout)
 
     val applyBtn = chipButton("Apply") {
-        val fit = candidate ?: return@chipButton
+        val ready = padState as? CalibrationPadState.Ready ?: return@chipButton
+        val fit = ready.profile
         stylusProfile = fit
         prefs.edit()
             .putFloat("stylus_min", fit.minForce)
@@ -267,11 +280,29 @@ internal fun StudioActivity.showPenCalibrationOverlay() {
         overlayHost.dismiss()
     }.apply { isEnabled = false; markActive(true) }
 
+    fun transitionPadState(next: CalibrationPadState) {
+        padState = next
+        when (next) {
+            CalibrationPadState.Waiting -> {
+                readout.text = "Draw one smooth line below from feather-light to firm press."
+                applyBtn.isEnabled = false
+            }
+            is CalibrationPadState.Sweeping -> {
+                applyBtn.isEnabled = false
+            }
+            is CalibrationPadState.FitFailed -> {
+                readout.text = "Sweep a bit longer from very soft to firm so we capture full range."
+                applyBtn.isEnabled = false
+            }
+            is CalibrationPadState.Ready -> {
+                val fit = next.profile
+                readout.text = "Measured range: Feather ${(fit.minForce * 100).roundToInt()}% · Mid ${(fit.midForce * 100).roundToInt()}% · Firm ${(fit.maxForce * 100).roundToInt()}%"
+                applyBtn.isEnabled = true
+            }
+        }
+    }
+
     val pad = object : View(this) {
-        private val xs = ArrayList<Float>(128)
-        private val ys = ArrayList<Float>(128)
-        private val ps = ArrayList<Float>(128)
-        private var lastPadDrawMs = 0L
         private val borderPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
             style = Paint.Style.STROKE
             strokeWidth = dp(1.5f).coerceAtLeast(2).toFloat()
@@ -290,36 +321,39 @@ internal fun StudioActivity.showPenCalibrationOverlay() {
         override fun onTouchEvent(event: MotionEvent): Boolean {
             when (event.actionMasked) {
                 MotionEvent.ACTION_DOWN -> {
-                    xs.clear(); ys.clear(); ps.clear()
-                    xs.add(event.x); ys.add(event.y); ps.add(event.pressure.coerceIn(0f, 1f))
-                    lastPadDrawMs = android.os.SystemClock.uptimeMillis()
+                    val sweeping = CalibrationPadState.Sweeping(lastDrawMs = android.os.SystemClock.uptimeMillis())
+                    sweeping.xs.add(event.x); sweeping.ys.add(event.y); sweeping.ps.add(event.pressure.coerceIn(0f, 1f))
+                    transitionPadState(sweeping)
                     invalidate()
                     return true
                 }
                 MotionEvent.ACTION_MOVE -> {
+                    val sweeping = padState as? CalibrationPadState.Sweeping ?: return true
                     for (h in 0 until event.historySize) {
-                        xs.add(event.getHistoricalX(h)); ys.add(event.getHistoricalY(h))
-                        ps.add(event.getHistoricalPressure(h).coerceIn(0f, 1f))
+                        sweeping.xs.add(event.getHistoricalX(h)); sweeping.ys.add(event.getHistoricalY(h))
+                        sweeping.ps.add(event.getHistoricalPressure(h).coerceIn(0f, 1f))
                     }
-                    xs.add(event.x); ys.add(event.y); ps.add(event.pressure.coerceIn(0f, 1f))
+                    sweeping.xs.add(event.x); sweeping.ys.add(event.y); sweeping.ps.add(event.pressure.coerceIn(0f, 1f))
                     val now = android.os.SystemClock.uptimeMillis()
-                    if (now - lastPadDrawMs >= 32L) {
-                        lastPadDrawMs = now
+                    if (now - sweeping.lastDrawMs >= 32L) {
+                        sweeping.lastDrawMs = now
                         invalidate()
                     }
                     return true
                 }
                 MotionEvent.ACTION_UP -> {
-                    xs.add(event.x); ys.add(event.y); ps.add(event.pressure.coerceIn(0f, 1f))
-                    val fitted = StylusProfile.fitFromSamples(ps.toFloatArray())
-                    candidate = fitted
-                    if (fitted != null) {
-                        readout.text = "Measured range: Feather ${(fitted.minForce * 100).roundToInt()}% · Mid ${(fitted.midForce * 100).roundToInt()}% · Firm ${(fitted.maxForce * 100).roundToInt()}%"
-                        applyBtn.isEnabled = true
-                    } else {
-                        readout.text = "Sweep a bit longer from very soft to firm so we capture full range."
-                        applyBtn.isEnabled = false
-                    }
+                    val sweeping = padState as? CalibrationPadState.Sweeping ?: return true
+                    sweeping.xs.add(event.x); sweeping.ys.add(event.y); sweeping.ps.add(event.pressure.coerceIn(0f, 1f))
+                    val fitted = StylusProfile.fitFromSamples(sweeping.ps.toFloatArray())
+                    transitionPadState(
+                        if (fitted != null) CalibrationPadState.Ready(fitted, sweeping.xs, sweeping.ys, sweeping.ps)
+                        else CalibrationPadState.FitFailed(sweeping.xs, sweeping.ys, sweeping.ps),
+                    )
+                    invalidate()
+                    return true
+                }
+                MotionEvent.ACTION_CANCEL -> {
+                    transitionPadState(CalibrationPadState.Waiting)
                     invalidate()
                     return true
                 }
@@ -332,8 +366,14 @@ internal fun StudioActivity.showPenCalibrationOverlay() {
             canvas.drawRect(1f, 1f, width - 1f, height - 1f, borderPaint)
             canvas.drawText("LIGHT", dp(10).toFloat(), dp(18).toFloat(), guidePaint)
             canvas.drawText("FIRM", width - dp(38).toFloat(), dp(18).toFloat(), guidePaint)
+            val (xs, ys, ps, profile) = when (val s = padState) {
+                CalibrationPadState.Waiting -> return
+                is CalibrationPadState.Sweeping -> Quad(s.xs, s.ys, s.ps, null)
+                is CalibrationPadState.FitFailed -> Quad(s.xs, s.ys, s.ps, null)
+                is CalibrationPadState.Ready -> Quad(s.xs, s.ys, s.ps, s.profile)
+            }
             for (i in 1 until xs.size) {
-                val p = candidate?.let { PressureFeel.BALANCED.calibrate(ps[i], it) }
+                val p = profile?.let { PressureFeel.BALANCED.calibrate(ps[i], it) }
                     ?: PressureFeel.BALANCED.calibrate(ps[i])
                 inkPaint.strokeWidth = (1.5f + p * 14f) * resources.displayMetrics.density * 0.5f
                 canvas.drawLine(xs[i - 1], ys[i - 1], xs[i], ys[i], inkPaint)
@@ -355,3 +395,5 @@ internal fun StudioActivity.showPenCalibrationOverlay() {
 
     overlayHost.showCard(box, gravity = Gravity.CENTER, maxWidthDp = 420)
 }
+
+private data class Quad<A, B, C, D>(val first: A, val second: B, val third: C, val fourth: D)

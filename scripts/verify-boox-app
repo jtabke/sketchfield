@@ -51,9 +51,9 @@ CANVAS_Y2=$(( H * 45 / 100 ))
 # gfxinfo so rapid color taps never collide with an already-active swatch (which opens brush settings).
 adb shell input tap "$RAIL_X" 320
 adb shell input tap "$RAIL_X" 225
-adb shell input tap "$RAIL_X" 1146
+adb shell input tap "$RAIL_X" 1225
 adb shell input tap "$RAIL_X" 605
-adb shell input tap "$RAIL_X" 1006
+adb shell input tap "$RAIL_X" 1085
 adb shell input tap 1200 1200
 sleep 0.3
 adb shell dumpsys gfxinfo "$PKG" reset >/dev/null
@@ -66,9 +66,9 @@ done
 # Quick swipe across canvas (exercises frame rendering / UI responsiveness)
 adb shell input swipe "$CANVAS_X1" "$CANVAS_Y1" "$CANVAS_X2" "$CANVAS_Y1" 140
 adb shell input swipe "$CANVAS_X2" "$CANVAS_Y1" "$CANVAS_X1" "$CANVAS_Y2" 140
-# Rapid distinct color taps after strokes (Black=1006, Gray 2=1146, Gray 7=1076, Black=1006, Gray 2=1146)
+# Rapid distinct color taps after strokes (Black=1085, Gray 2=1225, Gray 7=1155, Black=1085, Gray 2=1225)
 # — avoids double-tapping an active swatch (which intentionally opens brush settings) or White (GPU switch).
-for dy in 1006 1146 1076 1006 1146; do
+for dy in 1085 1225 1155 1085 1225; do
   adb shell input tap "$RAIL_X" "$dy"
 done
 sleep 0.6

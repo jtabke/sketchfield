@@ -3,6 +3,7 @@ package org.sketchfield.v2.export
 import java.io.Writer
 import java.util.Locale
 import org.sketchfield.v2.canvas.PaperTone
+import org.sketchfield.v2.document.FillObject
 import org.sketchfield.v2.document.SceneDocument
 import org.sketchfield.v2.document.StrokeObject
 import org.sketchfield.v2.document.TextObject
@@ -35,6 +36,7 @@ object V2SvgExport {
             for (obj in items) {
                 when (obj) {
                     is StrokeObject -> emitStroke(out, obj, ox, oy, tone)
+                    is FillObject -> emitFill(out, obj, ox, oy, tone)
                     is TextObject -> {
                         val col = if (tone.invertBlackInk && obj.color == PaletteColor.BLACK) "#f2f2f2" else hex(obj.color.rgb)
                         out.append("    <text x=\"${f(obj.x - ox)}\" y=\"${f(obj.y - oy + obj.fontSize)}\" font-family=\"sans-serif\" font-size=\"${f(obj.fontSize.toDouble())}\" fill=\"$col\">${esc(obj.text)}</text>\n")
@@ -45,6 +47,42 @@ object V2SvgExport {
             out.append("  </g>\n")
         }
         out.append("</svg>\n")
+    }
+
+    private fun emitFill(out: Writer, fill: FillObject, ox: Double, oy: Double, tone: PaperTone) {
+        val alpha = fill.mask.decodeAlpha()
+        val mw = fill.mask.width
+        val mh = fill.mask.height
+        val sx = fill.bounds.width / mw
+        val sy = fill.bounds.height / mh
+        val bx = fill.bounds.left - ox
+        val by = fill.bounds.top - oy
+        val d = StringBuilder()
+        for (ry in 0 until mh) {
+            val rowOff = ry * mw
+            var rx = 0
+            while (rx < mw) {
+                if ((alpha[rowOff + rx].toInt() and 0xFF) < 128) {
+                    rx++
+                    continue
+                }
+                val start = rx
+                while (rx < mw && (alpha[rowOff + rx].toInt() and 0xFF) >= 128) rx++
+                val px = bx + start * sx
+                val py = by + ry * sy
+                val pw = (rx - start) * sx
+                d.append("M${f(px)},${f(py)}h${f(pw)}v${f(sy)}h${f(-pw)}Z")
+            }
+        }
+        if (d.isEmpty()) return
+        val col = if (tone.invertBlackInk && fill.color == PaletteColor.BLACK) "#f2f2f2" else hex(fill.color.rgb)
+        val rot = if (kotlin.math.abs(fill.angleRad) > 1e-4) {
+            val deg = Math.toDegrees(fill.angleRad)
+            val cx = bx + fill.bounds.width * 0.5
+            val cy = by + fill.bounds.height * 0.5
+            " transform=\"rotate(${f(deg)} ${f(cx)} ${f(cy)})\""
+        } else ""
+        out.append("    <path d=\"$d\" fill=\"$col\"$rot/>\n")
     }
 
     private fun emitStroke(out: Writer, s: StrokeObject, ox: Double, oy: Double, tone: PaperTone) {

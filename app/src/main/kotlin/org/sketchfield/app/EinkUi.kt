@@ -140,6 +140,11 @@ internal fun Context.sectionHint(text: String): TextView = TextView(this).apply 
     setPadding(0, dp(6), 0, dp(3))
 }
 
+private sealed interface SliderTrackState {
+    data object Idle : SliderTrackState
+    data class Tracking(var lastEmitMs: Long) : SliderTrackState
+}
+
 internal fun Context.einkSlider(
     max: Int,
     progress: Int,
@@ -153,7 +158,7 @@ internal fun Context.einkSlider(
     thumb = getDrawable(R.drawable.eink_slider_thumb)
     thumbOffset = dp(10)
     splitTrack = false
-    var lastEmitMs = 0L
+    var trackState: SliderTrackState = SliderTrackState.Idle
     setOnSeekBarChangeListener(object : SeekBar.OnSeekBarChangeListener {
         override fun onProgressChanged(bar: SeekBar, value: Int, fromUser: Boolean) {
             if (!fromUser) {
@@ -162,13 +167,22 @@ internal fun Context.einkSlider(
             }
             // Pace E Ink slider drags to ~20 Hz (48 ms) so dragging size/opacity never floods EPD.
             val now = android.os.SystemClock.uptimeMillis()
-            if (now - lastEmitMs >= 48L) {
-                lastEmitMs = now
+            val tracking = trackState as? SliderTrackState.Tracking
+            if (tracking == null) {
+                trackState = SliderTrackState.Tracking(now)
+                onChange(value, true)
+            } else if (now - tracking.lastEmitMs >= 48L) {
+                tracking.lastEmitMs = now
                 onChange(value, true)
             }
         }
-        override fun onStartTrackingTouch(bar: SeekBar) { lastEmitMs = 0L }
-        override fun onStopTrackingTouch(bar: SeekBar) { onChange(bar.progress, true) }
+        override fun onStartTrackingTouch(bar: SeekBar) {
+            trackState = SliderTrackState.Tracking(0L)
+        }
+        override fun onStopTrackingTouch(bar: SeekBar) {
+            trackState = SliderTrackState.Idle
+            onChange(bar.progress, true)
+        }
     })
 }
 

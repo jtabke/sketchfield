@@ -4,16 +4,20 @@ import android.content.ContentValues
 import android.content.Context
 import android.database.sqlite.SQLiteDatabase
 import android.database.sqlite.SQLiteOpenHelper
+import java.io.File
+import java.nio.ByteBuffer
+import java.util.UUID
 import org.sketchfield.v2.document.CanvasObject
+import org.sketchfield.v2.document.FillObject
 import org.sketchfield.v2.document.Layer
 import org.sketchfield.v2.document.SceneDocument
 import org.sketchfield.v2.document.StrokeObject
 import org.sketchfield.v2.document.TextObject
+import org.sketchfield.v2.document.WorldBounds
 import org.sketchfield.v2.ink.PackedSamples
 import org.sketchfield.v2.ink.PaletteColor
 import org.sketchfield.v2.ink.ProductBrush
-import java.io.File
-import java.util.UUID
+import org.sketchfield.v2.tools.PackedMask
 
 /** Metadata entry for the v2 Sketchbook gallery & directory tree. */
 data class NotebookMeta(
@@ -30,17 +34,22 @@ data class NotebookMeta(
  * plus an index table in `no_backup/v2-notebooks/index.db`.
  */
 class SqliteNotebookStore(context: Context) {
+    private sealed interface SceneDbState {
+        data object Closed : SceneDbState
+        data class Open(val notebookId: String, val db: SQLiteDatabase) : SceneDbState
+    }
+
     private val rootDir = File(context.noBackupFilesDir, "v2-notebooks").apply { mkdirs() }
     private val indexDb = IndexHelper(context, File(rootDir, "index.db")).writableDatabase
     private val dbLock = Any()
-    private var openSceneId: String? = null
-    private var openSceneDb: SQLiteDatabase? = null
+    private var sceneDbState: SceneDbState = SceneDbState.Closed
+    private val openSceneDb: SQLiteDatabase?
+        get() = (sceneDbState as? SceneDbState.Open)?.db
 
     fun close() {
         synchronized(dbLock) {
             runCatching { openSceneDb?.close() }
-            openSceneDb = null
-            openSceneId = null
+            sceneDbState = SceneDbState.Closed
             runCatching { indexDb.close() }
         }
     }
@@ -192,14 +201,14 @@ class SqliteNotebookStore(context: Context) {
 
     fun deleteNotebook(id: String) {
         synchronized(dbLock) {
-            if (openSceneId == id) {
-                runCatching { openSceneDb?.close() }
-                openSceneDb = null
-                openSceneId = null
+            val cur = sceneDbState
+            if (cur is SceneDbState.Open && cur.notebookId == id) {
+                runCatching { cur.db.close() }
+                sceneDbState = SceneDbState.Closed
             }
+            indexDb.delete("notebooks", "id = ?", arrayOf(id))
+            File(rootDir, id).deleteRecursively()
         }
-        indexDb.delete("notebooks", "id = ?", arrayOf(id))
-        File(rootDir, id).deleteRecursively()
     }
 
     fun loadDocument(id: String): SceneDocument = synchronized(dbLock) {
@@ -233,6 +242,20 @@ class SqliteNotebookStore(context: Context) {
                     KIND_TEXT -> {
                         objects.add(TextObject(oid, lid, c.getDouble(7), c.getDouble(8),
                             c.getFloat(9), PaletteColor.decode(c.getInt(4)), c.getString(10) ?: ""))
+                    }
+                    KIND_FILL -> {
+                        val blob = c.getBlob(6)
+                        if (blob != null && blob.size >= 52) {
+                            runCatching {
+                                val buf = ByteBuffer.wrap(blob)
+                                val bounds = WorldBounds(buf.double, buf.double, buf.double, buf.double)
+                                val angle = buf.double
+                                val maskBytes = ByteArray(blob.size - 40)
+                                buf.get(maskBytes)
+                                val mask = PackedMask.decode(maskBytes)
+                                objects.add(FillObject(oid, lid, bounds, PaletteColor.decode(c.getInt(4)), mask, angle))
+                            }
+                        }
                     }
                 }
             }
@@ -282,6 +305,22 @@ class SqliteNotebookStore(context: Context) {
                             put("x", obj.x); put("y", obj.y); put("font_size", obj.fontSize)
                             put("text_body", obj.text)
                         })
+                        is FillObject -> {
+                            val maskBytes = obj.mask.encode()
+                            val payload = ByteBuffer.allocate(40 + maskBytes.size).apply {
+                                putDouble(obj.bounds.left)
+                                putDouble(obj.bounds.top)
+                                putDouble(obj.bounds.right)
+                                putDouble(obj.bounds.bottom)
+                                putDouble(obj.angleRad)
+                                put(maskBytes)
+                            }.array()
+                            db.insertOrThrow("objects", null, ContentValues(6).apply {
+                                put("id", obj.id); put("z_order", idx); put("layer_id", obj.layerId)
+                                put("kind", KIND_FILL); put("color", obj.color.wire)
+                                put("payload", payload)
+                            })
+                        }
                         else -> Unit
                     }
                 }
@@ -289,27 +328,28 @@ class SqliteNotebookStore(context: Context) {
             } finally {
                 db.endTransaction()
             }
+            if (indexDb.isOpen) {
+                indexDb.update("notebooks", ContentValues(2).apply {
+                    put("updated_ms", System.currentTimeMillis())
+                    put("stroke_count", snap.objects.size)
+                }, "id = ?", arrayOf(id))
+            }
         }
-        indexDb.update("notebooks", ContentValues(2).apply {
-            put("updated_ms", System.currentTimeMillis())
-            put("stroke_count", snap.objects.size)
-        }, "id = ?", arrayOf(id))
     }
 
     private fun sceneFile(id: String): File = File(File(rootDir, id), "scene.db")
 
     private fun acquireSceneDb(id: String, file: File): SQLiteDatabase {
-        val cur = openSceneDb
-        if (openSceneId == id && cur != null && cur.isOpen) return cur
-        runCatching { cur?.close() }
+        val cur = sceneDbState
+        if (cur is SceneDbState.Open && cur.notebookId == id && cur.db.isOpen) return cur.db
+        if (cur is SceneDbState.Open) runCatching { cur.db.close() }
         val opened = SQLiteDatabase.openOrCreateDatabase(file, null).apply {
             enableWriteAheadLogging()
             execSQL("CREATE TABLE IF NOT EXISTS meta (slot INTEGER PRIMARY KEY, revision INTEGER NOT NULL, next_id INTEGER NOT NULL)")
             execSQL("CREATE TABLE IF NOT EXISTS layers (id INTEGER PRIMARY KEY, z_order INTEGER NOT NULL, name TEXT NOT NULL, visible INTEGER NOT NULL, locked INTEGER NOT NULL, opacity REAL NOT NULL)")
             execSQL("CREATE TABLE IF NOT EXISTS objects (id INTEGER PRIMARY KEY, z_order INTEGER NOT NULL, layer_id INTEGER NOT NULL, kind INTEGER NOT NULL, brush INTEGER, color INTEGER, width_scale REAL, payload BLOB, x REAL, y REAL, font_size REAL, text_body TEXT)")
         }
-        openSceneId = id
-        openSceneDb = opened
+        sceneDbState = SceneDbState.Open(id, opened)
         return opened
     }
 
@@ -331,6 +371,7 @@ class SqliteNotebookStore(context: Context) {
     companion object {
         private const val KIND_STROKE = 1
         private const val KIND_TEXT = 2
+        private const val KIND_FILL = 3
 
         fun normalizeFolder(raw: String): String =
             raw.split('/')

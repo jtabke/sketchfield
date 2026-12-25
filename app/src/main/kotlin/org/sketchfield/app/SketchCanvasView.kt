@@ -6,13 +6,13 @@ import android.graphics.Bitmap
 import android.graphics.Canvas
 import android.graphics.Color
 import android.graphics.DashPathEffect
-import android.graphics.Matrix
 import android.graphics.Paint
 import android.graphics.Path
 import android.graphics.Rect
 import android.graphics.RectF
 import android.graphics.RenderNode
 import android.os.Build
+import android.os.SystemClock
 import android.view.InputDevice
 import android.view.MotionEvent
 import android.view.View
@@ -20,14 +20,14 @@ import kotlin.math.PI
 import kotlin.math.abs
 import kotlin.math.atan2
 import kotlin.math.ceil
-import kotlin.math.cos
 import kotlin.math.floor
 import kotlin.math.hypot
 import kotlin.math.roundToInt
-import kotlin.math.sin
+import java.nio.ByteBuffer
 import org.sketchfield.platform.android.FastInkBridge
 import org.sketchfield.platform.android.StrokeRenderer
 import org.sketchfield.v2.canvas.Camera
+import org.sketchfield.v2.canvas.NavBackdropPolicy
 import org.sketchfield.v2.canvas.PaperPattern
 import org.sketchfield.v2.document.SceneDocument
 import org.sketchfield.v2.document.WorldBounds
@@ -35,10 +35,13 @@ import org.sketchfield.v2.ink.InputPoint
 import org.sketchfield.v2.ink.PackedSamples
 import org.sketchfield.v2.ink.PaletteColor
 import org.sketchfield.v2.ink.ProductBrush
-import org.sketchfield.v2.tools.CanvasTool
 import org.sketchfield.v2.tools.EraserTool
+import org.sketchfield.v2.tools.FloodFill
 import org.sketchfield.v2.tools.FreehandTool
+import org.sketchfield.v2.tools.HoldSnapMachine
+import org.sketchfield.v2.tools.HoldSnapMoveAction
 import org.sketchfield.v2.tools.LassoSelector
+import org.sketchfield.v2.tools.PackedMask
 import org.sketchfield.v2.tools.RulerGuide
 import org.sketchfield.v2.tools.ShapeGenerator
 import org.sketchfield.v2.tools.ShapeKind
@@ -47,7 +50,7 @@ import org.sketchfield.v2.tools.SymmetryGuide
 import org.sketchfield.v2.tools.ToolState
 
 /** Active top-level canvas interaction mode. */
-enum class EditorMode { DRAW, ERASER, LASSO, SHAPE, TEXT }
+enum class EditorMode { DRAW, ERASER, FILL, LASSO, SHAPE, TEXT }
 
 /**
  * Hardware-accelerated GPU vector canvas View:
@@ -56,11 +59,134 @@ enum class EditorMode { DRAW, ERASER, LASSO, SHAPE, TEXT }
  *   bitmap tiles, zero zoom octaves, zero disappearing strokes at any zoom or rotation!
  * - Single GPU VRAM `RenderNode` backdrop for O(1) live Copic Marker, White highlight, Shape,
  *   Lasso, Symmetry, and Ruler drafting with transient BSR `ANIMATION_X`.
+ * - Explicit state machines for active touch gestures ([ActiveGesture]), live hold-to-snap
+ *   ([HoldSnapMachine]), dirty-region / frame pacing ([DirtyRegion], [PaceState]), and
+ *   GPU backdrop cache validity ([SceneNodeCache]).
  */
 class SketchCanvasView(
     context: Context,
     private val fastInk: FastInkBridge,
 ) : View(context) {
+
+    /** Mutually exclusive in-flight canvas gesture ownership state machine. */
+    private sealed interface ActiveGesture {
+        data object Idle : ActiveGesture
+
+        class RulerDrag1(
+            val p0Id: Int,
+            var p0X: Double,
+            var p0Y: Double,
+        ) : ActiveGesture
+
+        class RulerTransform2(
+            val p0Id: Int,
+            val p1Id: Int,
+            var p0X: Double,
+            var p0Y: Double,
+            var p1X: Double,
+            var p1Y: Double,
+        ) : ActiveGesture
+
+        class SymmetryDrag(
+            val pointerId: Int,
+            val grabStartWx: Double,
+            val grabStartWy: Double,
+            val origAxisX: Double,
+            val origAxisY: Double,
+        ) : ActiveGesture
+
+        class FingerTapPending(
+            val startMs: Long,
+            val startX: Float,
+            val startY: Float,
+            var maxPointers: Int = 1,
+            var moved: Boolean = false,
+            var p0Id: Int = MotionEvent.INVALID_POINTER_ID,
+            var p1Id: Int = MotionEvent.INVALID_POINTER_ID,
+            var lastCx: Double = 0.0,
+            var lastCy: Double = 0.0,
+            var lastDist: Double = 1.0,
+            var lastAngle: Double = 0.0,
+        ) : ActiveGesture
+
+        class Navigating(
+            val p0Id: Int,
+            val p1Id: Int,
+            var lastCx: Double,
+            var lastCy: Double,
+            var lastDist: Double,
+            var lastAngle: Double,
+            var accumAngle: Double = 0.0,
+            var navRawAngleRad: Double,
+            var rotationUnlocked: Boolean,
+            var navRenderedCam: Camera? = null,
+        ) : ActiveGesture
+
+        class SelectionDrag(
+            val pointerId: Int,
+            val startWx: Double,
+            val startWy: Double,
+            var dx: Double = 0.0,
+            var dy: Double = 0.0,
+        ) : ActiveGesture
+
+        class ShapeDraw(
+            val pointerId: Int,
+            val start: InputPoint,
+            var end: InputPoint,
+        ) : ActiveGesture
+
+        class LassoDraw(
+            val pointerId: Int,
+            val poly: ArrayList<InputPoint>,
+        ) : ActiveGesture
+
+        class FreehandDraw(
+            val pointerId: Int,
+            var rulerLockedEdge: Int = 0,
+        ) : ActiveGesture
+
+        class EraserSweep(
+            val pointerId: Int,
+        ) : ActiveGesture
+    }
+
+    /** Explicit live hold-to-snap preview state (driven by either BOOX raw ink or GPU freehand). */
+    private sealed interface LiveSnapPreview {
+        data object None : LiveSnapPreview
+        data class Visible(
+            val brush: ProductBrush,
+            val color: PaletteColor,
+            val widthScale: Float,
+            val samples: PackedSamples,
+        ) : LiveSnapPreview
+    }
+
+    /** Explicit pending invalidation region for the next frame. */
+    private sealed interface DirtyRegion {
+        data object Clean : DirtyRegion
+        data class Partial(val rect: Rect) : DirtyRegion
+        data object Full : DirtyRegion
+    }
+
+    /** Explicit 30 Hz EPD frame-pacing state. */
+    private enum class PaceState { IDLE, PENDING }
+
+    /** Explicit GPU RenderNode backdrop cache state. */
+    private sealed interface SceneNodeCache {
+        data object Stale : SceneNodeCache
+        data class Valid(val docHash: Int, val revision: Long, val hiddenCount: Int) : SceneNodeCache
+    }
+
+    /** Explicit GPU VRAM backdrop covering the sketch (or zoomed local window) for O(1) ~3 ms nav frames. */
+    private sealed interface NavBackdrop {
+        data object Empty : NavBackdrop
+        data class Ready(
+            val spec: NavBackdropPolicy.Spec,
+            val docHash: Int,
+            val docRev: Long,
+        ) : NavBackdrop
+    }
 
     val camera = Camera()
     val renderer = StrokeRenderer()
@@ -75,6 +201,9 @@ class SketchCanvasView(
             if (field != value) {
                 val hadSelection = hasSelection
                 field = value
+                if (toolState.eraserMode != (value == EditorMode.ERASER)) {
+                    toolState = toolState.copy(eraserMode = value == EditorMode.ERASER)
+                }
                 if (value != EditorMode.LASSO) clearSelection()
                 syncFastInk()
                 // Only redraw the canvas if clearing a selection box actually changed canvas pixels.
@@ -98,7 +227,8 @@ class SketchCanvasView(
             field = value
             selectedIds.clear()
             renderer.clearGeometryCache()
-            sceneNodeDirty = true
+            sceneNodeCache = SceneNodeCache.Stale
+            navBackdrop = NavBackdrop.Empty
             fastInk.onExternalSceneEdit(null)
             requestRedraw(null)
             syncFastInk()
@@ -106,11 +236,13 @@ class SketchCanvasView(
 
     var toolState: ToolState = ToolState()
         set(value) {
-            val toneChanged = field.paperTone != value.paperTone
-            field = value
+            val normalized = value.copy(eraserMode = mode == EditorMode.ERASER)
+            val toneChanged = field.paperTone != normalized.paperTone
+            field = normalized
             // NEVER redraw canvas when merely switching brushes/colors; only paper tone changes pixels.
             if (toneChanged) {
-                sceneNodeDirty = true
+                sceneNodeCache = SceneNodeCache.Stale
+                navBackdrop = NavBackdrop.Empty
                 requestRedraw(null)
             }
             syncFastInk()
@@ -120,7 +252,8 @@ class SketchCanvasView(
         set(value) {
             if (field != value) {
                 field = value
-                sceneNodeDirty = true
+                sceneNodeCache = SceneNodeCache.Stale
+                navBackdrop = NavBackdrop.Empty
                 fastInk.onExternalSceneEdit(null)
                 requestRedraw(null)
             }
@@ -135,64 +268,26 @@ class SketchCanvasView(
     var onTwoFingerUndo: (() -> Unit)? = null
     var onThreeFingerRedo: (() -> Unit)? = null
     var onTextTap: ((wx: Double, wy: Double) -> Unit)? = null
+    var onFillUnenclosed: (() -> Unit)? = null
     var onGuidesChanged: (() -> Unit)? = null
 
     private var viewReady = false
-    private var activeTool: CanvasTool? = null
-    private var activePointerId = MotionEvent.INVALID_POINTER_ID
-    private var rulerLockedEdge = 0
+    private var activeGesture: ActiveGesture = ActiveGesture.Idle
+    private var lastStylusUpMs = 0L
 
     // Live hold-to-snap shape draft (shown BEFORE lifting pen for both BOOX raw ink and GPU tools!)
-    private data class LiveSnapDraft(
-        val brush: ProductBrush,
-        val color: PaletteColor,
-        val widthScale: Float,
-        val samples: PackedSamples,
-    )
-    private var liveSnapDraft: LiveSnapDraft? = null
-    private var liveSnapLineStart: InputPoint? = null
-    private var holdAnchorSx = Float.NaN
-    private var holdAnchorSy = Float.NaN
+    private val holdSnap = HoldSnapMachine()
+    private var liveSnapPreview: LiveSnapPreview = LiveSnapPreview.None
     private val gpuHoldSnapRunnable = Runnable { attemptGpuLiveHoldSnap() }
 
-    // Shape / Lasso / Selection drag transient states
-    private var shapeStart: InputPoint? = null
-    private var shapeEnd: InputPoint? = null
-    private val lassoPoly = ArrayList<InputPoint>()
-    private var dragSelection = false
-    private var dragStartWx = 0.0
-    private var dragStartWy = 0.0
-    private var dragDx = 0.0
-    private var dragDy = 0.0
-
-    // Ruler / Symmetry finger interaction
-    private var rulerDragMode = 0
-    private var rulerP0Id = MotionEvent.INVALID_POINTER_ID
-    private var rulerP1Id = MotionEvent.INVALID_POINTER_ID
-    private var rulerP0X = 0.0; private var rulerP0Y = 0.0
-    private var rulerP1X = 0.0; private var rulerP1Y = 0.0
-    private var symmetryDragId = MotionEvent.INVALID_POINTER_ID
-
-    // Smooth zero-ghost two-finger pan / zoom / spin navigation
-    private var navActive = false
-    private var navP0Id = MotionEvent.INVALID_POINTER_ID
-    private var navP1Id = MotionEvent.INVALID_POINTER_ID
-    private var navLastCx = 0.0; private var navLastCy = 0.0
-    private var navLastDist = 1.0
-    private var navLastAngle = 0.0
-    private var navAccumAngle = 0.0
-    private var navRawAngleRad = 0.0
-    private var navRotationUnlocked = false
-    private var navStartCam: Camera? = null
-    private var navRenderedCam: Camera? = null
     // Unified 30 Hz (32 ms) E Ink frame pacer for ALL continuous canvas gestures (Pan/Zoom/Spin,
     // Marker/White/WYSIWYG drawing, Shape, Lasso, Selection drag, Floating Ruler, Symmetry handle)
     // so frames NEVER outrun BOOX's physical EPD refresh queue and cause trailing "momentum"!
     private var lastPacedRedrawMs = 0L
-    private var pacedRedrawPending = false
+    private var paceState: PaceState = PaceState.IDLE
     private val pacedRedrawRunnable = Runnable {
-        pacedRedrawPending = false
-        lastPacedRedrawMs = android.os.SystemClock.uptimeMillis()
+        paceState = PaceState.IDLE
+        lastPacedRedrawMs = SystemClock.uptimeMillis()
         invalidate()
     }
     private var pendingAntiGhostSettle = false
@@ -202,20 +297,10 @@ class SketchCanvasView(
     // ~0.08 ms during Marker, White, Shape, Lasso, Symmetry, AND 60fps Pan/Zoom/Spin with ZERO
     // CPU bitmap copying or 18 MiB texture uploads!
     private val sceneNode = RenderNode("committedScene")
-    private var sceneNodeDirty = true
-    private var sceneNodeDocHash = 0
-    private var sceneNodeRev = -1L
-    private var sceneNodeHiddenCount = 0
-
-    // Multi-finger tap Undo / Redo
-    private var tapCountMax = 0
-    private var tapStartMs = 0L
-    private var tapMoved = false
-    private var tapStartX = 0f; private var tapStartY = 0f
-    private var lastStylusUpMs = 0L
-
-    private var dirtyFull = true
-    private val dirtyRect = Rect()
+    private var sceneNodeCache: SceneNodeCache = SceneNodeCache.Stale
+    private val navNode = RenderNode("navBackdrop")
+    private var navBackdrop: NavBackdrop = NavBackdrop.Empty
+    private var dirtyRegion: DirtyRegion = DirtyRegion.Full
 
     // Overlay paints (selection box, lasso, ruler, symmetry, shape readout)
     private val guideStrokePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
@@ -246,15 +331,15 @@ class SketchCanvasView(
                 samples: PackedSamples,
                 alreadySnappedLive: Boolean,
             ) {
-                liveSnapDraft = null
-                liveSnapLineStart = null
+                liveSnapPreview = LiveSnapPreview.None
                 val snapped = if (!alreadySnappedLive && shapeRecognition) {
                     ShapeRecognizer.recognizeHoldSnap(samples, camera.scale)
                 } else null
                 val finalSamples = snapped ?: samples
                 val added = document.addStroke(brush, color, widthScale, finalSamples)
                 if (added != null) {
-                    sceneNodeDirty = true
+                    sceneNodeCache = SceneNodeCache.Stale
+                    navBackdrop = NavBackdrop.Empty
                     if (alreadySnappedLive || snapped != null) {
                         val dmg = added.bounds.union(WorldBounds.ofPoints(samples, brush.maxRadius(widthScale)))
                         if (alreadySnappedLive) {
@@ -270,11 +355,11 @@ class SketchCanvasView(
 
             override fun onRawLiveShapeSnapped(brush: ProductBrush, color: PaletteColor, widthScale: Float, samples: PackedSamples?) {
                 if (samples == null) {
-                    liveSnapDraft = null
+                    liveSnapPreview = LiveSnapPreview.None
                     return
                 }
-                val isFirstSnap = liveSnapDraft == null
-                liveSnapDraft = LiveSnapDraft(brush, color, widthScale, samples)
+                val isFirstSnap = liveSnapPreview is LiveSnapPreview.None
+                liveSnapPreview = LiveSnapPreview.Visible(brush, color, widthScale, samples)
                 if (isFirstSnap) {
                     // Immediate crisp settle when transitioning from wobbly raw ink to snapped shape!
                     pendingAntiGhostSettle = true
@@ -312,28 +397,26 @@ class SketchCanvasView(
 
     private fun clearLiveSnap() {
         removeCallbacks(gpuHoldSnapRunnable)
-        liveSnapDraft = null
-        liveSnapLineStart = null
-        holdAnchorSx = Float.NaN
-        holdAnchorSy = Float.NaN
+        holdSnap.reset()
+        liveSnapPreview = LiveSnapPreview.None
     }
 
-    private fun rescheduleGpuHoldSnap(sx: Float, sy: Float) {
-        if (!shapeRecognition || liveSnapDraft != null) return
-        if (!holdAnchorSx.isFinite() || hypot((sx - holdAnchorSx).toDouble(), (sy - holdAnchorSy).toDouble()) > 16.0) {
-            holdAnchorSx = sx; holdAnchorSy = sy
-            removeCallbacks(gpuHoldSnapRunnable)
-            postDelayed(gpuHoldSnapRunnable, 380L)
-        }
+    private fun scheduleGpuHoldSnapTimer() {
+        removeCallbacks(gpuHoldSnapRunnable)
+        postDelayed(gpuHoldSnapRunnable, HoldSnapMachine.HOLD_TIMEOUT_MS)
     }
 
     private fun attemptGpuLiveHoldSnap() {
-        if (!shapeRecognition || activeTool !== freehandTool || !freehandTool.active || liveSnapDraft != null) return
+        if (!shapeRecognition || activeGesture !is ActiveGesture.FreehandDraw || !freehandTool.active || holdSnap.isSnapped) return
         val pts = freehandTool.draftPoints
         if (pts.size < 5) return
-        val snapped = ShapeRecognizer.recognizeLiveSnap(PackedSamples.from(pts), camera.scale) ?: return
-        liveSnapDraft = LiveSnapDraft(freehandTool.draftBrush, freehandTool.draftColor, freehandTool.draftWidthScale, snapped)
-        liveSnapLineStart = if (snapped.size == 2) snapped.point(0) else null
+        val snapped = holdSnap.onHoldTimeout(PackedSamples.from(pts), camera.scale) ?: return
+        liveSnapPreview = LiveSnapPreview.Visible(
+            freehandTool.draftBrush,
+            freehandTool.draftColor,
+            freehandTool.draftWidthScale,
+            snapped,
+        )
         pendingAntiGhostSettle = true
         requestRedraw(null)
     }
@@ -347,7 +430,10 @@ class SketchCanvasView(
             ruler.centerY += chromeInsets.top
         }
         ruler.visible = !ruler.visible
-        rulerDragMode = 0; rulerP0Id = MotionEvent.INVALID_POINTER_ID; rulerP1Id = MotionEvent.INVALID_POINTER_ID
+        if (activeGesture is ActiveGesture.RulerDrag1 || activeGesture is ActiveGesture.RulerTransform2) {
+            activeGesture = ActiveGesture.Idle
+            fastInk.onWysiwygContactChanged(false, this)
+        }
         pendingAntiGhostSettle = true
         syncFastInk()
         requestRedraw(null)
@@ -356,47 +442,97 @@ class SketchCanvasView(
 
     fun setSymmetryMode(next: SymmetryGuide.Mode) {
         if (next != SymmetryGuide.Mode.OFF && !symmetry.active && width > 0 && height > 0) {
-            val cx = chromeInsets.left + (width - chromeInsets.left - chromeInsets.right) * 0.5
-            val cy = chromeInsets.top + (height - chromeInsets.top - chromeInsets.bottom) * 0.5
-            symmetry.axisX = camera.worldX(cx, cy)
-            symmetry.axisY = camera.worldY(cx, cy)
+            recenterSymmetryInternal()
         }
         symmetry.mode = next
-        symmetryDragId = MotionEvent.INVALID_POINTER_ID
+        if (next == SymmetryGuide.Mode.OFF) symmetry.locked = false
+        if (activeGesture is ActiveGesture.SymmetryDrag) {
+            activeGesture = ActiveGesture.Idle
+            fastInk.onWysiwygContactChanged(false, this)
+        }
         pendingAntiGhostSettle = true
         syncFastInk()
         requestRedraw(null)
         onGuidesChanged?.invoke()
     }
 
+    fun recenterSymmetry() {
+        if (!symmetry.active || width <= 0 || height <= 0) return
+        recenterSymmetryInternal()
+        pendingAntiGhostSettle = true
+        requestRedraw(null)
+        onGuidesChanged?.invoke()
+    }
+
+    private fun recenterSymmetryInternal() {
+        val cx = chromeInsets.left + (width - chromeInsets.left - chromeInsets.right) * 0.5
+        val cy = chromeInsets.top + (height - chromeInsets.top - chromeInsets.bottom) * 0.5
+        symmetry.axisX = camera.worldX(cx, cy)
+        symmetry.axisY = camera.worldY(cx, cy)
+        // Align newly placed symmetry to the user's current screen orientation, then lock to world space.
+        symmetry.angleRad = -camera.angleRad
+    }
+
     /** Cancel any transient gesture pointers (e.g., when an overlay opens or activity pauses). */
     fun cancelTransientGestures() {
+        resetActiveGesture(requestRedrawOnChange = false)
+    }
+
+    private fun resetActiveGesture(requestRedrawOnChange: Boolean) {
+        val prev = activeGesture
         clearLiveSnap()
-        activePointerId = MotionEvent.INVALID_POINTER_ID
-        activeTool?.onCancel(); activeTool = null
-        shapeStart = null; shapeEnd = null
-        lassoPoly.clear()
-        dragSelection = false; dragDx = 0.0; dragDy = 0.0
-        rulerDragMode = 0; rulerP0Id = MotionEvent.INVALID_POINTER_ID; rulerP1Id = MotionEvent.INVALID_POINTER_ID
-        symmetryDragId = MotionEvent.INVALID_POINTER_ID
-        rulerLockedEdge = 0
-        if (navActive) endNav()
+        when (prev) {
+            ActiveGesture.Idle -> return
+            is ActiveGesture.Navigating -> endNav(prev)
+            is ActiveGesture.FreehandDraw -> {
+                activeGesture = ActiveGesture.Idle
+                freehandTool.onCancel()
+                fastInk.onWysiwygContactChanged(false, this)
+                if (requestRedrawOnChange) requestRedraw(null)
+            }
+            is ActiveGesture.EraserSweep -> {
+                activeGesture = ActiveGesture.Idle
+                eraserTool.onCancel()
+                if (requestRedrawOnChange) requestRedraw(null)
+            }
+            is ActiveGesture.RulerDrag1,
+            is ActiveGesture.RulerTransform2,
+            is ActiveGesture.SymmetryDrag,
+            is ActiveGesture.SelectionDrag,
+            is ActiveGesture.ShapeDraw,
+            is ActiveGesture.LassoDraw,
+            -> {
+                activeGesture = ActiveGesture.Idle
+                fastInk.onWysiwygContactChanged(false, this)
+                if (requestRedrawOnChange) requestRedraw(null)
+            }
+            is ActiveGesture.FingerTapPending -> {
+                activeGesture = ActiveGesture.Idle
+            }
+        }
     }
 
     /** Release BOOX/GPU resources once on permanent Activity destruction (not on view reparent). */
     fun releaseResources() {
         cancelTransientGestures()
         removeCallbacks(pacedRedrawRunnable)
+        paceState = PaceState.IDLE
         sceneNode.discardDisplayList()
+        sceneNodeCache = SceneNodeCache.Stale
+        navNode.discardDisplayList()
+        navBackdrop = NavBackdrop.Empty
         fastInk.release()
         renderer.clearGeometryCache()
     }
 
     fun clearSelection() {
-        if (selectedIds.isNotEmpty() || dragSelection) {
+        val dragging = activeGesture is ActiveGesture.SelectionDrag
+        if (selectedIds.isNotEmpty() || dragging) {
             selectedIds.clear()
-            dragSelection = false
-            dragDx = 0.0; dragDy = 0.0
+            if (dragging) {
+                activeGesture = ActiveGesture.Idle
+                fastInk.onWysiwygContactChanged(false, this)
+            }
             syncFastInk()
             requestRedraw(null)
             onSelectionChanged?.invoke()
@@ -414,14 +550,17 @@ class SketchCanvasView(
     /** Screen-space bounding box of the active selection (accounting for rotation and active drag). */
     fun selectionScreenRect(): RectF? {
         val sb = selectionBounds() ?: return null
-        val x0 = camera.screenX(sb.left + dragDx, sb.top + dragDy)
-        val y0 = camera.screenY(sb.left + dragDx, sb.top + dragDy)
-        val x1 = camera.screenX(sb.right + dragDx, sb.top + dragDy)
-        val y1 = camera.screenY(sb.right + dragDx, sb.top + dragDy)
-        val x2 = camera.screenX(sb.left + dragDx, sb.bottom + dragDy)
-        val y2 = camera.screenY(sb.left + dragDx, sb.bottom + dragDy)
-        val x3 = camera.screenX(sb.right + dragDx, sb.bottom + dragDy)
-        val y3 = camera.screenY(sb.right + dragDx, sb.bottom + dragDy)
+        val drag = activeGesture as? ActiveGesture.SelectionDrag
+        val dx = drag?.dx ?: 0.0
+        val dy = drag?.dy ?: 0.0
+        val x0 = camera.screenX(sb.left + dx, sb.top + dy)
+        val y0 = camera.screenY(sb.left + dx, sb.top + dy)
+        val x1 = camera.screenX(sb.right + dx, sb.top + dy)
+        val y1 = camera.screenY(sb.right + dx, sb.top + dy)
+        val x2 = camera.screenX(sb.left + dx, sb.bottom + dy)
+        val y2 = camera.screenY(sb.left + dx, sb.bottom + dy)
+        val x3 = camera.screenX(sb.right + dx, sb.bottom + dy)
+        val y3 = camera.screenY(sb.right + dx, sb.bottom + dy)
         return RectF(
             minOf(x0, x1, x2, x3),
             minOf(y0, y1, y2, y3),
@@ -431,7 +570,7 @@ class SketchCanvasView(
     }
 
     fun notifyExternalEdit(damage: WorldBounds? = document.lastDamageBounds) {
-        sceneNodeDirty = true
+        sceneNodeCache = SceneNodeCache.Stale
         fastInk.onExternalSceneEdit(damage)
         requestRedraw(damage)
         onDocumentMutated?.invoke()
@@ -444,7 +583,7 @@ class SketchCanvasView(
         } else {
             camera.left = 0.0; camera.top = 0.0; camera.scale = 1.0; camera.angleRad = 0.0
         }
-        sceneNodeDirty = true
+        sceneNodeCache = SceneNodeCache.Stale
         onCameraChanged?.invoke()
         pendingAntiGhostSettle = true
         fastInk.onExternalSceneEdit(null)
@@ -457,7 +596,7 @@ class SketchCanvasView(
         val wx = camera.worldX(cx, cy); val wy = camera.worldY(cx, cy)
         camera.scale = 1.0; camera.angleRad = 0.0
         camera.left = wx - cx; camera.top = wy - cy
-        sceneNodeDirty = true
+        sceneNodeCache = SceneNodeCache.Stale
         onCameraChanged?.invoke()
         pendingAntiGhostSettle = true
         fastInk.onExternalSceneEdit(null)
@@ -502,7 +641,7 @@ class SketchCanvasView(
         // dimensions stay identical so onSizeChanged does not re-fire).
         if (width > 0 && height > 0) {
             viewReady = true
-            sceneNodeDirty = true
+            sceneNodeCache = SceneNodeCache.Stale
             requestRedraw(null)
             syncFastInk()
         }
@@ -516,7 +655,8 @@ class SketchCanvasView(
     override fun onSizeChanged(w: Int, h: Int, oldw: Int, oldh: Int) {
         super.onSizeChanged(w, h, oldw, oldh)
         viewReady = w > 0 && h > 0
-        sceneNodeDirty = true
+        sceneNodeCache = SceneNodeCache.Stale
+        navBackdrop = NavBackdrop.Empty
         requestRedraw(null)
         syncFastInk()
     }
@@ -524,6 +664,7 @@ class SketchCanvasView(
     override fun onDetachedFromWindow() {
         viewReady = false
         removeCallbacks(pacedRedrawRunnable)
+        paceState = PaceState.IDLE
         // Only pause BOOX raw ink here — permanent teardown lives in releaseResources() so
         // transient reparenting (such as swapping Tool Rail Side) never freezes the canvas.
         fastInk.onResumed(false)
@@ -537,21 +678,25 @@ class SketchCanvasView(
 
         // Defensive reset: a fresh primary ACTION_DOWN can never belong to a stale prior gesture.
         if (action == MotionEvent.ACTION_DOWN) {
-            activePointerId = MotionEvent.INVALID_POINTER_ID
-            rulerDragMode = 0; rulerP0Id = MotionEvent.INVALID_POINTER_ID; rulerP1Id = MotionEvent.INVALID_POINTER_ID
-            symmetryDragId = MotionEvent.INVALID_POINTER_ID
-            if (activeTool != null) { activeTool?.onCancel(); activeTool = null }
+            resetActiveGesture(requestRedrawOnChange = false)
         }
 
         // 1. Floating Ruler handle & 1-tap close (fingers or tap on ×)
-        if (ruler.visible && activeTool == null && handleRulerTouch(event)) return true
+        val allowGuideGrab = activeGesture is ActiveGesture.Idle ||
+            activeGesture is ActiveGesture.RulerDrag1 ||
+            activeGesture is ActiveGesture.RulerTransform2 ||
+            activeGesture is ActiveGesture.FingerTapPending
+        if (ruler.visible && allowGuideGrab && handleRulerTouch(event)) return true
 
         // 2. Symmetry handle & 1-tap close
-        if (symmetry.active && activeTool == null && handleSymmetryTouch(event)) return true
+        val allowSymGrab = activeGesture is ActiveGesture.Idle || activeGesture is ActiveGesture.SymmetryDrag
+        if (symmetry.active && allowSymGrab && handleSymmetryTouch(event)) return true
 
         // 3. BOOX zero-flash raw ink path for eligible opaque stylus strokes (~15 ms!)
-        if (activeTool == null && !navActive && !mustBypassRawInk() &&
+        val allowRawInk = activeGesture is ActiveGesture.Idle || activeGesture is ActiveGesture.FingerTapPending
+        if (allowRawInk && !mustBypassRawInk() &&
             fastInk.dispatchTouch(event, toolState, camera, document, forceBypass = false)) {
+            if (activeGesture is ActiveGesture.FingerTapPending) activeGesture = ActiveGesture.Idle
             if (action == MotionEvent.ACTION_UP || action == MotionEvent.ACTION_POINTER_UP) {
                 lastStylusUpMs = event.eventTime
             }
@@ -560,7 +705,10 @@ class SketchCanvasView(
 
         // 4. Two/three-finger Pan + Zoom + Spin + Tap Undo/Redo
         val allFingers = (0 until event.pointerCount).all { event.getToolType(it) == MotionEvent.TOOL_TYPE_FINGER }
-        if (activeTool == null && !dragSelection && shapeStart == null && lassoPoly.isEmpty() && allFingers) {
+        val inFingerNavFamily = activeGesture is ActiveGesture.Idle ||
+            activeGesture is ActiveGesture.FingerTapPending ||
+            activeGesture is ActiveGesture.Navigating
+        if (inFingerNavFamily && allFingers) {
             handleFingerGesture(event)
             return true
         }
@@ -570,17 +718,20 @@ class SketchCanvasView(
             MotionEvent.ACTION_DOWN, MotionEvent.ACTION_POINTER_DOWN -> {
                 val tt = event.getToolType(idx)
                 val isStylus = tt == MotionEvent.TOOL_TYPE_STYLUS || tt == MotionEvent.TOOL_TYPE_ERASER
-                if (activePointerId == MotionEvent.INVALID_POINTER_ID && (isStylus || hasSelection)) {
-                    if (navActive) endNav()
+                val canStartTool = activeGesture is ActiveGesture.Idle ||
+                    activeGesture is ActiveGesture.FingerTapPending ||
+                    activeGesture is ActiveGesture.Navigating
+                if (canStartTool && (isStylus || hasSelection)) {
+                    (activeGesture as? ActiveGesture.Navigating)?.let(::endNav)
+                    if (activeGesture is ActiveGesture.FingerTapPending) activeGesture = ActiveGesture.Idle
+
                     val sx = event.getX(idx).toDouble(); val sy = event.getY(idx).toDouble()
                     val wx = camera.worldX(sx, sy); val wy = camera.worldY(sx, sy)
 
                     // Dragging existing selection?
                     val sb = selectionBounds()
                     if (sb != null && sb.expand(16.0 / camera.scale).intersects(wx, wy, wx, wy)) {
-                        activePointerId = event.getPointerId(idx)
-                        dragSelection = true
-                        dragStartWx = wx; dragStartWy = wy; dragDx = 0.0; dragDy = 0.0
+                        activeGesture = ActiveGesture.SelectionDrag(event.getPointerId(idx), wx, wy)
                         fastInk.onWysiwygContactChanged(true, this)
                         return true
                     } else if (hasSelection && isStylus && mode != EditorMode.LASSO) {
@@ -588,131 +739,168 @@ class SketchCanvasView(
                     }
                     if (!isStylus) return true
 
-                    activePointerId = event.getPointerId(idx)
+                    val pointerId = event.getPointerId(idx)
                     val isEraser = mode == EditorMode.ERASER || toolState.eraserMode ||
                         tt == MotionEvent.TOOL_TYPE_ERASER || (event.buttonState and MotionEvent.BUTTON_STYLUS_PRIMARY) != 0
 
                     when {
                         isEraser -> {
-                            activeTool = eraserTool
+                            activeGesture = ActiveGesture.EraserSweep(pointerId)
                             eraserTool.onDown(sampleFrom(event, idx), toolState, camera, document)?.let(::requestRedraw)
                         }
                         mode == EditorMode.LASSO -> {
-                            lassoPoly.clear()
-                            lassoPoly.add(sampleFrom(event, idx))
+                            val poly = ArrayList<InputPoint>(64).apply { add(sampleFrom(event, idx)) }
+                            activeGesture = ActiveGesture.LassoDraw(pointerId, poly)
                             fastInk.onWysiwygContactChanged(true, this)
                             requestRedraw(null)
                         }
                         mode == EditorMode.SHAPE -> {
                             val pt = sampleFrom(event, idx)
-                            shapeStart = pt; shapeEnd = pt
+                            activeGesture = ActiveGesture.ShapeDraw(pointerId, pt, pt)
                             fastInk.onWysiwygContactChanged(true, this)
                             requestRedraw(null)
                         }
                         mode == EditorMode.TEXT -> {
-                            activePointerId = MotionEvent.INVALID_POINTER_ID
                             onTextTap?.invoke(wx, wy)
                         }
+                        mode == EditorMode.FILL -> {
+                            performFillAt(wx, wy)
+                        }
                         else -> {
-                            rulerLockedEdge = 0
                             clearLiveSnap()
-                            activeTool = freehandTool
-                            val pt = sampleFrom(event, idx, applyRuler = true)
+                            val fh = ActiveGesture.FreehandDraw(pointerId)
+                            activeGesture = fh
+                            val pt = sampleFrom(event, idx, rulerState = fh)
                             fastInk.onWysiwygContactChanged(true, this)
                             freehandTool.onDown(pt, toolState, camera, document)?.let(::requestRedraw)
-                            rescheduleGpuHoldSnap(event.getX(idx), event.getY(idx))
+                            if (holdSnap.start(event.getX(idx), event.getY(idx), shapeRecognition)) {
+                                scheduleGpuHoldSnapTimer()
+                            }
                         }
                     }
                 }
             }
             MotionEvent.ACTION_MOVE -> {
-                val pi = event.findPointerIndex(activePointerId)
-                if (pi < 0) return true
-                when {
-                    dragSelection -> {
+                when (val g = activeGesture) {
+                    is ActiveGesture.SelectionDrag -> {
+                        val pi = event.findPointerIndex(g.pointerId)
+                        if (pi < 0) return true
                         val wx = camera.worldX(event.getX(pi).toDouble(), event.getY(pi).toDouble())
                         val wy = camera.worldY(event.getX(pi).toDouble(), event.getY(pi).toDouble())
-                        dragDx = wx - dragStartWx; dragDy = wy - dragStartWy
+                        g.dx = wx - g.startWx; g.dy = wy - g.startWy
                         scheduleInteractiveRedraw(null)
                     }
-                    shapeStart != null -> {
-                        shapeEnd = sampleFrom(event, pi)
+                    is ActiveGesture.ShapeDraw -> {
+                        val pi = event.findPointerIndex(g.pointerId)
+                        if (pi < 0) return true
+                        g.end = sampleFrom(event, pi)
                         scheduleInteractiveRedraw(null)
                     }
-                    lassoPoly.isNotEmpty() -> {
-                        lassoPoly.add(sampleFrom(event, pi))
+                    is ActiveGesture.LassoDraw -> {
+                        val pi = event.findPointerIndex(g.pointerId)
+                        if (pi < 0) return true
+                        g.poly.add(sampleFrom(event, pi))
                         scheduleInteractiveRedraw(null)
                     }
-                    activeTool != null -> {
-                        val tool = activeTool!!
-                        val curSnap = liveSnapDraft
-                        val lineStart = liveSnapLineStart
-                        if (tool === freehandTool && curSnap != null) {
-                            if (lineStart != null) {
-                                val pt = sampleFrom(event, pi, applyRuler = false)
-                                val updated = PackedSamples.from(listOf(lineStart, pt.copy(pressure = lineStart.pressure, tiltRad = 0f)))
-                                liveSnapDraft = curSnap.copy(samples = updated)
-                                scheduleInteractiveRedraw(null)
+                    is ActiveGesture.FreehandDraw -> {
+                        val pi = event.findPointerIndex(g.pointerId)
+                        if (pi < 0) return true
+                        if (holdSnap.isSnapped) {
+                            when (val act = holdSnap.onMove(event.getX(pi), event.getY(pi), shapeRecognition) {
+                                sampleFrom(event, pi)
+                            }) {
+                                is HoldSnapMoveAction.UpdateRubberbandLine -> {
+                                    val prev = liveSnapPreview as? LiveSnapPreview.Visible
+                                    if (prev != null) {
+                                        liveSnapPreview = prev.copy(samples = act.samples)
+                                        scheduleInteractiveRedraw(null)
+                                    }
+                                }
+                                else -> Unit
                             }
                             return true
                         }
                         var dmg: WorldBounds? = null
                         for (h in 0 until event.historySize) {
-                            val pt = sampleFromHistory(event, pi, h, applyRuler = true)
-                            tool.onMove(pt, toolState, camera, document)?.let {
+                            val pt = sampleFromHistory(event, pi, h, rulerState = g)
+                            freehandTool.onMove(pt, toolState, camera, document)?.let {
                                 dmg = dmg?.union(it) ?: it
                             }
                         }
-                        val pt = sampleFrom(event, pi, applyRuler = true)
-                        tool.onMove(pt, toolState, camera, document)?.let {
+                        val pt = sampleFrom(event, pi, rulerState = g)
+                        freehandTool.onMove(pt, toolState, camera, document)?.let {
                             dmg = dmg?.union(it) ?: it
                         }
-                        if (tool === freehandTool) rescheduleGpuHoldSnap(event.getX(pi), event.getY(pi))
+                        if (holdSnap.onMove(event.getX(pi), event.getY(pi), shapeRecognition) { null } ==
+                            HoldSnapMoveAction.RescheduleTimer
+                        ) {
+                            scheduleGpuHoldSnapTimer()
+                        }
                         if (dmg != null) scheduleInteractiveRedraw(if (symmetry.active) null else dmg)
                     }
+                    is ActiveGesture.EraserSweep -> {
+                        val pi = event.findPointerIndex(g.pointerId)
+                        if (pi < 0) return true
+                        var dmg: WorldBounds? = null
+                        for (h in 0 until event.historySize) {
+                            val pt = sampleFromHistory(event, pi, h)
+                            eraserTool.onMove(pt, toolState, camera, document)?.let {
+                                dmg = dmg?.union(it) ?: it
+                            }
+                        }
+                        val pt = sampleFrom(event, pi)
+                        eraserTool.onMove(pt, toolState, camera, document)?.let {
+                            dmg = dmg?.union(it) ?: it
+                        }
+                        if (dmg != null) scheduleInteractiveRedraw(if (symmetry.active) null else dmg)
+                    }
+                    else -> Unit
                 }
             }
             MotionEvent.ACTION_UP, MotionEvent.ACTION_POINTER_UP -> {
-                if (event.getPointerId(idx) != activePointerId) return true
-                activePointerId = MotionEvent.INVALID_POINTER_ID
-                lastStylusUpMs = event.eventTime
-                when {
-                    dragSelection -> {
-                        dragSelection = false
+                val liftedId = event.getPointerId(idx)
+                when (val g = activeGesture) {
+                    is ActiveGesture.SelectionDrag -> {
+                        if (liftedId != g.pointerId) return true
+                        activeGesture = ActiveGesture.Idle
+                        lastStylusUpMs = event.eventTime
                         fastInk.onWysiwygContactChanged(false, this)
                         val sb = selectionBounds()
-                        if (sb != null && (abs(dragDx) > 0.5 || abs(dragDy) > 0.5)) {
+                        if (sb != null && (abs(g.dx) > 0.5 || abs(g.dy) > 0.5)) {
                             val cx = (sb.left + sb.right) * 0.5; val cy = (sb.top + sb.bottom) * 0.5
-                            if (document.transformObjects(selectedIds.toSet(), dragDx, dragDy, cx, cy)) {
-                                sceneNodeDirty = true
+                            if (document.transformObjects(selectedIds.toSet(), g.dx, g.dy, cx, cy)) {
+                                sceneNodeCache = SceneNodeCache.Stale
                                 onDocumentMutated?.invoke()
                             }
                         }
-                        dragDx = 0.0; dragDy = 0.0
                         pendingAntiGhostSettle = true
                         requestRedraw(null)
                         onSelectionChanged?.invoke()
                     }
-                    shapeStart != null -> {
-                        val s = shapeStart!!; val e = sampleFrom(event, idx)
-                        shapeStart = null; shapeEnd = null
+                    is ActiveGesture.ShapeDraw -> {
+                        if (liftedId != g.pointerId) return true
+                        activeGesture = ActiveGesture.Idle
+                        lastStylusUpMs = event.eventTime
+                        val endPt = sampleFrom(event, idx)
                         fastInk.onWysiwygContactChanged(false, this)
-                        val pts = ShapeGenerator.build(shapeKind, s, e, angleSnap)
+                        val pts = ShapeGenerator.build(shapeKind, g.start, endPt, angleSnap)
                         if (pts.size >= 2) {
                             val batches = symmetry.mirrorBatches(PackedSamples.from(pts))
                             val worldScale = ProductBrush.worldScaleForZoom(toolState.widthScale, camera.scale)
                             document.addStrokeBatch(toolState.brush, toolState.color, worldScale, batches)
-                            sceneNodeDirty = true
+                            sceneNodeCache = SceneNodeCache.Stale
                             onDocumentMutated?.invoke()
                         }
                         pendingAntiGhostSettle = true
                         requestRedraw(null)
                     }
-                    lassoPoly.isNotEmpty() -> {
-                        lassoPoly.add(sampleFrom(event, idx))
+                    is ActiveGesture.LassoDraw -> {
+                        if (liftedId != g.pointerId) return true
+                        activeGesture = ActiveGesture.Idle
+                        lastStylusUpMs = event.eventTime
+                        g.poly.add(sampleFrom(event, idx))
                         fastInk.onWysiwygContactChanged(false, this)
-                        val picked = LassoSelector.select(document, lassoPoly, tapTolerance = 16.0 / camera.scale)
-                        lassoPoly.clear()
+                        val picked = LassoSelector.select(document, g.poly, tapTolerance = 16.0 / camera.scale)
                         selectedIds.clear()
                         selectedIds.addAll(picked)
                         syncFastInk()
@@ -720,67 +908,67 @@ class SketchCanvasView(
                         requestRedraw(null)
                         onSelectionChanged?.invoke()
                     }
-                    activeTool != null -> {
-                        val tool = activeTool!!
-                        activeTool = null
-                        val pt = sampleFrom(event, idx, applyRuler = true)
-                        rulerLockedEdge = 0
+                    is ActiveGesture.FreehandDraw -> {
+                        if (liftedId != g.pointerId) return true
+                        activeGesture = ActiveGesture.Idle
+                        lastStylusUpMs = event.eventTime
+                        val pt = sampleFrom(event, idx, rulerState = g)
                         fastInk.onWysiwygContactChanged(false, this)
-                        if (tool === freehandTool) {
-                            val preSnapped = liveSnapDraft
-                            clearLiveSnap()
-                            val draftPts = freehandTool.draftPoints.toMutableList().apply { add(pt) }
-                            val b = preSnapped?.brush ?: freehandTool.draftBrush
-                            val col = preSnapped?.color ?: freehandTool.draftColor
-                            val sc = preSnapped?.widthScale ?: freehandTool.draftWidthScale
-                            freehandTool.onCancel()
-                            if (preSnapped != null || draftPts.isNotEmpty()) {
-                                val raw = if (draftPts.isNotEmpty()) PackedSamples.from(draftPts) else preSnapped!!.samples
-                                val snapped = preSnapped?.samples ?: if (shapeRecognition) ShapeRecognizer.recognizeHoldSnap(raw, camera.scale) else null
-                                val finalSamples = snapped ?: if (toolState.smoothing > 0.01f && raw.size >= 4) raw.smoothed(toolState.smoothing) else raw
-                                if (symmetry.active) {
-                                    document.addStrokeBatch(b, col, sc, symmetry.mirrorBatches(finalSamples))
-                                    sceneNodeDirty = true
-                                    onDocumentMutated?.invoke()
-                                    if (snapped != null) pendingAntiGhostSettle = true
-                                    requestRedraw(null)
-                                } else {
-                                    val added = document.addStroke(b, col, sc, finalSamples)
-                                    if (added != null) {
-                                        sceneNodeDirty = true
-                                        onDocumentMutated?.invoke()
-                                    }
-                                    val dmg = added?.bounds?.union(WorldBounds.ofPoints(raw, b.maxRadius(sc))) ?: added?.bounds
-                                    if (snapped != null) pendingAntiGhostSettle = true
-                                    requestRedraw(dmg)
-                                    syncFastInk()
-                                }
-                            } else {
+                        removeCallbacks(gpuHoldSnapRunnable)
+                        val preSnappedSamples = holdSnap.consumeOnLift()
+                        val preview = liveSnapPreview as? LiveSnapPreview.Visible
+                        liveSnapPreview = LiveSnapPreview.None
+                        val finished = freehandTool.finishDraft(pt)
+                        val hasPoints = finished != null && finished.points.isNotEmpty()
+                        if (preSnappedSamples != null || hasPoints) {
+                            val b = preview?.brush ?: finished!!.brush
+                            val col = preview?.color ?: finished!!.color
+                            val sc = preview?.widthScale ?: finished!!.widthScale
+                            val raw = if (hasPoints) PackedSamples.from(finished!!.points) else preSnappedSamples!!
+                            val snapped = preSnappedSamples
+                                ?: if (shapeRecognition) ShapeRecognizer.recognizeHoldSnap(raw, camera.scale) else null
+                            val finalSamples = snapped
+                                ?: if (toolState.smoothing > 0.01f && raw.size >= 4) raw.smoothed(toolState.smoothing) else raw
+                            if (symmetry.active) {
+                                document.addStrokeBatch(b, col, sc, symmetry.mirrorBatches(finalSamples))
+                                sceneNodeCache = SceneNodeCache.Stale
+                                onDocumentMutated?.invoke()
+                                if (snapped != null) pendingAntiGhostSettle = true
                                 requestRedraw(null)
+                            } else {
+                                val added = document.addStroke(b, col, sc, finalSamples)
+                                if (added != null) {
+                                    sceneNodeCache = SceneNodeCache.Stale
+                                    onDocumentMutated?.invoke()
+                                }
+                                val dmg = added?.bounds?.union(WorldBounds.ofPoints(raw, b.maxRadius(sc))) ?: added?.bounds
+                                if (snapped != null) pendingAntiGhostSettle = true
+                                requestRedraw(dmg)
+                                syncFastInk()
                             }
                         } else {
-                            val before = document.revision
-                            val dmg = tool.onUp(pt, toolState, camera, document)
-                            if (document.revision != before) {
-                                sceneNodeDirty = true
-                                onDocumentMutated?.invoke()
-                            }
-                            requestRedraw(dmg)
-                            syncFastInk()
+                            requestRedraw(null)
                         }
                     }
+                    is ActiveGesture.EraserSweep -> {
+                        if (liftedId != g.pointerId) return true
+                        activeGesture = ActiveGesture.Idle
+                        lastStylusUpMs = event.eventTime
+                        val pt = sampleFrom(event, idx)
+                        val before = document.revision
+                        val dmg = eraserTool.onUp(pt, toolState, camera, document)
+                        if (document.revision != before) {
+                            sceneNodeCache = SceneNodeCache.Stale
+                            onDocumentMutated?.invoke()
+                        }
+                        requestRedraw(dmg)
+                        syncFastInk()
+                    }
+                    else -> Unit
                 }
             }
             MotionEvent.ACTION_CANCEL -> {
-                activePointerId = MotionEvent.INVALID_POINTER_ID
-                activeTool?.onCancel(); activeTool = null
-                fastInk.onWysiwygContactChanged(false, this)
-                shapeStart = null; shapeEnd = null
-                lassoPoly.clear()
-                dragSelection = false; dragDx = 0.0; dragDy = 0.0
-                rulerLockedEdge = 0
-                if (navActive) endNav()
-                requestRedraw(null)
+                resetActiveGesture(requestRedrawOnChange = true)
             }
         }
         return true
@@ -801,7 +989,7 @@ class SketchCanvasView(
                     return true
                 }
                 if (event.getToolType(0) == MotionEvent.TOOL_TYPE_FINGER && ruler.hitTestBody(sx, sy)) {
-                    rulerDragMode = 1; rulerP0Id = event.getPointerId(0); rulerP0X = sx; rulerP0Y = sy
+                    activeGesture = ActiveGesture.RulerDrag1(event.getPointerId(0), sx, sy)
                     fastInk.onWysiwygContactChanged(true, this)
                     return true
                 }
@@ -811,101 +999,219 @@ class SketchCanvasView(
                     event.getToolType(1) == MotionEvent.TOOL_TYPE_FINGER) {
                     val x0 = event.getX(0).toDouble(); val y0 = event.getY(0).toDouble()
                     val x1 = event.getX(1).toDouble(); val y1 = event.getY(1).toDouble()
-                    if (rulerDragMode != 0 || ruler.hitTestBody(x0, y0) || ruler.hitTestBody(x1, y1)) {
-                        rulerDragMode = 2
-                        rulerP0Id = event.getPointerId(0); rulerP0X = x0; rulerP0Y = y0
-                        rulerP1Id = event.getPointerId(1); rulerP1X = x1; rulerP1Y = y1
+                    val alreadyDragging = activeGesture is ActiveGesture.RulerDrag1 || activeGesture is ActiveGesture.RulerTransform2
+                    if (alreadyDragging || ruler.hitTestBody(x0, y0) || ruler.hitTestBody(x1, y1)) {
+                        activeGesture = ActiveGesture.RulerTransform2(
+                            event.getPointerId(0), event.getPointerId(1), x0, y0, x1, y1,
+                        )
                         fastInk.onWysiwygContactChanged(true, this)
                         return true
                     }
                 }
             }
             MotionEvent.ACTION_MOVE -> {
-                if (rulerDragMode == 1) {
-                    val i0 = event.findPointerIndex(rulerP0Id)
-                    if (i0 >= 0) {
-                        val nx = event.getX(i0).toDouble(); val ny = event.getY(i0).toDouble()
-                        ruler.translate(nx - rulerP0X, ny - rulerP0Y)
-                        rulerP0X = nx; rulerP0Y = ny
-                        scheduleInteractiveRedraw(null)
+                when (val g = activeGesture) {
+                    is ActiveGesture.RulerDrag1 -> {
+                        val i0 = event.findPointerIndex(g.p0Id)
+                        if (i0 >= 0) {
+                            val nx = event.getX(i0).toDouble(); val ny = event.getY(i0).toDouble()
+                            ruler.translate(nx - g.p0X, ny - g.p0Y)
+                            g.p0X = nx; g.p0Y = ny
+                            scheduleInteractiveRedraw(null)
+                        }
+                        return true
                     }
-                    return true
-                } else if (rulerDragMode == 2) {
-                    val i0 = event.findPointerIndex(rulerP0Id); val i1 = event.findPointerIndex(rulerP1Id)
-                    if (i0 >= 0 && i1 >= 0) {
-                        val nx0 = event.getX(i0).toDouble(); val ny0 = event.getY(i0).toDouble()
-                        val nx1 = event.getX(i1).toDouble(); val ny1 = event.getY(i1).toDouble()
-                        ruler.transformTwoFinger(rulerP0X, rulerP0Y, rulerP1X, rulerP1Y, nx0, ny0, nx1, ny1, snap15 = angleSnap)
-                        rulerP0X = nx0; rulerP0Y = ny0; rulerP1X = nx1; rulerP1Y = ny1
-                        scheduleInteractiveRedraw(null)
+                    is ActiveGesture.RulerTransform2 -> {
+                        val i0 = event.findPointerIndex(g.p0Id); val i1 = event.findPointerIndex(g.p1Id)
+                        if (i0 >= 0 && i1 >= 0) {
+                            val nx0 = event.getX(i0).toDouble(); val ny0 = event.getY(i0).toDouble()
+                            val nx1 = event.getX(i1).toDouble(); val ny1 = event.getY(i1).toDouble()
+                            ruler.transformTwoFinger(g.p0X, g.p0Y, g.p1X, g.p1Y, nx0, ny0, nx1, ny1, snap15 = angleSnap)
+                            g.p0X = nx0; g.p0Y = ny0; g.p1X = nx1; g.p1Y = ny1
+                            scheduleInteractiveRedraw(null)
+                        }
+                        return true
                     }
-                    return true
+                    else -> Unit
                 }
             }
             MotionEvent.ACTION_UP, MotionEvent.ACTION_POINTER_UP, MotionEvent.ACTION_CANCEL -> {
-                if (rulerDragMode != 0) {
-                    val liftedId = event.getPointerId(event.actionIndex)
-                    if (action == MotionEvent.ACTION_UP || action == MotionEvent.ACTION_CANCEL ||
-                        liftedId == rulerP0Id || liftedId == rulerP1Id || event.pointerCount <= 2) {
-                        rulerDragMode = 0; rulerP0Id = MotionEvent.INVALID_POINTER_ID; rulerP1Id = MotionEvent.INVALID_POINTER_ID
-                        fastInk.onWysiwygContactChanged(false, this)
-                        pendingAntiGhostSettle = true
-                        requestRedraw(null)
+                when (val g = activeGesture) {
+                    is ActiveGesture.RulerDrag1 -> {
+                        val liftedId = event.getPointerId(event.actionIndex)
+                        if (action == MotionEvent.ACTION_UP || action == MotionEvent.ACTION_CANCEL ||
+                            liftedId == g.p0Id || event.pointerCount <= 2) {
+                            activeGesture = ActiveGesture.Idle
+                            fastInk.onWysiwygContactChanged(false, this)
+                            pendingAntiGhostSettle = true
+                            requestRedraw(null)
+                        }
+                        return true
                     }
-                    return true
+                    is ActiveGesture.RulerTransform2 -> {
+                        val liftedId = event.getPointerId(event.actionIndex)
+                        if (action == MotionEvent.ACTION_UP || action == MotionEvent.ACTION_CANCEL ||
+                            liftedId == g.p0Id || liftedId == g.p1Id || event.pointerCount <= 2) {
+                            activeGesture = ActiveGesture.Idle
+                            fastInk.onWysiwygContactChanged(false, this)
+                            pendingAntiGhostSettle = true
+                            requestRedraw(null)
+                        }
+                        return true
+                    }
+                    else -> Unit
                 }
             }
         }
         return false
     }
 
+    private sealed interface SymmetryControlsLayout {
+        data class OnAxis(val hx: Float, val hy: Float, val closeX: Float, val closeY: Float) : SymmetryControlsLayout
+        data class OffScreenPill(val recenterRect: RectF, val closeRect: RectF) : SymmetryControlsLayout
+    }
+
+    private fun computeSymmetryControlsLayout(): SymmetryControlsLayout {
+        val d = resources.displayMetrics.density
+        val minHx = chromeInsets.left + 44f * d
+        val maxHx = (width - chromeInsets.right - 84f * d).coerceAtLeast(minHx)
+        val minHy = chromeInsets.top + 44f * d
+        val maxHy = (height - chromeInsets.bottom - 44f * d).coerceAtLeast(minHy)
+
+        val ax = camera.screenX(symmetry.axisX, symmetry.axisY)
+        val ay = camera.screenY(symmetry.axisX, symmetry.axisY)
+
+        if (ax in minHx..maxHx && ay in minHy..maxHy) {
+            return SymmetryControlsLayout.OnAxis(ax, ay, ax + 36f * d, ay)
+        }
+
+        // For single-axis symmetry, slide the handle strictly along the axis line so it never
+        // detaches into empty space when zoomed in or rotated.
+        if (symmetry.mode == SymmetryGuide.Mode.VERTICAL || symmetry.mode == SymmetryGuide.Mode.HORIZONTAL) {
+            val isVert = symmetry.mode == SymmetryGuide.Mode.VERTICAL
+            val dirWx = if (isVert) symmetry.vertDirX() else symmetry.horizDirX()
+            val dirWy = if (isVert) symmetry.vertDirY() else symmetry.horizDirY()
+            val bx = camera.screenX(symmetry.axisX + dirWx * 100.0, symmetry.axisY + dirWy * 100.0)
+            val by = camera.screenY(symmetry.axisX + dirWx * 100.0, symmetry.axisY + dirWy * 100.0)
+            val dx = (bx - ax).toDouble()
+            val dy = (by - ay).toDouble()
+            val seg = clipInfiniteLineToRect(
+                ax.toDouble(), ay.toDouble(), dx, dy,
+                minHx.toDouble(), minHy.toDouble(), maxHx.toDouble(), maxHy.toDouble(),
+            )
+            if (seg != null) {
+                val t = 0.0.coerceIn(seg.first, seg.second)
+                val hx = (ax + t * dx).toFloat()
+                val hy = (ay + t * dy).toFloat()
+                return SymmetryControlsLayout.OnAxis(hx, hy, hx + 36f * d, hy)
+            }
+        }
+
+        // Axis (or 4-way center) is scrolled off-screen: show a compact corner Recenter + Close pill.
+        val pillH = 32f * d
+        val closeW = 32f * d
+        val recenterW = 104f * d
+        val right = width - chromeInsets.right - 12f * d
+        val top = chromeInsets.top + 12f * d
+        val closeRect = RectF(right - closeW, top, right, top + pillH)
+        val recenterRect = RectF(closeRect.left - 6f * d - recenterW, top, closeRect.left - 6f * d, top + pillH)
+        return SymmetryControlsLayout.OffScreenPill(recenterRect, closeRect)
+    }
+
+    private fun clipInfiniteLineToRect(
+        px: Double, py: Double, dx: Double, dy: Double,
+        minX: Double, minY: Double, maxX: Double, maxY: Double,
+    ): Pair<Double, Double>? {
+        var tMin = Double.NEGATIVE_INFINITY
+        var tMax = Double.POSITIVE_INFINITY
+        fun clipAxis(p: Double, d: Double, lo: Double, hi: Double): Boolean {
+            if (abs(d) < 1e-9) return p in lo..hi
+            var t1 = (lo - p) / d
+            var t2 = (hi - p) / d
+            if (t1 > t2) { val tmp = t1; t1 = t2; t2 = tmp }
+            if (t1 > tMin) tMin = t1
+            if (t2 < tMax) tMax = t2
+            return tMin <= tMax
+        }
+        if (!clipAxis(px, dx, minX, maxX)) return null
+        if (!clipAxis(py, dy, minY, maxY)) return null
+        return tMin to tMax
+    }
+
     private fun handleSymmetryTouch(event: MotionEvent): Boolean {
         val action = event.actionMasked
         val d = resources.displayMetrics.density
-        val minHx = chromeInsets.left + 48.0 * d
-        val maxHx = (width - chromeInsets.right - 64.0 * d).coerceAtLeast(minHx)
-        val minHy = chromeInsets.top + 48.0 * d
-        val maxHy = (height - chromeInsets.bottom - 48.0 * d).coerceAtLeast(minHy)
-        val hx = camera.screenX(symmetry.axisX, symmetry.axisY).toDouble().coerceIn(minHx, maxHx)
-        val hy = camera.screenY(symmetry.axisX, symmetry.axisY).toDouble().coerceIn(minHy, maxHy)
-        val closeX = hx + 36.0 * d
+        val layout = computeSymmetryControlsLayout()
         when (action) {
             MotionEvent.ACTION_DOWN -> {
                 val sx = event.getX(0).toDouble(); val sy = event.getY(0).toDouble()
-                if (hypot(sx - closeX, sy - hy) <= 28.0 * d) {
-                    symmetry.mode = SymmetryGuide.Mode.OFF
-                    symmetryDragId = MotionEvent.INVALID_POINTER_ID
-                    pendingAntiGhostSettle = true
-                    syncFastInk(); requestRedraw(null); onGuidesChanged?.invoke()
-                    return true
+                when (layout) {
+                    is SymmetryControlsLayout.OnAxis -> {
+                        if (hypot(sx - layout.closeX, sy - layout.closeY) <= 26.0 * d) {
+                            setSymmetryMode(SymmetryGuide.Mode.OFF)
+                            return true
+                        }
+                        if (!symmetry.locked && event.getToolType(0) == MotionEvent.TOOL_TYPE_FINGER &&
+                            hypot(sx - layout.hx, sy - layout.hy) <= 28.0 * d
+                        ) {
+                            val wx = camera.worldX(sx, sy); val wy = camera.worldY(sx, sy)
+                            activeGesture = ActiveGesture.SymmetryDrag(
+                                pointerId = event.getPointerId(0),
+                                grabStartWx = wx,
+                                grabStartWy = wy,
+                                origAxisX = symmetry.axisX,
+                                origAxisY = symmetry.axisY,
+                            )
+                            fastInk.onWysiwygContactChanged(true, this)
+                            return true
+                        }
+                    }
+                    is SymmetryControlsLayout.OffScreenPill -> {
+                        val pad = 8f * d
+                        if (sx >= layout.closeRect.left - pad && sx <= layout.closeRect.right + pad &&
+                            sy >= layout.closeRect.top - pad && sy <= layout.closeRect.bottom + pad
+                        ) {
+                            setSymmetryMode(SymmetryGuide.Mode.OFF)
+                            return true
+                        }
+                        if (sx >= layout.recenterRect.left - pad && sx <= layout.recenterRect.right + pad &&
+                            sy >= layout.recenterRect.top - pad && sy <= layout.recenterRect.bottom + pad
+                        ) {
+                            recenterSymmetry()
+                            return true
+                        }
+                    }
                 }
-                if (event.getToolType(0) == MotionEvent.TOOL_TYPE_FINGER && hypot(sx - hx, sy - hy) <= 28.0 * d) {
-                    symmetryDragId = event.getPointerId(0)
-                    fastInk.onWysiwygContactChanged(true, this)
-                    return true
+            }
+            MotionEvent.ACTION_POINTER_DOWN -> {
+                // If a 2nd finger lands while grabbing the handle, yield cleanly to 2-finger pan/zoom.
+                if (activeGesture is ActiveGesture.SymmetryDrag && event.pointerCount >= 2) {
+                    activeGesture = ActiveGesture.Idle
+                    fastInk.onWysiwygContactChanged(false, this)
+                    return false
                 }
             }
             MotionEvent.ACTION_MOVE -> {
-                if (symmetryDragId != MotionEvent.INVALID_POINTER_ID) {
-                    val i = event.findPointerIndex(symmetryDragId)
-                    if (i >= 0) {
-                        symmetry.axisX = camera.worldX(event.getX(i).toDouble(), event.getY(i).toDouble())
-                        symmetry.axisY = camera.worldY(event.getX(i).toDouble(), event.getY(i).toDouble())
-                        scheduleInteractiveRedraw(null)
-                    }
-                    return true
+                val g = activeGesture as? ActiveGesture.SymmetryDrag ?: return false
+                val i = event.findPointerIndex(g.pointerId)
+                if (i >= 0) {
+                    val wx = camera.worldX(event.getX(i).toDouble(), event.getY(i).toDouble())
+                    val wy = camera.worldY(event.getX(i).toDouble(), event.getY(i).toDouble())
+                    symmetry.axisX = g.origAxisX + (wx - g.grabStartWx)
+                    symmetry.axisY = g.origAxisY + (wy - g.grabStartWy)
+                    scheduleInteractiveRedraw(null)
                 }
+                return true
             }
             MotionEvent.ACTION_UP, MotionEvent.ACTION_POINTER_UP, MotionEvent.ACTION_CANCEL -> {
-                if (symmetryDragId != MotionEvent.INVALID_POINTER_ID) {
-                    if (action != MotionEvent.ACTION_POINTER_UP || event.getPointerId(event.actionIndex) == symmetryDragId) {
-                        symmetryDragId = MotionEvent.INVALID_POINTER_ID
-                        fastInk.onWysiwygContactChanged(false, this)
-                        pendingAntiGhostSettle = true
-                        requestRedraw(null)
-                    }
-                    return true
+                val g = activeGesture as? ActiveGesture.SymmetryDrag ?: return false
+                if (action != MotionEvent.ACTION_POINTER_UP || event.getPointerId(event.actionIndex) == g.pointerId) {
+                    activeGesture = ActiveGesture.Idle
+                    fastInk.onWysiwygContactChanged(false, this)
+                    pendingAntiGhostSettle = true
+                    requestRedraw(null)
                 }
+                return true
             }
         }
         return false
@@ -918,152 +1224,218 @@ class SketchCanvasView(
         val d = resources.displayMetrics.density
         for (i in 0 until event.pointerCount) {
             if (event.getTouchMajor(i) >= 48f * d) {
-                tapCountMax = 0
-                if (navActive) endNav()
+                when (val g = activeGesture) {
+                    is ActiveGesture.Navigating -> endNav(g)
+                    is ActiveGesture.FingerTapPending -> activeGesture = ActiveGesture.Idle
+                    else -> Unit
+                }
                 return
             }
         }
         when (action) {
             MotionEvent.ACTION_DOWN -> {
-                tapCountMax = 1; tapStartMs = event.eventTime; tapMoved = false
-                tapStartX = event.getX(0); tapStartY = event.getY(0)
+                activeGesture = ActiveGesture.FingerTapPending(
+                    startMs = event.eventTime,
+                    startX = event.getX(0),
+                    startY = event.getY(0),
+                )
             }
             MotionEvent.ACTION_POINTER_DOWN -> {
-                tapCountMax = maxOf(tapCountMax, event.pointerCount)
-                if (event.pointerCount == 2 && !navActive) {
-                    navP0Id = event.getPointerId(0); navP1Id = event.getPointerId(1)
+                val pending = (activeGesture as? ActiveGesture.FingerTapPending) ?: run {
+                    if (activeGesture is ActiveGesture.Idle) {
+                        ActiveGesture.FingerTapPending(event.eventTime, event.getX(0), event.getY(0)).also {
+                            activeGesture = it
+                        }
+                    } else null
+                } ?: return
+                pending.maxPointers = maxOf(pending.maxPointers, event.pointerCount)
+                if (event.pointerCount == 2) {
+                    pending.p0Id = event.getPointerId(0); pending.p1Id = event.getPointerId(1)
                     val x0 = event.getX(0).toDouble(); val y0 = event.getY(0).toDouble()
                     val x1 = event.getX(1).toDouble(); val y1 = event.getY(1).toDouble()
-                    navLastCx = (x0 + x1) * 0.5; navLastCy = (y0 + y1) * 0.5
-                    navLastDist = hypot(x1 - x0, y1 - y0).coerceAtLeast(1.0)
-                    navLastAngle = atan2(y1 - y0, x1 - x0)
-                    navAccumAngle = 0.0
-                    navRawAngleRad = camera.angleRad
-                    navRotationUnlocked = abs(camera.angleRad) > 0.01
-                    navRenderedCam = null
+                    pending.lastCx = (x0 + x1) * 0.5; pending.lastCy = (y0 + y1) * 0.5
+                    pending.lastDist = hypot(x1 - x0, y1 - y0).coerceAtLeast(1.0)
+                    pending.lastAngle = atan2(y1 - y0, x1 - x0)
                 }
             }
             MotionEvent.ACTION_MOVE -> {
-                if (event.pointerCount == 1 && !navActive) {
-                    if (hypot((event.getX(0) - tapStartX).toDouble(), (event.getY(0) - tapStartY).toDouble()) > 16.0 * d) {
-                        tapMoved = true
-                    }
-                } else if (event.pointerCount >= 2) {
-                    val i0 = event.findPointerIndex(navP0Id); val i1 = event.findPointerIndex(navP1Id)
-                    if (i0 >= 0 && i1 >= 0) {
-                        val x0 = event.getX(i0).toDouble(); val y0 = event.getY(i0).toDouble()
-                        val x1 = event.getX(i1).toDouble(); val y1 = event.getY(i1).toDouble()
-                        val cx = (x0 + x1) * 0.5; val cy = (y0 + y1) * 0.5
-                        val dist = hypot(x1 - x0, y1 - y0).coerceAtLeast(1.0)
-                        val ang = atan2(y1 - y0, x1 - x0)
-                        var dAng = ang - navLastAngle
-                        while (dAng > PI) dAng -= 2.0 * PI
-                        while (dAng < -PI) dAng += 2.0 * PI
-
-                        val moveDelta = hypot(cx - navLastCx, cy - navLastCy)
-                        val distDelta = abs(dist - navLastDist)
-                        if (!navActive && (moveDelta > 9.0 * d || distDelta > 9.0 * d || abs(dAng) > 0.06)) {
-                            tapMoved = true
-                            beginNav()
-                        }
-                        if (navActive) {
-                            if (dist >= 32.0 * d) {
-                                camera.panScreen(cx - navLastCx, cy - navLastCy)
-                                val factor = (dist / navLastDist).coerceIn(0.5, 2.0)
-                                val appliedRot = if (rotationLocked) 0.0 else {
-                                    navAccumAngle += dAng
-                                    if (!navRotationUnlocked && abs(navAccumAngle) > Math.toRadians(4.0)) {
-                                        navRotationUnlocked = true
-                                        navRawAngleRad = camera.angleRad
-                                    }
-                                    if (navRotationUnlocked) {
-                                        navRawAngleRad += dAng
-                                        val q = (navRawAngleRad / (PI * 0.5)).roundToInt() * (PI * 0.5)
-                                        val snapped = if (abs(navRawAngleRad - q) < Math.toRadians(3.0)) q else navRawAngleRad
-                                        val target = if (abs(snapped) < 1e-4) 0.0 else snapped
-                                        target - camera.angleRad
-                                    } else 0.0
-                                }
-                                camera.zoomAround(cx, cy, factor, appliedRot)
-                                if (abs(camera.angleRad) < 1e-4) camera.angleRad = 0.0
-                                scheduleInteractiveRedraw(null)
+                when (val g = activeGesture) {
+                    is ActiveGesture.FingerTapPending -> {
+                        if (event.pointerCount == 1) {
+                            if (hypot((event.getX(0) - g.startX).toDouble(), (event.getY(0) - g.startY).toDouble()) > 16.0 * d) {
+                                g.moved = true
                             }
-                            navLastCx = cx; navLastCy = cy; navLastDist = dist; navLastAngle = ang
+                        } else if (event.pointerCount >= 2) {
+                            val i0 = event.findPointerIndex(g.p0Id); val i1 = event.findPointerIndex(g.p1Id)
+                            if (i0 >= 0 && i1 >= 0) {
+                                val x0 = event.getX(i0).toDouble(); val y0 = event.getY(i0).toDouble()
+                                val x1 = event.getX(i1).toDouble(); val y1 = event.getY(i1).toDouble()
+                                val cx = (x0 + x1) * 0.5; val cy = (y0 + y1) * 0.5
+                                val dist = hypot(x1 - x0, y1 - y0).coerceAtLeast(1.0)
+                                val ang = atan2(y1 - y0, x1 - x0)
+                                val dAng = wrapAngleDelta(ang - g.lastAngle)
+                                val moveDelta = hypot(cx - g.lastCx, cy - g.lastCy)
+                                val distDelta = abs(dist - g.lastDist)
+                                if (moveDelta > 9.0 * d || distDelta > 9.0 * d || abs(dAng) > 0.06) {
+                                    val nav = beginNav(g)
+                                    applyNavMove(nav, cx, cy, dist, ang, dAng, d)
+                                }
+                            }
                         }
                     }
+                    is ActiveGesture.Navigating -> {
+                        if (event.pointerCount >= 2) {
+                            val i0 = event.findPointerIndex(g.p0Id); val i1 = event.findPointerIndex(g.p1Id)
+                            if (i0 >= 0 && i1 >= 0) {
+                                val x0 = event.getX(i0).toDouble(); val y0 = event.getY(i0).toDouble()
+                                val x1 = event.getX(i1).toDouble(); val y1 = event.getY(i1).toDouble()
+                                val cx = (x0 + x1) * 0.5; val cy = (y0 + y1) * 0.5
+                                val dist = hypot(x1 - x0, y1 - y0).coerceAtLeast(1.0)
+                                val ang = atan2(y1 - y0, x1 - x0)
+                                val dAng = wrapAngleDelta(ang - g.lastAngle)
+                                applyNavMove(g, cx, cy, dist, ang, dAng, d)
+                            }
+                        }
+                    }
+                    else -> Unit
                 }
             }
             MotionEvent.ACTION_POINTER_UP -> {
-                if (navActive) {
-                    val liftedId = event.getPointerId(event.actionIndex)
-                    if (liftedId == navP0Id || liftedId == navP1Id || event.pointerCount <= 2) {
-                        endNav()
-                    }
+                val nav = activeGesture as? ActiveGesture.Navigating ?: return
+                val liftedId = event.getPointerId(event.actionIndex)
+                if (liftedId == nav.p0Id || liftedId == nav.p1Id || event.pointerCount <= 2) {
+                    endNav(nav)
                 }
             }
             MotionEvent.ACTION_UP -> {
-                val dur = event.eventTime - tapStartMs
-                val afterStylus = event.eventTime - lastStylusUpMs
-                if (!navActive && !tapMoved && dur < 320L && afterStylus > 250L) {
-                    when (tapCountMax) {
-                        2 -> onTwoFingerUndo?.invoke()
-                        3 -> onThreeFingerRedo?.invoke()
+                when (val g = activeGesture) {
+                    is ActiveGesture.FingerTapPending -> {
+                        activeGesture = ActiveGesture.Idle
+                        val dur = event.eventTime - g.startMs
+                        val afterStylus = event.eventTime - lastStylusUpMs
+                        if (!g.moved && dur < 320L && afterStylus > 250L) {
+                            when (g.maxPointers) {
+                                2 -> onTwoFingerUndo?.invoke()
+                                3 -> onThreeFingerRedo?.invoke()
+                            }
+                        }
                     }
+                    is ActiveGesture.Navigating -> endNav(g)
+                    else -> Unit
                 }
-                tapCountMax = 0
-                if (navActive) endNav()
             }
             MotionEvent.ACTION_CANCEL -> {
-                tapCountMax = 0
-                if (navActive) endNav()
+                when (val g = activeGesture) {
+                    is ActiveGesture.Navigating -> endNav(g)
+                    is ActiveGesture.FingerTapPending -> activeGesture = ActiveGesture.Idle
+                    else -> Unit
+                }
+            }
+        }
+    }
+
+    private fun wrapAngleDelta(delta: Double): Double {
+        var dAng = delta
+        while (dAng > PI) dAng -= 2.0 * PI
+        while (dAng < -PI) dAng += 2.0 * PI
+        return dAng
+    }
+
+    private fun applyNavMove(
+        nav: ActiveGesture.Navigating,
+        cx: Double,
+        cy: Double,
+        dist: Double,
+        ang: Double,
+        dAng: Double,
+        density: Float,
+    ) {
+        if (dist >= 32.0 * density) {
+            camera.panScreen(cx - nav.lastCx, cy - nav.lastCy)
+            val factor = (dist / nav.lastDist).coerceIn(0.5, 2.0)
+            val appliedRot = if (rotationLocked) 0.0 else {
+                nav.accumAngle += dAng
+                if (!nav.rotationUnlocked && abs(nav.accumAngle) > Math.toRadians(4.0)) {
+                    nav.rotationUnlocked = true
+                    nav.navRawAngleRad = camera.angleRad
+                }
+                if (nav.rotationUnlocked) {
+                    nav.navRawAngleRad += dAng
+                    val q = (nav.navRawAngleRad / (PI * 0.5)).roundToInt() * (PI * 0.5)
+                    val snapped = if (abs(nav.navRawAngleRad - q) < Math.toRadians(3.0)) q else nav.navRawAngleRad
+                    val target = if (abs(snapped) < 1e-4) 0.0 else snapped
+                    target - camera.angleRad
+                } else 0.0
+            }
+            camera.zoomAround(cx, cy, factor, appliedRot)
+            if (abs(camera.angleRad) < 1e-4) camera.angleRad = 0.0
+            scheduleInteractiveRedraw(null)
+        }
+        nav.lastCx = cx; nav.lastCy = cy; nav.lastDist = dist; nav.lastAngle = ang
+    }
+
+    private fun mergeDirty(bounds: WorldBounds?) {
+        if (bounds == null) {
+            dirtyRegion = DirtyRegion.Full
+            return
+        }
+        val r = projectBounds(bounds)
+        if (r.isEmpty) return
+        dirtyRegion = when (val cur = dirtyRegion) {
+            DirtyRegion.Full -> DirtyRegion.Full
+            DirtyRegion.Clean -> DirtyRegion.Partial(r)
+            is DirtyRegion.Partial -> {
+                cur.rect.union(r)
+                cur
             }
         }
     }
 
     private fun scheduleInteractiveRedraw(bounds: WorldBounds?) {
         if (!viewReady) return
-        if (bounds == null) {
-            dirtyFull = true
-        } else if (!dirtyFull) {
-            val r = projectBounds(bounds)
-            if (!r.isEmpty) dirtyRect.union(r)
-        }
+        mergeDirty(bounds)
         // Unified 30 Hz (32 ms) E Ink frame pacing across ALL continuous canvas gestures so
         // frames never pile up behind BOOX's physical EPD refresh controller!
-        val now = android.os.SystemClock.uptimeMillis()
+        val now = SystemClock.uptimeMillis()
         val elapsed = now - lastPacedRedrawMs
         if (elapsed >= EINK_FRAME_PACE_MS) {
             removeCallbacks(pacedRedrawRunnable)
-            pacedRedrawPending = false
+            paceState = PaceState.IDLE
             lastPacedRedrawMs = now
             invalidate()
-        } else if (!pacedRedrawPending) {
-            pacedRedrawPending = true
+        } else if (paceState == PaceState.IDLE) {
+            paceState = PaceState.PENDING
             postDelayed(pacedRedrawRunnable, EINK_FRAME_PACE_MS - elapsed)
         }
     }
 
-    private fun beginNav() {
-        navActive = true
-        navStartCam = camera.copy()
+    private fun beginNav(pending: ActiveGesture.FingerTapPending): ActiveGesture.Navigating {
+        val nav = ActiveGesture.Navigating(
+            p0Id = pending.p0Id,
+            p1Id = pending.p1Id,
+            lastCx = pending.lastCx,
+            lastCy = pending.lastCy,
+            lastDist = pending.lastDist,
+            lastAngle = pending.lastAngle,
+            navRawAngleRad = camera.angleRad,
+            rotationUnlocked = abs(camera.angleRad) > 0.01,
+        )
+        activeGesture = nav
         lastPacedRedrawMs = 0L
         fastInk.onNavigationChanged(true, this)
         scheduleInteractiveRedraw(null)
+        return nav
     }
 
-    private fun endNav() {
-        navActive = false
+    private fun endNav(nav: ActiveGesture.Navigating) {
+        activeGesture = ActiveGesture.Idle
         removeCallbacks(pacedRedrawRunnable)
-        pacedRedrawPending = false
-        navP0Id = MotionEvent.INVALID_POINTER_ID
-        navP1Id = MotionEvent.INVALID_POINTER_ID
-        navStartCam = null
+        paceState = PaceState.IDLE
         // Cardinal 0/90/180/270 deg magnetic snap happens live during ACTION_MOVE (never on lift).
         // If the unrendered tail delta in the final <32 ms of finger lift is tiny capacitive
         // pad-roll jitter, lock onto the exact last rendered frame so the canvas NEVER shifts
         // after you let go.
-        val lastDrawn = navRenderedCam
-        navRenderedCam = null
+        val lastDrawn = nav.navRenderedCam
         if (lastDrawn != null && width > 0 && height > 0) {
             val cx = width * 0.5; val cy = height * 0.5
             val oldWx = lastDrawn.worldX(cx, cy); val oldWy = lastDrawn.worldY(cx, cy)
@@ -1082,18 +1454,48 @@ class SketchCanvasView(
             }
         }
         onCameraChanged?.invoke()
-        sceneNodeDirty = true
+        sceneNodeCache = SceneNodeCache.Stale
         pendingAntiGhostSettle = true
         fastInk.onNavigationChanged(false, this)
         requestRedraw(null)
     }
 
+    private fun ensureNavBackdropRecorded(totalBounds: WorldBounds, vis: WorldBounds): NavBackdrop.Ready? {
+        val needWorld = NavBackdropPolicy.intersect(vis, totalBounds) ?: return null
+        val docHash = System.identityHashCode(document)
+        val existing = navBackdrop as? NavBackdrop.Ready
+        if (existing != null &&
+            navNode.hasDisplayList() &&
+            existing.docHash == docHash &&
+            existing.docRev == document.revision &&
+            NavBackdropPolicy.covers(existing.spec, camera.scale, needWorld)
+        ) {
+            return existing
+        }
+
+        val spec = NavBackdropPolicy.computeCapture(camera.scale, totalBounds, vis) ?: return null
+        navNode.setPosition(0, 0, spec.texW, spec.texH)
+        navNode.setUseCompositingLayer(true, null)
+        val rec = navNode.beginRecording(spec.texW, spec.texH)
+        try {
+            renderer.drawScene(rec, spec.captureCam, spec.texW, spec.texH, document, toolState.paperTone, paperPattern)
+        } finally {
+            navNode.endRecording()
+        }
+        return NavBackdrop.Ready(spec = spec, docHash = docHash, docRev = document.revision)
+            .also { navBackdrop = it }
+    }
+
     private fun ensureSceneNodeRecorded(hidden: Set<Long>) {
         val docHash = System.identityHashCode(document)
-        val needsRecord = sceneNodeDirty || !sceneNode.hasDisplayList() ||
-            docHash != sceneNodeDocHash || document.revision != sceneNodeRev ||
-            hidden.size != sceneNodeHiddenCount || hidden.isNotEmpty()
-        if (!needsRecord) return
+        val valid = sceneNodeCache as? SceneNodeCache.Valid
+        val isUpToDate = valid != null &&
+            sceneNode.hasDisplayList() &&
+            valid.docHash == docHash &&
+            valid.revision == document.revision &&
+            valid.hiddenCount == hidden.size &&
+            hidden.isEmpty()
+        if (isUpToDate) return
         sceneNode.setPosition(0, 0, width, height)
         sceneNode.setUseCompositingLayer(width <= 4096 && height <= 4096, null)
         val rec = sceneNode.beginRecording(width, height)
@@ -1102,19 +1504,24 @@ class SketchCanvasView(
         } finally {
             sceneNode.endRecording()
         }
-        sceneNodeDirty = hidden.isNotEmpty()
-        sceneNodeDocHash = docHash
-        sceneNodeRev = document.revision
-        sceneNodeHiddenCount = hidden.size
+        sceneNodeCache = if (hidden.isNotEmpty()) {
+            SceneNodeCache.Stale
+        } else {
+            SceneNodeCache.Valid(docHash, document.revision, hidden.size)
+        }
     }
 
-    private fun sampleFrom(e: MotionEvent, pointerIdx: Int, applyRuler: Boolean = false): InputPoint {
+    private fun sampleFrom(
+        e: MotionEvent,
+        pointerIdx: Int,
+        rulerState: ActiveGesture.FreehandDraw? = null,
+    ): InputPoint {
         var sx = e.getX(pointerIdx).toDouble()
         var sy = e.getY(pointerIdx).toDouble()
-        if (applyRuler && ruler.visible) {
-            val proj = ruler.projectStylus(sx, sy, rulerLockedEdge, 26.0 * resources.displayMetrics.density)
+        if (rulerState != null && ruler.visible) {
+            val proj = ruler.projectStylus(sx, sy, rulerState.rulerLockedEdge, 26.0 * resources.displayMetrics.density)
             if (proj != null) {
-                if (rulerLockedEdge == 0) rulerLockedEdge = proj.edgeSign
+                if (rulerState.rulerLockedEdge == 0) rulerState.rulerLockedEdge = proj.edgeSign
                 sx = proj.sx; sy = proj.sy
             }
         }
@@ -1123,13 +1530,18 @@ class SketchCanvasView(
         return InputPoint(camera.worldX(sx, sy), camera.worldY(sx, sy), e.eventTime, toolState.pressureFeel.calibrate(rawP, toolState.stylusProfile), tilt)
     }
 
-    private fun sampleFromHistory(e: MotionEvent, pointerIdx: Int, histIdx: Int, applyRuler: Boolean = false): InputPoint {
+    private fun sampleFromHistory(
+        e: MotionEvent,
+        pointerIdx: Int,
+        histIdx: Int,
+        rulerState: ActiveGesture.FreehandDraw? = null,
+    ): InputPoint {
         var sx = e.getHistoricalX(pointerIdx, histIdx).toDouble()
         var sy = e.getHistoricalY(pointerIdx, histIdx).toDouble()
-        if (applyRuler && ruler.visible) {
-            val proj = ruler.projectStylus(sx, sy, rulerLockedEdge, 26.0 * resources.displayMetrics.density)
+        if (rulerState != null && ruler.visible) {
+            val proj = ruler.projectStylus(sx, sy, rulerState.rulerLockedEdge, 26.0 * resources.displayMetrics.density)
             if (proj != null) {
-                if (rulerLockedEdge == 0) rulerLockedEdge = proj.edgeSign
+                if (rulerState.rulerLockedEdge == 0) rulerState.rulerLockedEdge = proj.edgeSign
                 sx = proj.sx; sy = proj.sy
             }
         }
@@ -1141,13 +1553,8 @@ class SketchCanvasView(
     fun requestRedraw(bounds: WorldBounds?) {
         if (!viewReady) return
         removeCallbacks(pacedRedrawRunnable)
-        pacedRedrawPending = false
-        if (bounds == null) {
-            dirtyFull = true
-        } else if (!dirtyFull) {
-            val r = projectBounds(bounds)
-            if (!r.isEmpty) dirtyRect.union(r)
-        }
+        paceState = PaceState.IDLE
+        mergeDirty(bounds)
         invalidate()
     }
 
@@ -1169,20 +1576,49 @@ class SketchCanvasView(
 
     override fun onDraw(canvas: Canvas) {
         if (width <= 0 || height <= 0) return
-        val reqRect = if (dirtyFull) null else if (!dirtyRect.isEmpty) Rect(dirtyRect) else null
-        dirtyFull = false
-        dirtyRect.setEmpty()
+        val reqRect = when (val dirty = dirtyRegion) {
+            DirtyRegion.Full, DirtyRegion.Clean -> null
+            is DirtyRegion.Partial -> if (!dirty.rect.isEmpty) Rect(dirty.rect) else null
+        }
+        dirtyRegion = DirtyRegion.Clean
 
-        if (navActive) {
-            // Direct GPU vector draw with world-space cached paths: zero CPU bitmaps, zero
-            // octaves, zero eviction — EVERY stroke stays crisp and visible at any zoom/rotation!
-            renderer.drawScene(canvas, camera, width, height, document, toolState.paperTone, paperPattern)
-            navRenderedCam = camera.copy()
+        val nav = activeGesture as? ActiveGesture.Navigating
+        if (nav != null) {
+            if (canvas.isHardwareAccelerated) {
+                canvas.drawColor(toolState.paperTone.bgArgb)
+                if (paperPattern != PaperPattern.NONE) {
+                    renderer.drawPaperPattern(canvas, camera, width, height, toolState.paperTone, paperPattern)
+                }
+                val totalBounds = document.snapshot().totalBounds()?.expand(24.0)
+                if (totalBounds != null) {
+                    val vis = camera.visibleWorldBounds(width, height)
+                    val backdrop = ensureNavBackdropRecorded(totalBounds, vis)
+                    if (backdrop != null) {
+                        val cap = backdrop.spec.captureCam
+                        val ox = camera.screenX(cap.left, cap.top)
+                        val oy = camera.screenY(cap.left, cap.top)
+                        val relScale = (camera.scale / cap.scale).toFloat()
+                        val relDeg = Math.toDegrees(camera.angleRad - cap.angleRad).toFloat()
+                        canvas.save()
+                        canvas.translate(ox, oy)
+                        if (relDeg != 0f) canvas.rotate(relDeg)
+                        canvas.scale(relScale, relScale)
+                        canvas.drawRenderNode(navNode)
+                        canvas.restore()
+                    }
+                }
+            } else {
+                renderer.drawScene(canvas, camera, width, height, document, toolState.paperTone, paperPattern)
+            }
+            if (symmetry.active) {
+                drawSymmetryOverlay(canvas, showControls = false)
+            }
+            nav.navRenderedCam = camera.copy()
             fastInk.onNavigationFrame(this)
             return
         }
 
-        val hidden = if (dragSelection) selectedIds else eraserTool.pendingRemovedIds
+        val hidden = if (activeGesture is ActiveGesture.SelectionDrag) selectedIds else eraserTool.pendingRemovedIds
         if (canvas.isHardwareAccelerated) {
             ensureSceneNodeRecorded(hidden)
             canvas.drawRenderNode(sceneNode)
@@ -1193,8 +1629,8 @@ class SketchCanvasView(
 
         val settle = pendingAntiGhostSettle
         pendingAntiGhostSettle = false
-        val activeInteractive = activeTool != null || liveSnapDraft != null || shapeStart != null || lassoPoly.isNotEmpty() ||
-            dragSelection || rulerDragMode != 0 || symmetryDragId != MotionEvent.INVALID_POINTER_ID
+        val activeInteractive = liveSnapPreview is LiveSnapPreview.Visible ||
+            (activeGesture !is ActiveGesture.Idle && activeGesture !is ActiveGesture.FingerTapPending)
         fastInk.onWysiwygFramePosted(
             this,
             reqRect,
@@ -1205,9 +1641,12 @@ class SketchCanvasView(
 
     private fun drawOverlaysAndDrafts(canvas: Canvas) {
         val d = resources.displayMetrics.density
+        val drag = activeGesture as? ActiveGesture.SelectionDrag
+        val dragDx = drag?.dx ?: 0.0
+        val dragDy = drag?.dy ?: 0.0
 
         // 1. Dragged selection preview
-        if (dragSelection && selectedIds.isNotEmpty()) {
+        if (drag != null && selectedIds.isNotEmpty()) {
             for (obj in document.objects) {
                 if (obj.id in selectedIds) {
                     renderer.drawObject(canvas, obj.translated(dragDx, dragDy), camera, toolState.paperTone)
@@ -1216,25 +1655,28 @@ class SketchCanvasView(
         }
 
         // 2. Live Freehand (or live hold-snapped shape preview while pen is still down!)
-        val snap = liveSnapDraft
-        if (snap != null) {
-            for (batch in symmetry.mirrorBatches(snap.samples)) {
-                renderer.drawStroke(canvas, batch, snap.brush, snap.color, snap.widthScale, camera, toolState.paperTone)
-            }
-        } else if (freehandTool.active) {
-            val pts = freehandTool.draftPoints
-            if (symmetry.active) {
-                for (batch in symmetry.mirrorBatches(PackedSamples.from(pts))) {
-                    renderer.drawStroke(canvas, batch, freehandTool.draftBrush, freehandTool.draftColor, freehandTool.draftWidthScale, camera, toolState.paperTone)
+        when (val snap = liveSnapPreview) {
+            is LiveSnapPreview.Visible -> {
+                for (batch in symmetry.mirrorBatches(snap.samples)) {
+                    renderer.drawStroke(canvas, batch, snap.brush, snap.color, snap.widthScale, camera, toolState.paperTone)
                 }
-            } else {
-                renderer.drawDraft(canvas, pts, freehandTool.draftBrush, freehandTool.draftColor, freehandTool.draftWidthScale, camera, toolState.paperTone)
+            }
+            LiveSnapPreview.None -> if (freehandTool.active) {
+                val pts = freehandTool.draftPoints
+                if (symmetry.active) {
+                    for (batch in symmetry.mirrorBatches(PackedSamples.from(pts))) {
+                        renderer.drawStroke(canvas, batch, freehandTool.draftBrush, freehandTool.draftColor, freehandTool.draftWidthScale, camera, toolState.paperTone)
+                    }
+                } else {
+                    renderer.drawDraft(canvas, pts, freehandTool.draftBrush, freehandTool.draftColor, freehandTool.draftWidthScale, camera, toolState.paperTone)
+                }
             }
         }
 
         // 3. Live Shape preview + length/angle readout
-        val sStart = shapeStart; val sEnd = shapeEnd
-        if (sStart != null && sEnd != null) {
+        val shape = activeGesture as? ActiveGesture.ShapeDraw
+        if (shape != null) {
+            val sStart = shape.start; val sEnd = shape.end
             val pts = ShapeGenerator.build(shapeKind, sStart, sEnd, angleSnap)
             if (pts.size >= 2) {
                 val worldScale = ProductBrush.worldScaleForZoom(toolState.widthScale, camera.scale)
@@ -1254,11 +1696,12 @@ class SketchCanvasView(
         }
 
         // 4. Lasso trail
-        if (lassoPoly.size >= 2) {
+        val lasso = activeGesture as? ActiveGesture.LassoDraw
+        if (lasso != null && lasso.poly.size >= 2) {
             val p = Path()
-            p.moveTo(camera.screenX(lassoPoly[0].x, lassoPoly[0].y), camera.screenY(lassoPoly[0].x, lassoPoly[0].y))
-            for (i in 1 until lassoPoly.size) {
-                p.lineTo(camera.screenX(lassoPoly[i].x, lassoPoly[i].y), camera.screenY(lassoPoly[i].x, lassoPoly[i].y))
+            p.moveTo(camera.screenX(lasso.poly[0].x, lasso.poly[0].y), camera.screenY(lasso.poly[0].x, lasso.poly[0].y))
+            for (i in 1 until lasso.poly.size) {
+                p.lineTo(camera.screenX(lasso.poly[i].x, lasso.poly[i].y), camera.screenY(lasso.poly[i].x, lasso.poly[i].y))
             }
             guideDashPaint.strokeWidth = 2f * d
             canvas.drawPath(p, guideDashPaint)
@@ -1276,45 +1719,9 @@ class SketchCanvasView(
             canvas.drawRect(box, guideDashPaint)
         }
 
-        // 6. Symmetry Guide axes & handle (projected through camera so mirror plane matches rotation!)
+        // 6. Symmetry Guide axes & handle (world-locked, infinite edge-to-edge projection)
         if (symmetry.active) {
-            val sx = camera.screenX(symmetry.axisX, symmetry.axisY)
-            val sy = camera.screenY(symmetry.axisX, symmetry.axisY)
-            val span = (hypot(width.toDouble(), height.toDouble()) / camera.scale.coerceAtLeast(0.05)) * 1.5
-            guideDashPaint.strokeWidth = 1.6f * d
-            if (symmetry.mode == SymmetryGuide.Mode.VERTICAL || symmetry.mode == SymmetryGuide.Mode.QUADRANT) {
-                canvas.drawLine(
-                    camera.screenX(symmetry.axisX, symmetry.axisY - span),
-                    camera.screenY(symmetry.axisX, symmetry.axisY - span),
-                    camera.screenX(symmetry.axisX, symmetry.axisY + span),
-                    camera.screenY(symmetry.axisX, symmetry.axisY + span),
-                    guideDashPaint,
-                )
-            }
-            if (symmetry.mode == SymmetryGuide.Mode.HORIZONTAL || symmetry.mode == SymmetryGuide.Mode.QUADRANT) {
-                canvas.drawLine(
-                    camera.screenX(symmetry.axisX - span, symmetry.axisY),
-                    camera.screenY(symmetry.axisX - span, symmetry.axisY),
-                    camera.screenX(symmetry.axisX + span, symmetry.axisY),
-                    camera.screenY(symmetry.axisX + span, symmetry.axisY),
-                    guideDashPaint,
-                )
-            }
-            val minHx = chromeInsets.left + 48f * d
-            val maxHx = (width - chromeInsets.right - 64f * d).coerceAtLeast(minHx)
-            val minHy = chromeInsets.top + 48f * d
-            val maxHy = (height - chromeInsets.bottom - 48f * d).coerceAtLeast(minHy)
-            val hx = sx.coerceIn(minHx, maxHx)
-            val hy = sy.coerceIn(minHy, maxHy)
-            guideStrokePaint.strokeWidth = 1.8f * d
-            canvas.drawCircle(hx, hy, 14f * d, guideFillPaint)
-            canvas.drawCircle(hx, hy, 14f * d, guideStrokePaint)
-            guideTextPaint.textSize = 11f * d
-            canvas.drawText("✥", hx, hy + 4f * d, guideTextPaint)
-            val cx = hx + 36f * d
-            canvas.drawCircle(cx, hy, 13f * d, guideFillPaint)
-            canvas.drawCircle(cx, hy, 13f * d, guideStrokePaint)
-            canvas.drawText("×", cx, hy + 4f * d, guideTextPaint)
+            drawSymmetryOverlay(canvas, showControls = true)
         }
 
         // 7. Floating Industrial-Design Straightedge Ruler
@@ -1353,6 +1760,149 @@ class SketchCanvasView(
         }
     }
 
+    private fun drawSymmetryOverlay(canvas: Canvas, showControls: Boolean) {
+        val d = resources.displayMetrics.density
+        val refWx = camera.worldX(width * 0.5, height * 0.5)
+        val refWy = camera.worldY(width * 0.5, height * 0.5)
+        val halfSpan = (hypot(width.toDouble(), height.toDouble()) / camera.scale.coerceAtLeast(0.05)) * 1.25
+        guideDashPaint.strokeWidth = 1.6f * d
+        if (symmetry.mode == SymmetryGuide.Mode.VERTICAL || symmetry.mode == SymmetryGuide.Mode.QUADRANT) {
+            val seg = symmetry.axisSegmentNear(refWx, refWy, halfSpan, isVertical = true)
+            canvas.drawLine(
+                camera.screenX(seg.x0, seg.y0), camera.screenY(seg.x0, seg.y0),
+                camera.screenX(seg.x1, seg.y1), camera.screenY(seg.x1, seg.y1),
+                guideDashPaint,
+            )
+        }
+        if (symmetry.mode == SymmetryGuide.Mode.HORIZONTAL || symmetry.mode == SymmetryGuide.Mode.QUADRANT) {
+            val seg = symmetry.axisSegmentNear(refWx, refWy, halfSpan, isVertical = false)
+            canvas.drawLine(
+                camera.screenX(seg.x0, seg.y0), camera.screenY(seg.x0, seg.y0),
+                camera.screenX(seg.x1, seg.y1), camera.screenY(seg.x1, seg.y1),
+                guideDashPaint,
+            )
+        }
+        if (!showControls) return
+
+        when (val layout = computeSymmetryControlsLayout()) {
+            is SymmetryControlsLayout.OnAxis -> {
+                guideStrokePaint.strokeWidth = 1.8f * d
+                if (!symmetry.locked) {
+                    canvas.drawCircle(layout.hx, layout.hy, 14f * d, guideFillPaint)
+                    canvas.drawCircle(layout.hx, layout.hy, 14f * d, guideStrokePaint)
+                    guideTextPaint.textSize = 11f * d
+                    guideTextPaint.isFakeBoldText = false
+                    canvas.drawText("✥", layout.hx, layout.hy + 4f * d, guideTextPaint)
+                }
+                canvas.drawCircle(layout.closeX, layout.closeY, 13f * d, guideFillPaint)
+                canvas.drawCircle(layout.closeX, layout.closeY, 13f * d, guideStrokePaint)
+                guideTextPaint.textSize = 11.5f * d
+                guideTextPaint.isFakeBoldText = true
+                canvas.drawText("×", layout.closeX, layout.closeY + 4f * d, guideTextPaint)
+            }
+            is SymmetryControlsLayout.OffScreenPill -> {
+                val r = 10f * d
+                guideStrokePaint.strokeWidth = 1.6f * d
+                canvas.drawRoundRect(layout.recenterRect, r, r, guideFillPaint)
+                canvas.drawRoundRect(layout.recenterRect, r, r, guideStrokePaint)
+                guideTextPaint.textSize = 11f * d
+                guideTextPaint.isFakeBoldText = true
+                canvas.drawText(
+                    "⌖ Recenter",
+                    layout.recenterRect.centerX(),
+                    layout.recenterRect.centerY() + 4f * d,
+                    guideTextPaint,
+                )
+                canvas.drawRoundRect(layout.closeRect, r, r, guideFillPaint)
+                canvas.drawRoundRect(layout.closeRect, r, r, guideStrokePaint)
+                canvas.drawText(
+                    "×",
+                    layout.closeRect.centerX(),
+                    layout.closeRect.centerY() + 4f * d,
+                    guideTextPaint,
+                )
+            }
+        }
+    }
+
+    private fun performFillAt(wx: Double, wy: Double) {
+        if (!document.canEditActive || width <= 0 || height <= 0) return
+        val total = document.snapshot().totalBounds()
+        if (total == null) {
+            onFillUnenclosed?.invoke()
+            return
+        }
+        val vis = camera.visibleWorldBounds(width, height)
+        val pad = maxOf(vis.width, vis.height) * 0.25
+        val visExpanded = vis.expand(pad)
+        val totalPadded = total.expand(32.0)
+        // Prefer covering the whole sketch if it fits within ~2.5x viewport so partially off-screen
+        // enclosed shapes still fill cleanly; otherwise fill within an expanded local viewport.
+        val fillWorld = if (totalPadded.width <= vis.width * 2.5 && totalPadded.height <= vis.height * 2.5) {
+            visExpanded.union(totalPadded)
+        } else {
+            visExpanded
+        }
+        val fillScale = minOf(
+            camera.scale,
+            FILL_MAX_BUF_DIM / maxOf(fillWorld.width, fillWorld.height).coerceAtLeast(1.0),
+        ).coerceAtLeast(0.05)
+        val bufW = ceil(fillWorld.width * fillScale).toInt().coerceIn(32, FILL_MAX_BUF_DIM)
+        val bufH = ceil(fillWorld.height * fillScale).toInt().coerceIn(32, FILL_MAX_BUF_DIM)
+        val fillCam = Camera(left = fillWorld.left, top = fillWorld.top, scale = fillScale, angleRad = 0.0)
+
+        val bmp = Bitmap.createBitmap(bufW, bufH, Bitmap.Config.ALPHA_8)
+        val blocked = ByteArray(bufW * bufH)
+        try {
+            val c = Canvas(bmp)
+            renderer.drawFillBoundaries(c, fillCam, document)
+            bmp.copyPixelsToBuffer(ByteBuffer.wrap(blocked))
+        } finally {
+            bmp.recycle()
+        }
+        for (i in blocked.indices) {
+            blocked[i] = if ((blocked[i].toInt() and 0xFF) >= 40) 1 else 0
+        }
+
+        val seeds = symmetry.mirrorPoints(wx, wy)
+        val results = ArrayList<Pair<WorldBounds, PackedMask>>(seeds.size)
+        val seenKeys = HashSet<Long>(seeds.size)
+        var anyUnenclosed = false
+        for ((sxW, syW) in seeds) {
+            val sx = fillCam.screenX(sxW, syW).roundToInt()
+            val sy = fillCam.screenY(sxW, syW).roundToInt()
+            when (val res = FloodFill.fill(blocked, bufW, bufH, sx, sy, bleedPx = 2)) {
+                is FloodFill.Result.Filled -> {
+                    val key = (res.minX.toLong() shl 32) xor (res.minY.toLong() shl 16) xor (res.width.toLong() shl 8) xor res.height.toLong()
+                    if (seenKeys.add(key)) {
+                        val b = WorldBounds(
+                            fillCam.worldX(res.minX.toDouble(), res.minY.toDouble()),
+                            fillCam.worldY(res.minX.toDouble(), res.minY.toDouble()),
+                            fillCam.worldX((res.minX + res.width).toDouble(), (res.minY + res.height).toDouble()),
+                            fillCam.worldY((res.minX + res.width).toDouble(), (res.minY + res.height).toDouble()),
+                        )
+                        results.add(b to res.mask)
+                    }
+                }
+                FloodFill.Result.Unenclosed -> anyUnenclosed = true
+                FloodFill.Result.BlockedSeed -> Unit
+            }
+        }
+
+        if (results.isNotEmpty()) {
+            val added = document.addFillBatch(results, toolState.color)
+            if (added.isNotEmpty()) {
+                sceneNodeCache = SceneNodeCache.Stale
+                navBackdrop = NavBackdrop.Empty
+                pendingAntiGhostSettle = true
+                requestRedraw(document.lastDamageBounds)
+                onDocumentMutated?.invoke()
+            }
+        } else if (anyUnenclosed) {
+            onFillUnenclosed?.invoke()
+        }
+    }
+
     private fun drawBadge(canvas: Canvas, cx: Float, cy: Float, text: String, d: Float) {
         guideTextPaint.textSize = 11.5f * d
         guideTextPaint.isFakeBoldText = true
@@ -1366,5 +1916,6 @@ class SketchCanvasView(
 
     companion object {
         private const val EINK_FRAME_PACE_MS = 32L // ~30 Hz physical EPD ceiling
+        private const val FILL_MAX_BUF_DIM = 840
     }
 }

@@ -183,7 +183,7 @@ internal fun StudioActivity.showQuickFolderActionsOverlay(folderPath: String) {
     }
     item("Open in Full Directory") {
         overlayHost.dismiss()
-        directoryView.selectFolder(folderPath, currentNotebook?.id)
+        directoryView.selectFolder(DirectoryView.Filter.Folder(folderPath), currentNotebook?.id)
         showDirectory()
     }
     item("New subfolder") {
@@ -295,19 +295,19 @@ internal fun StudioActivity.showDirectoryFolderActionsOverlay(folderPath: String
     item("+ New subfolder") {
         promptCreateSubfolder(folderPath) { created ->
             overlayHost.dismiss()
-            if (created != null) directoryView.selectFolder(created, currentNotebook?.id)
+            if (created != null) directoryView.selectFolder(DirectoryView.Filter.Folder(created), currentNotebook?.id)
         }
     }
     item("Rename folder") {
         promptRenameFolder(folderPath) { renamed ->
             overlayHost.dismiss()
-            if (renamed != null) directoryView.selectFolder(renamed, currentNotebook?.id)
+            if (renamed != null) directoryView.selectFolder(DirectoryView.Filter.Folder(renamed), currentNotebook?.id)
         }
     }
     item("Delete folder (keep sketches)") {
         overlayHost.dismiss()
         deleteFolderKeepingSketches(folderPath)
-        directoryView.selectFolder(DirectoryView.FILTER_ALL, currentNotebook?.id)
+        directoryView.selectFolder(DirectoryView.Filter.All, currentNotebook?.id)
     }
     overlayHost.showCard(box, gravity = Gravity.CENTER, maxWidthDp = 310)
 }

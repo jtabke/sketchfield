@@ -3,6 +3,7 @@ package org.sketchfield.v2.tools
 import kotlin.math.hypot
 import org.sketchfield.v2.canvas.Camera
 import org.sketchfield.v2.canvas.PaperTone
+import org.sketchfield.v2.document.FillObject
 import org.sketchfield.v2.document.SceneDocument
 import org.sketchfield.v2.document.StrokeObject
 import org.sketchfield.v2.document.WorldBounds
@@ -47,17 +48,33 @@ interface CanvasTool {
 
 /** Freehand drawing tool for all 5 Product Sketching brushes (Pencil, Fineliner, Contour, Marker, Brush). */
 class FreehandTool : CanvasTool {
-    private val points = ArrayList<InputPoint>(256)
-    private var latchedBrush = ProductBrush.PENCIL
-    private var latchedColor = PaletteColor.BLACK
-    private var latchedScale = 1f
-    private var latchedSmoothing = 0f
+    data class FinishedDraft(
+        val brush: ProductBrush,
+        val color: PaletteColor,
+        val widthScale: Float,
+        val smoothing: Float,
+        val points: List<InputPoint>,
+    )
 
-    override val active: Boolean get() = points.isNotEmpty()
-    val draftBrush: ProductBrush get() = latchedBrush
-    val draftColor: PaletteColor get() = latchedColor
-    val draftWidthScale: Float get() = latchedScale
-    val draftPoints: List<InputPoint> get() = points
+    sealed interface State {
+        data object Idle : State
+        class Drawing(
+            val brush: ProductBrush,
+            val color: PaletteColor,
+            val widthScale: Float,
+            val smoothing: Float,
+            val points: ArrayList<InputPoint>,
+        ) : State
+    }
+
+    var state: State = State.Idle
+        private set
+
+    override val active: Boolean get() = state is State.Drawing
+    val draftBrush: ProductBrush get() = (state as? State.Drawing)?.brush ?: ProductBrush.PENCIL
+    val draftColor: PaletteColor get() = (state as? State.Drawing)?.color ?: PaletteColor.BLACK
+    val draftWidthScale: Float get() = (state as? State.Drawing)?.widthScale ?: 1f
+    val draftPoints: List<InputPoint> get() = (state as? State.Drawing)?.points ?: emptyList()
 
     override fun wantsHardwareRawInk(state: ToolState, document: SceneDocument): Boolean =
         !state.eraserMode &&
@@ -67,25 +84,29 @@ class FreehandTool : CanvasTool {
 
     override fun onDown(point: InputPoint, state: ToolState, camera: Camera, document: SceneDocument): WorldBounds? {
         if (!document.canEditActive) return null
-        points.clear()
-        latchedBrush = state.brush
-        latchedColor = state.color
-        latchedScale = ProductBrush.worldScaleForZoom(state.widthScale, camera.scale)
-        latchedSmoothing = state.smoothing
-        points.add(point)
-        val r = latchedBrush.maxRadius(latchedScale)
+        val scale = ProductBrush.worldScaleForZoom(state.widthScale, camera.scale)
+        val pts = ArrayList<InputPoint>(256).apply { add(point) }
+        this.state = State.Drawing(
+            brush = state.brush,
+            color = state.color,
+            widthScale = scale,
+            smoothing = state.smoothing,
+            points = pts,
+        )
+        val r = state.brush.maxRadius(scale)
         return WorldBounds(point.x - r, point.y - r, point.x + r, point.y + r)
     }
 
     override fun onMove(point: InputPoint, state: ToolState, camera: Camera, document: SceneDocument): WorldBounds? {
-        val prev = points.lastOrNull() ?: return null
+        val drawing = this.state as? State.Drawing ?: return null
+        val prev = drawing.points.lastOrNull() ?: return null
         val minStep = 0.6 / camera.scale.coerceAtLeast(0.1)
         if (hypot(point.x - prev.x, point.y - prev.y) < minStep &&
             kotlin.math.abs(point.pressure - prev.pressure) < 0.015f) {
             return null
         }
-        points.add(point)
-        val r = latchedBrush.maxRadius(latchedScale)
+        drawing.points.add(point)
+        val r = drawing.brush.maxRadius(drawing.widthScale)
         return WorldBounds(
             minOf(prev.x, point.x) - r,
             minOf(prev.y, point.y) - r,
@@ -94,86 +115,112 @@ class FreehandTool : CanvasTool {
         )
     }
 
+    /** Transition from Drawing -> Idle and return the completed draft for custom commit pipelines. */
+    fun finishDraft(point: InputPoint?): FinishedDraft? {
+        val drawing = this.state as? State.Drawing ?: return null
+        this.state = State.Idle
+        if (point != null && (drawing.points.isEmpty() || point != drawing.points.last())) {
+            drawing.points.add(point)
+        }
+        return FinishedDraft(
+            brush = drawing.brush,
+            color = drawing.color,
+            widthScale = drawing.widthScale,
+            smoothing = drawing.smoothing,
+            points = drawing.points,
+        )
+    }
+
     override fun onUp(point: InputPoint?, state: ToolState, camera: Camera, document: SceneDocument): WorldBounds? {
-        if (points.isEmpty()) return null
-        if (point != null && point != points.last()) points.add(point)
-        val raw = PackedSamples.from(points)
-        val finalSamples = if (latchedSmoothing > 0.01f && raw.size >= 4) raw.smoothed(latchedSmoothing) else raw
-        val added = document.addStroke(latchedBrush, latchedColor, latchedScale, finalSamples)
-        points.clear()
+        val finished = finishDraft(point) ?: return null
+        if (finished.points.isEmpty()) return null
+        val raw = PackedSamples.from(finished.points)
+        val finalSamples = if (finished.smoothing > 0.01f && raw.size >= 4) raw.smoothed(finished.smoothing) else raw
+        val added = document.addStroke(finished.brush, finished.color, finished.widthScale, finalSamples)
         return added?.bounds
     }
 
     override fun onCancel(): WorldBounds? {
-        if (points.isEmpty()) return null
-        val b = WorldBounds.ofPoints(PackedSamples.from(points), latchedBrush.maxRadius(latchedScale))
-        points.clear()
-        return b
+        val drawing = this.state as? State.Drawing ?: return null
+        this.state = State.Idle
+        if (drawing.points.isEmpty()) return null
+        return WorldBounds.ofPoints(PackedSamples.from(drawing.points), drawing.brush.maxRadius(drawing.widthScale))
     }
 }
 
 /** Whole-stroke sweep eraser operating on the unified SceneDocument. */
 class EraserTool : CanvasTool {
-    private val markedIds = LinkedHashSet<Long>()
-    private var worldRadius = 14.0
-    private var lastX = Double.NaN
-    private var lastY = Double.NaN
+    sealed interface State {
+        data object Idle : State
+        class Sweeping(
+            val worldRadius: Double,
+            var lastX: Double,
+            var lastY: Double,
+            val markedIds: LinkedHashSet<Long> = LinkedHashSet(),
+        ) : State
+    }
 
-    override val active: Boolean get() = lastX.isFinite()
-    val pendingRemovedIds: Set<Long> get() = markedIds
+    var state: State = State.Idle
+        private set
+
+    override val active: Boolean get() = state is State.Sweeping
+    val pendingRemovedIds: Set<Long> get() = (state as? State.Sweeping)?.markedIds ?: emptySet()
 
     override fun wantsHardwareRawInk(state: ToolState, document: SceneDocument): Boolean = false
 
     override fun onDown(point: InputPoint, state: ToolState, camera: Camera, document: SceneDocument): WorldBounds? {
         if (!document.canEditActive) return null
-        markedIds.clear()
-        worldRadius = state.eraserRadiusPx / camera.scale.coerceAtLeast(0.1)
-        lastX = point.x; lastY = point.y
-        return sweep(point.x, point.y, document)
+        val sweeping = State.Sweeping(
+            worldRadius = state.eraserRadiusPx / camera.scale.coerceAtLeast(0.1),
+            lastX = point.x,
+            lastY = point.y,
+        )
+        this.state = sweeping
+        return sweep(sweeping, point.x, point.y, document)
     }
 
     override fun onMove(point: InputPoint, state: ToolState, camera: Camera, document: SceneDocument): WorldBounds? {
-        if (!active) return null
-        val prevX = lastX; val prevY = lastY
-        lastX = point.x; lastY = point.y
+        val sweeping = this.state as? State.Sweeping ?: return null
+        val prevX = sweeping.lastX; val prevY = sweeping.lastY
+        sweeping.lastX = point.x; sweeping.lastY = point.y
         val dist = hypot(point.x - prevX, point.y - prevY)
-        val step = (worldRadius * 0.6).coerceAtLeast(1.0)
+        val step = (sweeping.worldRadius * 0.6).coerceAtLeast(1.0)
         val steps = (dist / step).toInt().coerceIn(1, 32)
         var damage: WorldBounds? = null
         for (i in 1..steps) {
             val t = i.toDouble() / steps
-            val d = sweep(prevX + (point.x - prevX) * t, prevY + (point.y - prevY) * t, document)
+            val d = sweep(sweeping, prevX + (point.x - prevX) * t, prevY + (point.y - prevY) * t, document)
             if (d != null) damage = damage?.union(d) ?: d
         }
         return damage
     }
 
     override fun onUp(point: InputPoint?, state: ToolState, camera: Camera, document: SceneDocument): WorldBounds? {
-        if (!active) return null
+        val sweeping = this.state as? State.Sweeping ?: return null
         if (point != null) onMove(point, state, camera, document)
-        val toDelete = markedIds.toSet()
-        markedIds.clear()
-        lastX = Double.NaN; lastY = Double.NaN
+        val toDelete = sweeping.markedIds.toSet()
+        this.state = State.Idle
         return if (document.removeObjects(toDelete)) document.lastDamageBounds else null
     }
 
     override fun onCancel(): WorldBounds? {
-        markedIds.clear()
-        lastX = Double.NaN; lastY = Double.NaN
+        state = State.Idle
         return null
     }
 
-    private fun sweep(wx: Double, wy: Double, document: SceneDocument): WorldBounds? {
+    private fun sweep(sweeping: State.Sweeping, wx: Double, wy: Double, document: SceneDocument): WorldBounds? {
         val activeLayerId = document.activeLayerId
+        val r = sweeping.worldRadius
         var damage: WorldBounds? = null
         for (obj in document.objects) {
-            if (obj.layerId != activeLayerId || obj.id in markedIds) continue
+            if (obj.layerId != activeLayerId || obj.id in sweeping.markedIds) continue
             val hit = when (obj) {
-                is StrokeObject -> obj.hitTest(wx, wy, worldRadius)
-                else -> obj.bounds.intersects(wx - worldRadius, wy - worldRadius, wx + worldRadius, wy + worldRadius)
+                is StrokeObject -> obj.hitTest(wx, wy, r)
+                is FillObject -> obj.hitTest(wx, wy)
+                else -> obj.bounds.intersects(wx - r, wy - r, wx + r, wy + r)
             }
             if (hit) {
-                markedIds.add(obj.id)
+                sweeping.markedIds.add(obj.id)
                 damage = damage?.union(obj.bounds) ?: obj.bounds
             }
         }

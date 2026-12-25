@@ -37,12 +37,13 @@ class DirectoryView(
         fun onPulseView(view: View)
     }
 
-    companion object {
-        const val FILTER_ALL = "__ALL__"
-        const val FILTER_UNFILED = ""
+    sealed interface Filter {
+        data object All : Filter
+        data object Unfiled : Filter
+        data class Folder(val path: String) : Filter
     }
 
-    var selectedFilter: String = FILTER_ALL
+    var selectedFilter: Filter = Filter.All
         private set
     private var sortByName: Boolean = false
     private var activeNotebookId: String? = null
@@ -126,9 +127,12 @@ class DirectoryView(
     }
 
     private fun activeTargetFolder(): String =
-        if (selectedFilter == FILTER_ALL || selectedFilter == FILTER_UNFILED) "" else selectedFilter
+        when (val f = selectedFilter) {
+            Filter.All, Filter.Unfiled -> ""
+            is Filter.Folder -> f.path
+        }
 
-    fun selectFolder(filter: String, activeId: String?) {
+    fun selectFolder(filter: Filter, activeId: String?) {
         selectedFilter = filter
         refresh(activeId)
     }
@@ -140,21 +144,22 @@ class DirectoryView(
 
         val allNotebooks = store.listNotebooks(sortByName = sortByName)
         val folders = store.listFolders()
-        if (selectedFilter != FILTER_ALL && selectedFilter != FILTER_UNFILED && selectedFilter !in folders) {
-            selectedFilter = FILTER_ALL
+        val activeFilter = selectedFilter
+        if (activeFilter is Filter.Folder && activeFilter.path !in folders) {
+            selectedFilter = Filter.All
         }
 
-        headerSubTitle.text = when (selectedFilter) {
-            FILTER_ALL -> "All Sketches · ${allNotebooks.size}"
-            FILTER_UNFILED -> "Unfiled · ${allNotebooks.count { it.folder.isEmpty() }}"
-            else -> "$selectedFilter · ${allNotebooks.count { it.folder == selectedFilter || it.folder.startsWith("$selectedFilter/") }}"
+        headerSubTitle.text = when (val f = selectedFilter) {
+            Filter.All -> "All Sketches · ${allNotebooks.size}"
+            Filter.Unfiled -> "Unfiled · ${allNotebooks.count { it.folder.isEmpty() }}"
+            is Filter.Folder -> "${f.path} · ${allNotebooks.count { it.folder == f.path || it.folder.startsWith("${f.path}/") }}"
         }
 
         // ── Build Folder Tree ─────────────────────────────────────────────────
         folderTreeContainer.removeAllViews()
         folderTreeContainer.addView(sectionLabel("FOLDERS"))
 
-        fun addFolderRow(label: String, count: Int, filterKey: String, indentLevel: Int = 0, manageablePath: String? = null) {
+        fun addFolderRow(label: String, count: Int, filterKey: Filter, indentLevel: Int = 0, manageablePath: String? = null) {
             val active = selectedFilter == filterKey
             val row = LinearLayout(context).apply {
                 orientation = HORIZONTAL
@@ -204,8 +209,8 @@ class DirectoryView(
             folderTreeContainer.addView(row, LayoutParams(LayoutParams.MATCH_PARENT, context.dp(38)).apply { bottomMargin = context.dp(4) })
         }
 
-        addFolderRow("All Sketches", allNotebooks.size, FILTER_ALL)
-        addFolderRow("Unfiled", allNotebooks.count { it.folder.isEmpty() }, FILTER_UNFILED)
+        addFolderRow("All Sketches", allNotebooks.size, Filter.All)
+        addFolderRow("Unfiled", allNotebooks.count { it.folder.isEmpty() }, Filter.Unfiled)
 
         if (folders.isNotEmpty()) {
             folderTreeContainer.addView(context.einkDivider(), LayoutParams(LayoutParams.MATCH_PARENT, context.dp(1.5f).coerceAtLeast(2)).apply {
@@ -215,16 +220,16 @@ class DirectoryView(
                 val parts = folder.split('/')
                 val depth = (parts.size - 1).coerceAtMost(3)
                 val count = allNotebooks.count { it.folder == folder || it.folder.startsWith("$folder/") }
-                addFolderRow(parts.last(), count, folder, indentLevel = depth, manageablePath = folder)
+                addFolderRow(parts.last(), count, Filter.Folder(folder), indentLevel = depth, manageablePath = folder)
             }
         }
 
         // ── Build Gallery Grid ────────────────────────────────────────────────
         galleryContainer.removeAllViews()
-        val visible = when (selectedFilter) {
-            FILTER_ALL -> allNotebooks
-            FILTER_UNFILED -> allNotebooks.filter { it.folder.isEmpty() }
-            else -> allNotebooks.filter { it.folder == selectedFilter || it.folder.startsWith("$selectedFilter/") }
+        val visible = when (val f = selectedFilter) {
+            Filter.All -> allNotebooks
+            Filter.Unfiled -> allNotebooks.filter { it.folder.isEmpty() }
+            is Filter.Folder -> allNotebooks.filter { it.folder == f.path || it.folder.startsWith("${f.path}/") }
         }
 
         if (visible.isEmpty()) {
@@ -234,7 +239,7 @@ class DirectoryView(
                 setPadding(context.dp(24), context.dp(64), context.dp(24), context.dp(64))
             }
             emptyBox.addView(TextView(context).apply {
-                text = if (selectedFilter == FILTER_ALL) "No sketches yet" else "This folder is empty"
+                text = if (selectedFilter == Filter.All) "No sketches yet" else "This folder is empty"
                 textSize = 16f
                 typeface = Typeface.DEFAULT_BOLD
                 setTextColor(context.getColor(R.color.editor_ink))
@@ -321,7 +326,7 @@ class DirectoryView(
             ellipsize = TextUtils.TruncateAt.END
         })
         val sub = buildString {
-            if (selectedFilter == FILTER_ALL && meta.folder.isNotEmpty()) {
+            if (selectedFilter == Filter.All && meta.folder.isNotEmpty()) {
                 append(meta.folder); append(" · ")
             }
             append(if (meta.strokeCount == 1) "1 stroke" else "${meta.strokeCount} strokes")

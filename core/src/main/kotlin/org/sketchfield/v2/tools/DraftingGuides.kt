@@ -8,6 +8,7 @@ import kotlin.math.hypot
 import kotlin.math.roundToInt
 import kotlin.math.sin
 import org.sketchfield.v2.document.CanvasObject
+import org.sketchfield.v2.document.FillObject
 import org.sketchfield.v2.document.SceneDocument
 import org.sketchfield.v2.document.StrokeObject
 import org.sketchfield.v2.document.WorldBounds
@@ -192,7 +193,7 @@ class RulerGuide {
     }
 }
 
-/** Real-time product-sketching Symmetry / Mirror guide in world space. */
+/** Real-time product-sketching Symmetry / Mirror guide anchored in world space (with arbitrary angle). */
 class SymmetryGuide {
     enum class Mode(val label: String) {
         OFF("Off"),
@@ -201,29 +202,100 @@ class SymmetryGuide {
         QUADRANT("4-Way mirror");
     }
 
+    data class LineSegment(val x0: Double, val y0: Double, val x1: Double, val y1: Double)
+
     var mode: Mode = Mode.OFF
     var axisX: Double = 0.0
     var axisY: Double = 0.0
+    /** World-space rotation of the symmetry frame (0 = world X/Y; -camera.angleRad aligns to screen). */
+    var angleRad: Double = 0.0
+    var locked: Boolean = false
     val active: Boolean get() = mode != Mode.OFF
+
+    /** Unit direction vector of the "horizontal" symmetry axis in world space. */
+    fun horizDirX(): Double = cos(angleRad)
+    fun horizDirY(): Double = sin(angleRad)
+
+    /** Unit direction vector of the "vertical" symmetry axis in world space. */
+    fun vertDirX(): Double = -sin(angleRad)
+    fun vertDirY(): Double = cos(angleRad)
+
+    /**
+     * Compute a world-space segment along the infinite symmetry line anchored to the closest
+     * point to ([refWx], [refWy]), extending ±[halfSpanWorld]. Guarantees the drawn guide line
+     * spans edge-to-edge at any zoom level and distance from ([axisX], [axisY]).
+     */
+    fun axisSegmentNear(refWx: Double, refWy: Double, halfSpanWorld: Double, isVertical: Boolean): LineSegment {
+        val dx = if (isVertical) vertDirX() else horizDirX()
+        val dy = if (isVertical) vertDirY() else horizDirY()
+        val t = (refWx - axisX) * dx + (refWy - axisY) * dy
+        val qx = axisX + t * dx
+        val qy = axisY + t * dy
+        return LineSegment(
+            qx - dx * halfSpanWorld,
+            qy - dy * halfSpanWorld,
+            qx + dx * halfSpanWorld,
+            qy + dy * halfSpanWorld,
+        )
+    }
+
+    /** Mirror a single world-space point across active symmetry planes (including the original point). */
+    fun mirrorPoints(wx: Double, wy: Double): List<Pair<Double, Double>> {
+        if (!active) return listOf(wx to wy)
+        val c = cos(angleRad); val s = sin(angleRad)
+        fun flipVert(x: Double, y: Double): Pair<Double, Double> {
+            val du = (x - axisX) * c + (y - axisY) * s
+            return (x - 2.0 * du * c) to (y - 2.0 * du * s)
+        }
+        fun flipHoriz(x: Double, y: Double): Pair<Double, Double> {
+            val dv = -(x - axisX) * s + (y - axisY) * c
+            return (x + 2.0 * dv * s) to (y - 2.0 * dv * c)
+        }
+        return when (mode) {
+            Mode.OFF -> listOf(wx to wy)
+            Mode.VERTICAL -> listOf(wx to wy, flipVert(wx, wy))
+            Mode.HORIZONTAL -> listOf(wx to wy, flipHoriz(wx, wy))
+            Mode.QUADRANT -> {
+                val fv = flipVert(wx, wy)
+                listOf(wx to wy, fv, flipHoriz(wx, wy), flipHoriz(fv.first, fv.second))
+            }
+        }
+    }
 
     fun mirrorBatches(samples: PackedSamples): List<PackedSamples> {
         if (!active) return listOf(samples)
-        fun flipX(src: PackedSamples) = PackedSamples(
-            DoubleArray(src.size) { 2.0 * axisX - src.xs[it] },
-            src.ys.copyOf(), src.times.copyOf(), src.pressures.copyOf(), src.tilts.copyOf(),
-        )
-        fun flipY(src: PackedSamples) = PackedSamples(
-            src.xs.copyOf(),
-            DoubleArray(src.size) { 2.0 * axisY - src.ys[it] },
-            src.times.copyOf(), src.pressures.copyOf(), src.tilts.copyOf(),
-        )
+        val c = cos(angleRad); val s = sin(angleRad)
+        fun flipVert(src: PackedSamples): PackedSamples {
+            val n = src.size
+            val nxs = DoubleArray(n)
+            val nys = DoubleArray(n)
+            for (i in 0 until n) {
+                val x = src.xs[i]; val y = src.ys[i]
+                val du = (x - axisX) * c + (y - axisY) * s
+                nxs[i] = x - 2.0 * du * c
+                nys[i] = y - 2.0 * du * s
+            }
+            return PackedSamples(nxs, nys, src.times.copyOf(), src.pressures.copyOf(), src.tilts.copyOf())
+        }
+        fun flipHoriz(src: PackedSamples): PackedSamples {
+            val n = src.size
+            val nxs = DoubleArray(n)
+            val nys = DoubleArray(n)
+            for (i in 0 until n) {
+                val x = src.xs[i]; val y = src.ys[i]
+                val dv = -(x - axisX) * s + (y - axisY) * c
+                nxs[i] = x + 2.0 * dv * s
+                nys[i] = y - 2.0 * dv * c
+            }
+            return PackedSamples(nxs, nys, src.times.copyOf(), src.pressures.copyOf(), src.tilts.copyOf())
+        }
         return when (mode) {
             Mode.OFF -> listOf(samples)
-            Mode.VERTICAL -> listOf(samples, flipX(samples))
-            Mode.HORIZONTAL -> listOf(samples, flipY(samples))
+            Mode.VERTICAL -> listOf(samples, flipVert(samples))
+            Mode.HORIZONTAL -> listOf(samples, flipHoriz(samples))
             Mode.QUADRANT -> {
-                val fx = flipX(samples)
-                listOf(samples, fx, flipY(samples), flipY(fx))
+                val fv = flipVert(samples)
+                listOf(samples, fv, flipHoriz(samples), flipHoriz(fv))
             }
         }
     }
@@ -245,6 +317,7 @@ object LassoSelector {
                 if (obj.layerId != activeId) continue
                 val hit = when (obj) {
                     is StrokeObject -> obj.hitTest(p.x, p.y, tapTolerance)
+                    is FillObject -> obj.hitTest(p.x, p.y)
                     else -> obj.bounds.expand(tapTolerance).intersects(p.x, p.y, p.x, p.y)
                 }
                 if (hit) {

@@ -419,8 +419,13 @@ class StudioActivity : Activity() {
             topMargin = dp(4); bottomMargin = dp(6)
         })
 
-        val quickBtns = ArrayList<ImageButton>(4)
-        for (color in PaletteColor.quickDefaults) {
+        val quickBtns = ArrayList<ImageButton>(PaletteColor.quickDefaults.size)
+        PaletteColor.quickDefaults.forEachIndexed { idx, color ->
+            if (idx == 4) {
+                col.addView(divider(), LinearLayout.LayoutParams(dp(24), dp(1).coerceAtLeast(1)).apply {
+                    topMargin = dp(3); bottomMargin = dp(5)
+                })
+            }
             val btn = ImageButton(this@StudioActivity).apply {
                 contentDescription = color.label
                 setBackgroundResource(R.drawable.editor_action_background)

@@ -204,7 +204,11 @@ enum class PaletteColor(val wire: Int, val rgb: Int, val label: String) {
         val coolRow: List<PaletteColor> = listOf(BLUE, TEAL, GREEN, PURPLE)
         val warmRow: List<PaletteColor> = listOf(RED, ORANGE, YELLOW, PINK)
         val earthRow: List<PaletteColor> = listOf(BROWN)
-        val quickDefaults: List<PaletteColor> = listOf(BLACK, GRAY_DARK, GRAY_LIGHT, WHITE)
+        /** Left-rail quick palette: 4 sketching neutrals + 6 high-contrast Kaleido 3 accents. */
+        val quickDefaults: List<PaletteColor> = listOf(
+            BLACK, GRAY_DARK, GRAY_LIGHT, WHITE,
+            RED, ORANGE, YELLOW, TEAL, BLUE, PURPLE,
+        )
 
         fun decode(wire: Int): PaletteColor = entries.firstOrNull { it.wire == wire } ?: BLACK
     }

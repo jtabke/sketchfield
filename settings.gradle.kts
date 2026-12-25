@@ -8,9 +8,8 @@ pluginManagement {
 dependencyResolutionManagement {
     repositoriesMode.set(RepositoriesMode.FAIL_ON_PROJECT_REPOS)
     repositories {
-        // Never contact BOOX or configure an OEM variant for a normal control build.
+        // Never contact BOOX or configure an OEM variant for a normal control or generic release build.
         if (providers.gradleProperty("booxLab").orNull == "true" ||
-            providers.gradleProperty("booxEditorLab").orNull == "true" ||
             providers.gradleProperty("booxApp").orNull == "true") {
             exclusiveContent {
                 forRepository {
@@ -24,4 +23,4 @@ dependencyResolutionManagement {
     }
 }
 rootProject.name = "sketchfield-lab"
-include(":probe", ":core", ":prototypes:editor", ":app")
+include(":probe", ":core", ":app")

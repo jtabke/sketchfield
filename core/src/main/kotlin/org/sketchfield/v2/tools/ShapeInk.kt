@@ -1,4 +1,4 @@
-package org.sketchfield.core.ink
+package org.sketchfield.v2.tools
 
 import kotlin.math.PI
 import kotlin.math.abs
@@ -8,6 +8,10 @@ import kotlin.math.hypot
 import kotlin.math.round
 import kotlin.math.sin
 import kotlin.math.sqrt
+
+
+/** Lightweight 2D stroke sample in view pixels used by [ShapeInk]. */
+data class StrokeSample(val x: Double, val y: Double, val timeMs: Long, val pressure: Float)
 
 /** Recognition on view-pixel samples for lines, rectangles/squares (any tilt), triangles, and ellipses/circles. */
 object ShapeInk {

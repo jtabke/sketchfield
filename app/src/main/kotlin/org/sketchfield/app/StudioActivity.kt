@@ -140,7 +140,7 @@ class StudioActivity : Activity() {
         topBar = buildTopBar().apply { isClickable = true }
         topDivider = einkDivider()
         chromeShell.addView(topBar, LinearLayout.LayoutParams(-1, dp(50)))
-        chromeShell.addView(topDivider, LinearLayout.LayoutParams(-1, dp(1).coerceAtLeast(1)))
+        chromeShell.addView(topDivider, LinearLayout.LayoutParams(-1, dp(1.5f).coerceAtLeast(2)))
 
         workspace = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
         leftRail = buildToolRail().apply { isClickable = true }
@@ -226,11 +226,11 @@ class StudioActivity : Activity() {
         val openCenter = View(this) // Transparent non-clickable spacer letting touches reach canvasStage
         if (railOnRight) {
             workspace.addView(openCenter, LinearLayout.LayoutParams(0, -1, 1f))
-            workspace.addView(railDivider, LinearLayout.LayoutParams(dp(1).coerceAtLeast(1), -1))
+            workspace.addView(railDivider, LinearLayout.LayoutParams(dp(1.5f).coerceAtLeast(2), -1))
             workspace.addView(leftRail, LinearLayout.LayoutParams(dp(58), -1))
         } else {
             workspace.addView(leftRail, LinearLayout.LayoutParams(dp(58), -1))
-            workspace.addView(railDivider, LinearLayout.LayoutParams(dp(1).coerceAtLeast(1), -1))
+            workspace.addView(railDivider, LinearLayout.LayoutParams(dp(1.5f).coerceAtLeast(2), -1))
             workspace.addView(openCenter, LinearLayout.LayoutParams(0, -1, 1f))
         }
     }
@@ -333,7 +333,7 @@ class StudioActivity : Activity() {
         folderSubLabel = TextView(this@StudioActivity).apply {
             text = ""
             textSize = 10.5f
-            setTextColor(getColor(R.color.editor_disabled))
+            setTextColor(getColor(R.color.editor_secondary))
             maxLines = 1
             ellipsize = TextUtils.TruncateAt.END
             visibility = View.GONE
@@ -361,14 +361,14 @@ class StudioActivity : Activity() {
         }
         addView(zoomHudPill, LinearLayout.LayoutParams(-2, dp(32)).apply { marginEnd = dp(4) })
 
-        addView(einkDivider(), LinearLayout.LayoutParams(dp(1).coerceAtLeast(1), dp(22)).apply { marginHorizontal(dp(3)) })
+        addView(einkDivider(), LinearLayout.LayoutParams(dp(1.5f).coerceAtLeast(2), dp(22)).apply { marginHorizontal(dp(3)) })
 
         undoBtn = iconActionButton(R.drawable.ic_undo, "Undo") { performUndo() }
         redoBtn = iconActionButton(R.drawable.ic_redo, "Redo") { performRedo() }
         addView(undoBtn, LinearLayout.LayoutParams(dp(42), dp(42)))
         addView(redoBtn, LinearLayout.LayoutParams(dp(42), dp(42)))
 
-        addView(einkDivider(), LinearLayout.LayoutParams(dp(1).coerceAtLeast(1), dp(22)).apply { marginHorizontal(dp(3)) })
+        addView(einkDivider(), LinearLayout.LayoutParams(dp(1.5f).coerceAtLeast(2), dp(22)).apply { marginHorizontal(dp(3)) })
 
         val layersWrap = FrameLayout(this@StudioActivity)
         val layersIcon = iconActionButton(R.drawable.ic_layers, "Layers") { showLayersOverlay() }
@@ -424,7 +424,7 @@ class StudioActivity : Activity() {
         }
         brushButtons = map
 
-        col.addView(einkDivider(), LinearLayout.LayoutParams(dp(30), dp(1).coerceAtLeast(1)).apply {
+        col.addView(einkDivider(), LinearLayout.LayoutParams(dp(30), dp(1.5f).coerceAtLeast(2)).apply {
             topMargin = dp(4); bottomMargin = dp(4)
         })
 
@@ -460,14 +460,14 @@ class StudioActivity : Activity() {
             col.addView(it, LinearLayout.LayoutParams(dp(46), dp(40)).apply { bottomMargin = dp(2) })
         }
 
-        col.addView(einkDivider(), LinearLayout.LayoutParams(dp(30), dp(1).coerceAtLeast(1)).apply {
+        col.addView(einkDivider(), LinearLayout.LayoutParams(dp(30), dp(1.5f).coerceAtLeast(2)).apply {
             topMargin = dp(4); bottomMargin = dp(6)
         })
 
         val quickBtns = ArrayList<ImageButton>(PaletteColor.quickDefaults.size)
         PaletteColor.quickDefaults.forEachIndexed { idx, color ->
             if (idx == 4) {
-                col.addView(einkDivider(), LinearLayout.LayoutParams(dp(24), dp(1).coerceAtLeast(1)).apply {
+                col.addView(einkDivider(), LinearLayout.LayoutParams(dp(26), dp(1.5f).coerceAtLeast(2)).apply {
                     topMargin = dp(3); bottomMargin = dp(5)
                 })
             }

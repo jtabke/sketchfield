@@ -3,6 +3,7 @@ package org.sketchfield.app
 import android.content.Context
 import android.graphics.Color
 import android.graphics.drawable.GradientDrawable
+import android.graphics.drawable.LayerDrawable
 import android.view.Gravity
 import android.view.View
 import android.widget.FrameLayout
@@ -41,14 +42,28 @@ class OverlayHost(
         val maxW = minOf(dp(maxWidthDp), (resources.displayMetrics.widthPixels - dp(24)).coerceAtLeast(dp(220)))
         val maxH = (resources.displayMetrics.heightPixels * 0.80f).roundToInt()
 
+        val shadowOff = dp(3)
+        val radius = dp(10).toFloat()
+        val hardShadow = GradientDrawable().apply {
+            shape = GradientDrawable.RECTANGLE
+            cornerRadius = radius
+            setColor(Color.BLACK)
+        }
+        val surface = GradientDrawable().apply {
+            shape = GradientDrawable.RECTANGLE
+            cornerRadius = radius
+            setColor(Color.WHITE)
+            setStroke(dp(2f).coerceAtLeast(3), Color.BLACK)
+        }
+        val cardBg = LayerDrawable(arrayOf(hardShadow, surface)).apply {
+            setLayerInset(0, shadowOff, shadowOff, 0, 0)
+            setLayerInset(1, 0, 0, shadowOff, shadowOff)
+        }
+
         val card = FrameLayout(context).apply {
             isClickable = true // Taps inside the card do not dismiss.
-            background = GradientDrawable().apply {
-                shape = GradientDrawable.RECTANGLE
-                cornerRadius = dp(10).toFloat()
-                setColor(Color.WHITE)
-                setStroke(dp(1.5f).coerceAtLeast(2), Color.rgb(20, 20, 20))
-            }
+            background = cardBg
+            setPadding(0, 0, shadowOff, shadowOff)
             val scroll = object : ScrollView(context) {
                 // Eliminate Android's 100 ms ScrollView tap-timeout delay inside all E Ink popovers!
                 override fun shouldDelayChildPressedState(): Boolean = false

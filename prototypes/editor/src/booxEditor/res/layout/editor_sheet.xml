@@ -1,5 +1,0 @@
-<org.sketchfield.prototype.editor.BooxEditorSheet xmlns:android="http://schemas.android.com/apk/res/android"
-    android:id="@+id/sheet"
-    android:layout_width="match_parent"
-    android:layout_height="match_parent"
-    android:contentDescription="@string/sheet_description" />

@@ -1,6 +1,0 @@
-<manifest xmlns:android="http://schemas.android.com/apk/res/android" xmlns:tools="http://schemas.android.com/tools">
-    <!-- This input check uses only its private checkpoint, not a second DocumentsUI test root. -->
-    <application>
-        <provider android:name="org.sketchfield.prototype.editor.SyntheticDocuments" tools:node="remove" />
-    </application>
-</manifest>

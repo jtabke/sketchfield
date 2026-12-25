@@ -298,7 +298,7 @@ object LassoSelector {
 }
 
 /**
- * Hold-to-snap freehand shape recognizer built on [org.sketchfield.core.ink.ShapeInk].
+ * Hold-to-snap freehand shape recognizer built on [ShapeInk].
  * Recognizes straight lines, tilted/orthogonal rectangles & squares, triangles, and ellipses/circles
  * when the stylus pauses still at the end of a stroke (>= [minHoldMs]). Works identically on BOOX
  * raw-ink strokes and GPU WYSIWYG strokes with zero extra latency during normal freehand drawing.
@@ -323,13 +323,13 @@ object ShapeRecognizer {
             bodyEnd--
         }
         val count = (bodyEnd + 1).coerceIn(5, n)
-        val viewSamples = ArrayList<org.sketchfield.core.ink.StrokeSample>(count)
+        val viewSamples = ArrayList<StrokeSample>(count)
         var pSum = 0f
         for (i in 0 until count) {
             val p = samples.pressure(i)
             pSum += p
             viewSamples.add(
-                org.sketchfield.core.ink.StrokeSample(
+                StrokeSample(
                     x = samples.x(i) * scale,
                     y = samples.y(i) * scale,
                     timeMs = samples.timeMs(i),
@@ -337,7 +337,7 @@ object ShapeRecognizer {
                 )
             )
         }
-        val recognized = org.sketchfield.core.ink.ShapeInk.recognize(viewSamples, minSize = minSizePx) ?: return null
+        val recognized = ShapeInk.recognize(viewSamples, minSize = minSizePx) ?: return null
         if (recognized.size < 2) return null
         val avgP = (pSum / count).coerceIn(0.35f, 0.85f)
         val inv = 1.0 / scale

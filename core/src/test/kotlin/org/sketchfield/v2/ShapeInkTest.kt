@@ -1,4 +1,7 @@
-package org.sketchfield.core.ink
+package org.sketchfield.v2
+
+import org.sketchfield.v2.tools.ShapeInk
+import org.sketchfield.v2.tools.StrokeSample
 
 import org.junit.Assert.*
 import org.junit.Test

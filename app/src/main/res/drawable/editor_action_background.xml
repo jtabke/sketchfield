@@ -1,6 +1,6 @@
 <selector xmlns:android="http://schemas.android.com/apk/res/android">
     <item android:state_pressed="true">
-        <inset android:inset="3dp">
+        <inset android:inset="2dp">
             <shape android:shape="rectangle">
                 <solid android:color="@color/editor_pressed" />
                 <stroke android:width="2dp" android:color="@color/editor_ink" />
@@ -9,18 +9,19 @@
         </inset>
     </item>
     <item android:state_focused="true">
-        <inset android:inset="3dp">
+        <inset android:inset="2dp">
             <shape android:shape="rectangle">
+                <solid android:color="@color/editor_paper" />
                 <stroke android:width="2dp" android:color="@color/editor_ink" />
                 <corners android:radius="8dp" />
             </shape>
         </inset>
     </item>
     <item android:state_activated="true">
-        <inset android:inset="3dp">
+        <inset android:inset="2dp">
             <shape android:shape="rectangle">
-                <solid android:color="@color/editor_active_fill" />
-                <stroke android:width="1.5dp" android:color="@color/editor_ink" />
+                <solid android:color="@color/editor_paper" />
+                <stroke android:width="2.5dp" android:color="@color/editor_ink" />
                 <corners android:radius="8dp" />
             </shape>
         </inset>

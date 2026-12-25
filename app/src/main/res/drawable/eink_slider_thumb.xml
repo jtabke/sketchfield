@@ -2,7 +2,7 @@
     <item android:state_enabled="false">
         <shape android:shape="oval">
             <size android:width="20dp" android:height="20dp" />
-            <solid android:color="@color/editor_surface_subtle" />
+            <solid android:color="@color/editor_paper" />
             <stroke android:width="2dp" android:color="@color/editor_disabled" />
         </shape>
     </item>

@@ -98,8 +98,8 @@ internal fun StudioActivity.showQuickFolderTreeOverlay() {
         })
         labelCol.addView(TextView(this).apply {
             text = if (nb.strokeCount == 1) "1 stroke" else "${nb.strokeCount} strokes"
-            textSize = 10.5f
-            setTextColor(getColor(R.color.editor_disabled))
+            textSize = 11f
+            setTextColor(getColor(R.color.editor_secondary))
         })
         row.addView(labelCol, LinearLayout.LayoutParams(0, -2, 1f))
         row.addView(iconActionButton(R.drawable.ic_folder, "Move to folder") {
@@ -129,8 +129,8 @@ internal fun StudioActivity.showQuickFolderTreeOverlay() {
         }
         folderRow.addView(TextView(this).apply {
             text = if (collapsed) "▸" else "▾"
-            textSize = 12f
-            setTextColor(getColor(R.color.editor_disabled))
+            textSize = 13f
+            setTextColor(getColor(R.color.editor_ink))
             setPadding(0, 0, dp(5), 0)
         })
         folderRow.addView(ImageView(this).apply {

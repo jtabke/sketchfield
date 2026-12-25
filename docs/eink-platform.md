@@ -52,3 +52,15 @@ rules from line 1 (and many are enforced automatically in `scripts/test_app_inva
 - Whenever `TouchHelper` closes (two fingers down, overlay open, switch to Marker/White/Eraser),
   always flush uncommitted raw strokes (`closeHelper(flush = hasPendingRawInk)`).
 - Debounce SQLite WAL autosaves (≥ 1.2 s idle) and reuse the open scene database handle.
+
+## 6. High-Contrast Monochrome Chrome & Kaleido 3 Color Discipline
+- **Zero pale-gray surface shading:** Use pure `#FFFFFF` white for cards, inputs, thumbnails, and
+  toolbars (avoid `#FAFAFA` / `#F7F7F7` / `#EAEAEA` fills that dither into blotchy noise on Kaleido 3).
+- **Bold structural lines:** Use pure `#000000` ink, `#3A3A3A` secondary labels, ≥ `1.5 dp` `#4A4A4A`
+  dividers/card borders, `2.5 dp` `#000000` active borders, and hard solid-black `3 dp` modal drop
+  shadows (never translucent alpha shadows).
+- **Kaleido 3 raw-ink octant stability:** BOOX's hardware raw-ink overlay quantizes chromatic RGB
+  channels sharply around `128`. Every color in `PaletteColor` must stay in the same RGB octant
+  between its committed RGB and its Pencil white-tinted live preview (enforced by
+  `BrushParityGuardTest.kaleido3PaletteNeverCrossesHardwareRawInkOctantOnPencilTint`), and the
+  left-rail quick accents must span Kaleido 3's 6 distinct native RGB/CMY primaries/secondaries.

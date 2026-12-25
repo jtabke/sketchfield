@@ -78,8 +78,8 @@ internal fun StudioActivity.showBrushTuneOverlay() {
         sizeLabel.text = "Size: ${"%.1f".format(midPx)} px (${"%.1f".format(curScale)}×)"
         previewView.background = GradientDrawable().apply {
             cornerRadius = dp(8).toFloat()
-            setColor(if (curColor == PaletteColor.WHITE) Color.rgb(206, 206, 206) else Color.WHITE)
-            setStroke(dp(1).coerceAtLeast(1), getColor(R.color.editor_divider))
+            setColor(if (curColor == PaletteColor.WHITE) Color.rgb(180, 180, 180) else Color.WHITE)
+            setStroke(dp(1.5f).coerceAtLeast(2), getColor(R.color.editor_divider))
         }
         previewView.setImageDrawable(SquigglePreviewDrawable(this, brush, curColor, curScale))
         sizePresets.forEachIndexed { i, (_, presetScale) ->
@@ -249,7 +249,7 @@ internal fun StudioActivity.showPenCalibrationOverlay() {
     val readout = TextView(this).apply {
         text = "Draw one smooth line below from feather-light to firm press."
         textSize = 13f
-        setTextColor(getColor(R.color.editor_disabled))
+        setTextColor(getColor(R.color.editor_secondary))
         setPadding(0, dp(2), 0, dp(10))
     }
     box.addView(readout)
@@ -274,12 +274,12 @@ internal fun StudioActivity.showPenCalibrationOverlay() {
         private var lastPadDrawMs = 0L
         private val borderPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
             style = Paint.Style.STROKE
-            strokeWidth = dp(1).toFloat()
+            strokeWidth = dp(1.5f).coerceAtLeast(2).toFloat()
             color = getColor(R.color.editor_divider)
         }
         private val guidePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
             textSize = dp(11).toFloat()
-            color = getColor(R.color.editor_disabled)
+            color = getColor(R.color.editor_secondary)
         }
         private val inkPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
             style = Paint.Style.STROKE

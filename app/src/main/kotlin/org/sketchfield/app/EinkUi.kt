@@ -64,8 +64,8 @@ internal fun Context.einkDivider(): View = View(this).apply {
 internal fun Context.einkCardPill(selected: Boolean = false): GradientDrawable = GradientDrawable().apply {
     shape = GradientDrawable.RECTANGLE
     cornerRadius = dp(9).toFloat()
-    setColor(getColor(if (selected) R.color.editor_active_fill else R.color.editor_paper))
-    setStroke(dp(1.2f).coerceAtLeast(1), getColor(R.color.editor_ink))
+    setColor(getColor(R.color.editor_paper))
+    setStroke(dp(if (selected) 2.5f else 2f).coerceAtLeast(3), getColor(R.color.editor_ink))
 }
 
 internal fun Context.iconActionButton(iconRes: Int, desc: String, onClick: () -> Unit): ImageButton =
@@ -120,7 +120,7 @@ internal fun Context.menuRow(title: String, detail: String, active: Boolean, onC
         addView(TextView(this@menuRow).apply {
             text = detail
             textSize = 12f
-            setTextColor(getColor(R.color.editor_disabled))
+            setTextColor(getColor(R.color.editor_secondary))
         })
         setOnClickListener { onClick() }
     }
@@ -135,7 +135,8 @@ internal fun Context.sheetTitle(text: String): TextView = TextView(this).apply {
 internal fun Context.sectionHint(text: String): TextView = TextView(this).apply {
     this.text = text
     textSize = 12f
-    setTextColor(getColor(R.color.editor_disabled))
+    typeface = Typeface.DEFAULT_BOLD
+    setTextColor(getColor(R.color.editor_secondary))
     setPadding(0, dp(6), 0, dp(3))
 }
 
@@ -175,7 +176,7 @@ internal fun Context.colorSwatch(color: PaletteColor, sizePx: Int): Drawable = G
     shape = GradientDrawable.OVAL
     setSize(sizePx, sizePx)
     setColor(color.argb)
-    setStroke(dp(1.2f).coerceAtLeast(1), getColor(R.color.editor_ink))
+    setStroke(dp(1.5f).coerceAtLeast(2), getColor(R.color.editor_ink))
 }
 
 internal fun Context.buildBrushBadge(brush: ProductBrush, color: PaletteColor, selected: Boolean): Drawable {

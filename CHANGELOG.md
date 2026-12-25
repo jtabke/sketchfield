@@ -6,6 +6,15 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
 
+### Added
+- **Sketchfield v2 Studio (`:app`, `core/v2`, `platform/android`, `platform/boox`):** Ground-up E Ink-first rebuild with direct-GPU compiled vector paths + `RenderNode` backdrop, ~30 Hz EPD frame pacing, official BOOX `EpdDeviceManager` / `EpdController` refresh lifecycle, and automated architecture + BOOX on-device verification (`scripts/test_app_invariants.py`, `scripts/verify-boox-app`).
+- **Full-Screen Directory, Quick Folder Tree & Instant Keyboard Rename (`DirectoryView`, `StudioDirectorySheets`, `SqliteNotebookStore` v2):** Back-to-Directory navigation, collapsible Quick Folder Tree popover over the canvas, nested folder organization, live sketch thumbnails, and 1-tap title rename with automatic soft keyboard.
+- **Live Hold-to-Snap Shapes & Constant Screen-Space Brushes (`ShapeRecognizer`, `ProductBrush.worldScaleForZoom`):** Real-time shape snapping *while the stylus is still down* (~380 ms hold) with free-angle live straight-line aiming, plus zoom-invariant screen-space brush sizing across 10%–1200% zoom.
+- **High-Contrast E Ink Chrome & Kaleido 3 Native Palette (`EinkUi`, `OverlayHost`, `PaletteColor`):** Pure `#FFFFFF` surfaces with zero gray background dithering, `#000000` ink, bold `1.5–2.5 dp` borders and hard solid-black modal drop shadows, floating icon-driven Lasso action bar anchored near selection, and Kaleido 3 octant-calibrated colors (Red, Yellow, Green, Teal, Blue, Purple quick rail) preventing live-to-rerender hue flips.
+
+### Removed
+- **Retired legacy v1 `:prototypes:editor` and `org.sketchfield.core.*`:** Consolidated onto `:app`, `:core` (`org.sketchfield.v2`), `platform/`, and the reproducible `:probe` control.
+
 ## [0.6.0-alpha] - 2026-12-21
 
 ### Added

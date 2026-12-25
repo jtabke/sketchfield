@@ -103,16 +103,6 @@ class StrokeRenderer {
     }
     private val gridPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.STROKE }
     private val textPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.FILL }
-    /** Active live flow multiplier (scales Marker wash opacity and Pencil graphite density). */
-    var markerFlow: Float = 1.0f
-        set(value) {
-            field = value.coerceIn(0.4f, 1.8f)
-            markerMultiplyLayer.alpha = (StylusCalibration.MARKER_ALPHA * field).roundToInt().coerceIn(36, 170)
-        }
-    var pencilDensity: Float = 1.0f
-        set(value) {
-            field = value.coerceIn(0.5f, 1.25f)
-        }
     private val markerMultiplyLayer = Paint().apply {
         alpha = StylusCalibration.MARKER_ALPHA
         blendMode = BlendMode.MULTIPLY
@@ -310,17 +300,15 @@ class StrokeRenderer {
             drawObject(canvas, obj, camera, tone)
             return
         }
-        val activeFlow = if (obj.brush == ProductBrush.PENCIL) pencilDensity else markerFlow
         val existing = strokeCache[obj.id]
         val cached = if (existing != null &&
             existing.originX == obj.samples.x(0) &&
             existing.originY == obj.samples.y(0) &&
-            existing.widthScale == obj.widthScale &&
-            (obj.brush != ProductBrush.PENCIL || existing.flow == activeFlow)
+            existing.widthScale == obj.widthScale
         ) {
             existing
         } else {
-            compileStrokeGeometry(obj, activeFlow).also { strokeCache[obj.id] = it }
+            compileStrokeGeometry(obj, flow = 1.0f).also { strokeCache[obj.id] = it }
         }
 
         val argb = resolveArgb(obj.color, tone)
@@ -783,7 +771,7 @@ class StrokeRenderer {
             var fx = camera.screenX(samples.x(0), samples.y(0))
             var fy = camera.screenY(samples.x(0), samples.y(0))
             var fw = (brush.widthAt(p0, widthScale, t0) * camera.scale).toFloat().coerceAtLeast(0.8f)
-            var runAlpha = if (isPencil) quantizeAlpha(StylusCalibration.pencilAlpha(p0, t0, pencilDensity)) else 255
+            var runAlpha = if (isPencil) quantizeAlpha(StylusCalibration.pencilAlpha(p0, t0)) else 255
             var runBand = if (isPencil) grainBand(p0) else -1
             if (isPencil) applyPencil(p0, runAlpha)
             canvas.drawCircle(fx, fy, fw * 0.5f, fillPaint)
@@ -858,7 +846,7 @@ class StrokeRenderer {
                 val ty = camera.screenY(samples.x(i), samples.y(i))
                 val tw = (brush.widthAt(sp, widthScale, st) * camera.scale).toFloat().coerceAtLeast(0.8f)
                 val nextBand = if (isPencil) grainBand(sp) else -1
-                val nextAlpha = if (isPencil) quantizeAlpha(StylusCalibration.pencilAlpha(sp, st, pencilDensity)) else 255
+                val nextAlpha = if (isPencil) quantizeAlpha(StylusCalibration.pencilAlpha(sp, st)) else 255
                 if (i < n - 1 && abs(tx - fx) < 0.5f && abs(ty - fy) < 0.5f &&
                     abs(tw - fw) < 0.35f && (!isPencil || (nextBand == runBand && nextAlpha == runAlpha))) {
                     continue

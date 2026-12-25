@@ -1,6 +1,0 @@
-<selector xmlns:android="http://schemas.android.com/apk/res/android">
-    <item android:state_enabled="false" android:color="@color/editor_disabled" />
-    <item android:state_activated="true" android:color="@color/editor_paper" />
-    <item android:state_selected="true" android:color="@color/editor_paper" />
-    <item android:color="@color/editor_ink" />
-</selector>

@@ -75,8 +75,8 @@ class DirectoryView(
         })
         headerSubTitle = TextView(context).apply {
             text = "All Sketches"
-            textSize = 11.5f
-            setTextColor(context.getColor(R.color.editor_disabled))
+            textSize = 12f
+            setTextColor(context.getColor(R.color.editor_secondary))
         }
         titleCol.addView(headerSubTitle)
         topBar.addView(titleCol, LayoutParams(0, LayoutParams.WRAP_CONTENT, 1f))
@@ -98,7 +98,7 @@ class DirectoryView(
         topBar.addView(resumeBtn, LayoutParams(LayoutParams.WRAP_CONTENT, context.dp(36)))
 
         addView(topBar, LayoutParams(LayoutParams.MATCH_PARENT, context.dp(56)))
-        addView(context.einkDivider(), LayoutParams(LayoutParams.MATCH_PARENT, context.dp(1).coerceAtLeast(1)))
+        addView(context.einkDivider(), LayoutParams(LayoutParams.MATCH_PARENT, context.dp(1.5f).coerceAtLeast(2)))
 
         // ── Split Body: Folder Tree (Left) + Sketch Gallery Grid (Right) ──────
         val body = LinearLayout(context).apply { orientation = HORIZONTAL }
@@ -111,7 +111,7 @@ class DirectoryView(
             addView(folderTreeContainer, FrameLayout.LayoutParams(FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.WRAP_CONTENT))
         }
         body.addView(folderScroll, LayoutParams(context.dp(206), LayoutParams.MATCH_PARENT))
-        body.addView(context.einkDivider(), LayoutParams(context.dp(1).coerceAtLeast(1), LayoutParams.MATCH_PARENT))
+        body.addView(context.einkDivider(), LayoutParams(context.dp(1.5f).coerceAtLeast(2), LayoutParams.MATCH_PARENT))
 
         galleryContainer = LinearLayout(context).apply {
             orientation = VERTICAL
@@ -183,8 +183,9 @@ class DirectoryView(
             }, LayoutParams(0, LayoutParams.WRAP_CONTENT, 1f))
             row.addView(TextView(context).apply {
                 text = count.toString()
-                textSize = 11.5f
-                setTextColor(context.getColor(R.color.editor_disabled))
+                textSize = 12f
+                typeface = if (active) Typeface.DEFAULT_BOLD else Typeface.DEFAULT
+                setTextColor(context.getColor(R.color.editor_secondary))
                 setPadding(context.dp(4), 0, context.dp(4), 0)
             })
             if (manageablePath != null) {
@@ -207,7 +208,7 @@ class DirectoryView(
         addFolderRow("Unfiled", allNotebooks.count { it.folder.isEmpty() }, FILTER_UNFILED)
 
         if (folders.isNotEmpty()) {
-            folderTreeContainer.addView(context.einkDivider(), LayoutParams(LayoutParams.MATCH_PARENT, context.dp(1).coerceAtLeast(1)).apply {
+            folderTreeContainer.addView(context.einkDivider(), LayoutParams(LayoutParams.MATCH_PARENT, context.dp(1.5f).coerceAtLeast(2)).apply {
                 topMargin = context.dp(6); bottomMargin = context.dp(8)
             })
             for (folder in folders) {
@@ -241,7 +242,7 @@ class DirectoryView(
             emptyBox.addView(TextView(context).apply {
                 text = "Tap “+ New sketch” above to start drawing, or move an existing sketch here."
                 textSize = 13f
-                setTextColor(context.getColor(R.color.editor_disabled))
+                setTextColor(context.getColor(R.color.editor_secondary))
                 gravity = Gravity.CENTER
                 setPadding(0, context.dp(6), 0, context.dp(14))
             })
@@ -269,23 +270,23 @@ class DirectoryView(
 
     private fun buildSketchCard(meta: NotebookMeta): View {
         val isCurrent = meta.id == activeNotebookId
+        val strokePx = if (isCurrent) context.dp(2.5f).coerceAtLeast(4) else context.dp(1.5f).coerceAtLeast(2)
         val card = LinearLayout(context).apply {
             orientation = VERTICAL
             background = GradientDrawable().apply {
                 shape = GradientDrawable.RECTANGLE
                 cornerRadius = context.dp(10).toFloat()
                 setColor(Color.WHITE)
-                setStroke(
-                    if (isCurrent) context.dp(2.2f).coerceAtLeast(3) else context.dp(1.1f).coerceAtLeast(1),
-                    context.getColor(if (isCurrent) R.color.editor_ink else R.color.editor_divider),
-                )
+                setStroke(strokePx, context.getColor(if (isCurrent) R.color.editor_ink else R.color.editor_divider))
             }
+            setPadding(strokePx, strokePx, strokePx, strokePx)
             clipToOutline = true
             isClickable = true
             setOnClickListener { callbacks.onOpenNotebook(meta) }
         }
 
-        val thumbWrap = FrameLayout(context).apply { setBackgroundColor(Color.rgb(250, 250, 250)) }
+        // Transparent over pure-white card background so the card's rounded border stays razor-sharp on all 4 sides.
+        val thumbWrap = FrameLayout(context)
         val thumbFile = store.thumbnailFile(meta.id)
         val bmp = if (thumbFile.exists()) runCatching { BitmapFactory.decodeFile(thumbFile.absolutePath) }.getOrNull() else null
         if (bmp != null) {
@@ -297,13 +298,13 @@ class DirectoryView(
         } else {
             thumbWrap.addView(TextView(context).apply {
                 text = if (meta.strokeCount == 0) "Blank canvas" else "${meta.strokeCount} strokes"
-                textSize = 12f
-                setTextColor(context.getColor(R.color.editor_disabled))
+                textSize = 12.5f
+                setTextColor(context.getColor(R.color.editor_secondary))
                 gravity = Gravity.CENTER
             }, FrameLayout.LayoutParams(FrameLayout.LayoutParams.MATCH_PARENT, context.dp(148)))
         }
         card.addView(thumbWrap, LayoutParams(LayoutParams.MATCH_PARENT, context.dp(148)))
-        card.addView(context.einkDivider(), LayoutParams(LayoutParams.MATCH_PARENT, context.dp(1).coerceAtLeast(1)))
+        card.addView(context.einkDivider(), LayoutParams(LayoutParams.MATCH_PARENT, context.dp(1.5f).coerceAtLeast(2)))
 
         val footer = LinearLayout(context).apply {
             orientation = HORIZONTAL
@@ -329,8 +330,8 @@ class DirectoryView(
         }
         textCol.addView(TextView(context).apply {
             text = sub
-            textSize = 11f
-            setTextColor(context.getColor(R.color.editor_disabled))
+            textSize = 11.5f
+            setTextColor(context.getColor(R.color.editor_secondary))
             maxLines = 1
             ellipsize = TextUtils.TruncateAt.END
         })
@@ -353,10 +354,10 @@ class DirectoryView(
 
     private fun sectionLabel(label: String): TextView = TextView(context).apply {
         text = label
-        textSize = 11f
+        textSize = 11.5f
         typeface = Typeface.DEFAULT_BOLD
         letterSpacing = 0.08f
-        setTextColor(context.getColor(R.color.editor_disabled))
+        setTextColor(context.getColor(R.color.editor_secondary))
         setPadding(context.dp(6), context.dp(2), context.dp(6), context.dp(8))
     }
 
@@ -370,7 +371,7 @@ class DirectoryView(
             shape = GradientDrawable.RECTANGLE
             cornerRadius = context.dp(8).toFloat()
             setColor(if (primary) context.getColor(R.color.editor_ink) else Color.WHITE)
-            setStroke(context.dp(1.2f).coerceAtLeast(1), context.getColor(R.color.editor_ink))
+            setStroke(context.dp(1.8f).coerceAtLeast(2), context.getColor(R.color.editor_ink))
         }
         setPadding(context.dp(12), context.dp(6), context.dp(12), context.dp(6))
         isClickable = true

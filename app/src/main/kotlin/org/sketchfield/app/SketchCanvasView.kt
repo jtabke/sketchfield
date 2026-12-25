@@ -108,8 +108,6 @@ class SketchCanvasView(
         set(value) {
             val toneChanged = field.paperTone != value.paperTone
             field = value
-            if (value.brush == ProductBrush.MARKER) renderer.markerFlow = value.flow
-            if (value.brush == ProductBrush.PENCIL) renderer.pencilDensity = value.flow
             // NEVER redraw canvas when merely switching brushes/colors; only paper tone changes pixels.
             if (toneChanged) {
                 sceneNodeDirty = true

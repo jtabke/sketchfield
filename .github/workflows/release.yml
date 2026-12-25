@@ -48,8 +48,7 @@ jobs:
               "-PsketchfieldVersionName=$VER" \
               :probe:testDebugUnitTest :probe:lintDebug :probe:assembleDebug \
               :core:test \
-              :app:lintDebug :app:assembleRelease \
-              :prototypes:editor:lintDebug :prototypes:editor:assembleDebugAndroidTest
+              :app:lintDebug :app:assembleRelease
             rm -rf ~/.cache/sketchfield-lab/signing
             echo "APK_PATH=app/build/outputs/apk/release/app-release.apk" >> "$GITHUB_ENV"
             echo "ASSET_NAME=sketchfield-${TAG}-generic-release.apk" >> "$GITHUB_ENV"
@@ -59,8 +58,7 @@ jobs:
               "-PsketchfieldVersionName=$VER" \
               :probe:testDebugUnitTest :probe:lintDebug :probe:assembleDebug \
               :core:test \
-              :app:lintDebug :app:assembleDebug :app:assembleRelease \
-              :prototypes:editor:lintDebug :prototypes:editor:assembleDebugAndroidTest
+              :app:lintDebug :app:assembleDebug :app:assembleRelease
             echo "APK_PATH=app/build/outputs/apk/debug/app-debug.apk" >> "$GITHUB_ENV"
             echo "ASSET_NAME=sketchfield-${TAG}-generic-debug.apk" >> "$GITHUB_ENV"
           fi

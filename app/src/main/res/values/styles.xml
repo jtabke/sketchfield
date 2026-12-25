@@ -2,13 +2,14 @@
     <string name="app_name">Sketchfield</string>
     <string name="history_arrow_path" translatable="false">M8,4.5L3,9.5L8,14.5 M3,9.5H14A5,5 0,0 1,14 19.5H10</string>
 
+    <!-- High-contrast E Ink monochrome palette: pure white paper, pure black ink, zero pale-gray background noise. -->
     <color name="editor_paper">#FFFFFF</color>
-    <color name="editor_ink">#171717</color>
-    <color name="editor_disabled">#595959</color>
-    <color name="editor_pressed">#DFDFDF</color>
-    <color name="editor_active_fill">#EAEAEA</color>
-    <color name="editor_surface_subtle">#F7F7F7</color>
-    <color name="editor_divider">#D4D4D4</color>
+    <color name="editor_ink">#000000</color>
+    <color name="editor_secondary">#3A3A3A</color>
+    <color name="editor_disabled">#6E6E6E</color>
+    <color name="editor_pressed">#CFCFCF</color>
+    <color name="editor_active_fill">#FFFFFF</color>
+    <color name="editor_divider">#4A4A4A</color>
 
     <style name="Theme.SketchfieldV2" parent="@android:style/Theme.Material.Light.NoActionBar">
         <item name="android:windowBackground">@color/editor_paper</item>

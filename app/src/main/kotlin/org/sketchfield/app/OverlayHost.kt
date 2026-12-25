@@ -69,11 +69,12 @@ class OverlayHost(
             MeasureSpec.makeMeasureSpec(maxH, MeasureSpec.AT_MOST),
         )
         if (card.measuredHeight > maxH) lp.height = maxH
+        // Notify host (closing BOOX raw-drawing lock) BEFORE showing the overlay card so
+        // the card's first E Ink frame never fights an active hardware scribble lock.
+        onVisibilityChanged(true, null)
         addView(card, lp)
-
         visibility = VISIBLE
         bringToFront()
-        onVisibilityChanged(true, null)
     }
 
     fun dismiss(): Boolean {

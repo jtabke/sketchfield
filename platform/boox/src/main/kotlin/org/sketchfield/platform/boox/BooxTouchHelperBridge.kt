@@ -56,6 +56,7 @@ class BooxTouchHelperBridge : FastInkBridge {
     private var inFastWysiwyg = false
     private var hasPendingRawInk = false
     private var rawContactDown = false
+    private var rawPausedForUi = false
     private var forceBypass = false
     private var pressureMax = 4096f
     private var syncQueued = false
@@ -120,8 +121,14 @@ class BooxTouchHelperBridge : FastInkBridge {
         this.overlayVisible = visible
         if (visible) {
             exitFastWysiwyg()
+            cancelDeferredSync()
             closeHelper(flush = hasPendingRawInk)
-        } else scheduleSync()
+        } else {
+            // Wait ~240 ms after dismissing an overlay before reopening BOOX raw-drawing mode
+            // (### EBAS 1) so SwapBuffers + regional handwritingRepaint + left-rail pulse finish
+            // cleanly with an unlocked EPD controller. Stylus ACTION_DOWN flushes immediately.
+            scheduleSync(delayMs = 240L)
+        }
     }
 
     override fun onToolStateChanged(state: ToolState, camera: Camera, document: SceneDocument, forceBypass: Boolean) {
@@ -129,9 +136,10 @@ class BooxTouchHelperBridge : FastInkBridge {
         lastCamera = camera
         lastDoc = document
         this.forceBypass = forceBypass
-        // Coalesce rapid rail browsing (80 ms) so tapping across brushes/colors never triggers
-        // BOOX openRawDrawing/closeRawDrawing IPC mid-tap. Stylus ACTION_DOWN flushes immediately.
-        scheduleSync(delayMs = 80L)
+        // Coalesce rapid rail browsing (140 ms) so tapping across brushes/colors never triggers
+        // BOOX IPC mid-tap and gives leftRail's EPD pulse time to finish while PEN_PAUSE is active.
+        // Stylus ACTION_DOWN flushes immediately with zero drawing latency.
+        scheduleSync(delayMs = 140L)
     }
 
     override fun onExternalSceneEdit(bounds: WorldBounds?) {
@@ -247,7 +255,15 @@ class BooxTouchHelperBridge : FastInkBridge {
         if (!available) return
         // Trigger EPD refresh AFTER Android draws the new state without queuing a second redundant
         // RenderThread SwapBuffers frame (unlike EpdController.postInvalidate which re-invalidates).
+        // Briefly pause raw-drawing PEN_DRAWING (without closing /dev/input) if active so
+        // HWEpdcManager never blocks or delays left-rail color/brush highlights.
         view.postOnAnimation {
+            val h = helper
+            if (h != null && !rawContactDown && !rawPausedForUi) {
+                rawPausedForUi = true
+                runCatching { h.setRawDrawingEnabled(false) }
+                scheduleSync(delayMs = 140L)
+            }
             runCatching { EpdController.invalidate(view, UpdateMode.ANIMATION_QUALITY) }
         }
     }
@@ -374,11 +390,18 @@ class BooxTouchHelperBridge : FastInkBridge {
         val desired = desiredBrush(lastToolState, lastCamera)
         val h = helper
         if (h != null) {
-            if (activeBrush == desired) return
+            if (activeBrush == desired && !rawPausedForUi) return
             if (!rawContactDown) {
                 runCatching {
-                    h.setStrokeStyle(desired.sdkStyle).setStrokeWidth(desired.widthPx).setStrokeColor(desired.argb)
-                    activeBrush = desired
+                    // Always pause raw drawing before updating stroke style/width/color so BOOX's
+                    // HWEpdcManager latches the new color cleanly without needing a screen pan.
+                    if (!rawPausedForUi) h.setRawDrawingEnabled(false)
+                    if (activeBrush != desired) {
+                        h.setStrokeStyle(desired.sdkStyle).setStrokeWidth(desired.widthPx).setStrokeColor(desired.argb)
+                        activeBrush = desired
+                    }
+                    h.setRawDrawingEnabled(true)
+                    rawPausedForUi = false
                     return
                 }
             }
@@ -410,6 +433,7 @@ class BooxTouchHelperBridge : FastInkBridge {
             }
 
             override fun onEndRawDrawing(outside: Boolean, pt: TouchPoint?) {
+                rawContactDown = false
                 val cam = draftCam ?: return
                 val st = draftState ?: return
                 val raw = ArrayList<TouchPoint>()
@@ -466,6 +490,7 @@ class BooxTouchHelperBridge : FastInkBridge {
             h.setPenUpRefreshEnabled(false)
             h.setRawDrawingRenderEnabled(false)
             h.setRawDrawingEnabled(true)
+            rawPausedForUi = false
             activeBrush = brush
         } catch (e: Throwable) {
             Log.w(TAG, "Failed to open TouchHelper; falling back", e)
@@ -479,6 +504,7 @@ class BooxTouchHelperBridge : FastInkBridge {
         helper = null
         activeBrush = null
         rawContactDown = false
+        rawPausedForUi = false
         runCatching { h.setRawDrawingEnabled(false) }
         runCatching { h.closeRawDrawing() }
         if (flush) {

@@ -161,7 +161,9 @@ class StudioActivity : Activity() {
 
         overlayHost = OverlayHost(this) { visible, dismissedRect ->
             canvasView.onOverlayVisible(visible)
-            if (!visible && dismissedRect != null) {
+            if (visible) {
+                canvasView.pulseUiView(overlayHost)
+            } else if (dismissedRect != null) {
                 // Wipe only the dismissed popover's card region so zero border ghosting lingers on canvas.
                 val loc = IntArray(2)
                 canvasView.getLocationInWindow(loc)

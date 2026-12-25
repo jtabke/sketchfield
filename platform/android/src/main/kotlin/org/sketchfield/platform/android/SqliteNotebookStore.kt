@@ -15,12 +15,13 @@ import org.sketchfield.v2.ink.ProductBrush
 import java.io.File
 import java.util.UUID
 
-/** Metadata entry for the v2 Sketchbook gallery. */
+/** Metadata entry for the v2 Sketchbook gallery & directory tree. */
 data class NotebookMeta(
     val id: String,
     val title: String,
     val updatedAtMs: Long,
     val strokeCount: Int,
+    val folder: String = "",
 )
 
 /**
@@ -44,34 +45,142 @@ class SqliteNotebookStore(context: Context) {
         }
     }
 
-    fun listNotebooks(): List<NotebookMeta> {
+    fun listNotebooks(sortByName: Boolean = false): List<NotebookMeta> {
         val out = ArrayList<NotebookMeta>()
+        val order = if (sortByName) "LOWER(title) ASC, updated_ms DESC" else "updated_ms DESC"
         indexDb.query(
             "notebooks",
-            arrayOf("id", "title", "updated_ms", "stroke_count"),
+            arrayOf("id", "title", "updated_ms", "stroke_count", "folder"),
             null, null, null, null,
-            "updated_ms DESC",
+            order,
         ).use { c ->
             while (c.moveToNext()) {
-                out.add(NotebookMeta(c.getString(0), c.getString(1), c.getLong(2), c.getInt(3)))
+                out.add(NotebookMeta(c.getString(0), c.getString(1), c.getLong(2), c.getInt(3), c.getString(4) ?: ""))
             }
         }
         return out
     }
 
-    fun createNotebook(title: String): NotebookMeta {
+    fun listFolders(): List<String> {
+        val set = LinkedHashSet<String>()
+        indexDb.query("folders", arrayOf("path"), null, null, null, null, "LOWER(path) ASC").use { c ->
+            while (c.moveToNext()) {
+                val p = normalizeFolder(c.getString(0) ?: "")
+                if (p.isNotEmpty()) set.add(p)
+            }
+        }
+        indexDb.query("notebooks", arrayOf("folder"), "folder != ''", null, null, null, "LOWER(folder) ASC").use { c ->
+            while (c.moveToNext()) {
+                val p = normalizeFolder(c.getString(0) ?: "")
+                if (p.isNotEmpty()) set.add(p)
+            }
+        }
+        return set.sortedBy { it.lowercase() }
+    }
+
+    fun createFolder(path: String): String? {
+        val clean = normalizeFolder(path)
+        if (clean.isEmpty()) return null
+        indexDb.insertWithOnConflict("folders", null, ContentValues(2).apply {
+            put("path", clean)
+            put("created_ms", System.currentTimeMillis())
+        }, SQLiteDatabase.CONFLICT_IGNORE)
+        return clean
+    }
+
+    fun renameFolder(oldPath: String, newPath: String): String? {
+        val oldClean = normalizeFolder(oldPath)
+        val newClean = normalizeFolder(newPath)
+        if (oldClean.isEmpty() || newClean.isEmpty() || oldClean == newClean) return null
+        indexDb.beginTransaction()
+        try {
+            indexDb.delete("folders", "path = ?", arrayOf(oldClean))
+            indexDb.insertWithOnConflict("folders", null, ContentValues(2).apply {
+                put("path", newClean)
+                put("created_ms", System.currentTimeMillis())
+            }, SQLiteDatabase.CONFLICT_IGNORE)
+            indexDb.update("notebooks", ContentValues(1).apply {
+                put("folder", newClean)
+            }, "folder = ?", arrayOf(oldClean))
+            // Also update any nested child folders cleanly.
+            val prefix = "$oldClean/"
+            val allFolders = ArrayList<String>()
+            indexDb.query("folders", arrayOf("path"), "path LIKE ?", arrayOf("$prefix%"), null, null, null).use { c ->
+                while (c.moveToNext()) allFolders.add(c.getString(0))
+            }
+            for (child in allFolders) {
+                val renamedChild = "$newClean/${child.removePrefix(prefix)}"
+                indexDb.delete("folders", "path = ?", arrayOf(child))
+                indexDb.insertWithOnConflict("folders", null, ContentValues(2).apply {
+                    put("path", renamedChild)
+                    put("created_ms", System.currentTimeMillis())
+                }, SQLiteDatabase.CONFLICT_IGNORE)
+                indexDb.update("notebooks", ContentValues(1).apply {
+                    put("folder", renamedChild)
+                }, "folder = ?", arrayOf(child))
+            }
+            indexDb.setTransactionSuccessful()
+        } finally {
+            indexDb.endTransaction()
+        }
+        return newClean
+    }
+
+    /** Delete a folder while safely moving any sketches inside it to its parent (or root). */
+    fun deleteFolder(path: String) {
+        val clean = normalizeFolder(path)
+        if (clean.isEmpty()) return
+        val parent = clean.substringBeforeLast('/', "")
+        indexDb.beginTransaction()
+        try {
+            indexDb.delete("folders", "path = ? OR path LIKE ?", arrayOf(clean, "$clean/%"))
+            indexDb.update("notebooks", ContentValues(1).apply {
+                put("folder", parent)
+            }, "folder = ? OR folder LIKE ?", arrayOf(clean, "$clean/%"))
+            indexDb.setTransactionSuccessful()
+        } finally {
+            indexDb.endTransaction()
+        }
+    }
+
+    fun moveNotebook(id: String, folderPath: String) {
+        val clean = normalizeFolder(folderPath)
+        if (clean.isNotEmpty()) createFolder(clean)
+        indexDb.update("notebooks", ContentValues(2).apply {
+            put("folder", clean)
+            put("updated_ms", System.currentTimeMillis())
+        }, "id = ?", arrayOf(id))
+    }
+
+    fun createNotebook(title: String, folder: String = ""): NotebookMeta {
         val id = UUID.randomUUID().toString()
         val now = System.currentTimeMillis()
         val clean = title.trim().ifEmpty { "Untitled Sketch" }.take(48)
-        indexDb.insertOrThrow("notebooks", null, ContentValues(4).apply {
+        val cleanFolder = normalizeFolder(folder)
+        if (cleanFolder.isNotEmpty()) createFolder(cleanFolder)
+        indexDb.insertOrThrow("notebooks", null, ContentValues(5).apply {
             put("id", id)
             put("title", clean)
             put("updated_ms", now)
             put("stroke_count", 0)
+            put("folder", cleanFolder)
         })
         saveSnapshot(id, SceneDocument().snapshot())
-        return NotebookMeta(id, clean, now, 0)
+        return NotebookMeta(id, clean, now, 0, cleanFolder)
     }
+
+    fun duplicateNotebook(src: NotebookMeta): NotebookMeta {
+        val snap = loadDocument(src.id).snapshot()
+        val copy = createNotebook("${src.title} Copy", src.folder)
+        saveSnapshot(copy.id, snap)
+        val srcThumb = thumbnailFile(src.id)
+        if (srcThumb.exists()) {
+            runCatching { srcThumb.copyTo(thumbnailFile(copy.id), overwrite = true) }
+        }
+        return copy.copy(strokeCount = snap.objects.size)
+    }
+
+    fun thumbnailFile(id: String): File = File(File(rootDir, id), "thumb.png")
 
     fun renameNotebook(id: String, title: String) {
         val clean = title.trim().ifEmpty { return }.take(48)
@@ -205,16 +314,29 @@ class SqliteNotebookStore(context: Context) {
     }
 
     private class IndexHelper(context: Context, file: File) :
-        SQLiteOpenHelper(context, file.absolutePath, null, 1) {
+        SQLiteOpenHelper(context, file.absolutePath, null, 2) {
         override fun onConfigure(db: SQLiteDatabase) { db.enableWriteAheadLogging() }
         override fun onCreate(db: SQLiteDatabase) {
-            db.execSQL("CREATE TABLE notebooks (id TEXT PRIMARY KEY, title TEXT NOT NULL, updated_ms INTEGER NOT NULL, stroke_count INTEGER NOT NULL)")
+            db.execSQL("CREATE TABLE notebooks (id TEXT PRIMARY KEY, title TEXT NOT NULL, updated_ms INTEGER NOT NULL, stroke_count INTEGER NOT NULL, folder TEXT NOT NULL DEFAULT '')")
+            db.execSQL("CREATE TABLE folders (path TEXT PRIMARY KEY, created_ms INTEGER NOT NULL)")
         }
-        override fun onUpgrade(db: SQLiteDatabase, oldVersion: Int, newVersion: Int) = Unit
+        override fun onUpgrade(db: SQLiteDatabase, oldVersion: Int, newVersion: Int) {
+            if (oldVersion < 2) {
+                runCatching { db.execSQL("ALTER TABLE notebooks ADD COLUMN folder TEXT NOT NULL DEFAULT ''") }
+                db.execSQL("CREATE TABLE IF NOT EXISTS folders (path TEXT PRIMARY KEY, created_ms INTEGER NOT NULL)")
+            }
+        }
     }
 
     companion object {
         private const val KIND_STROKE = 1
         private const val KIND_TEXT = 2
+
+        fun normalizeFolder(raw: String): String =
+            raw.split('/')
+                .map { it.trim().take(32) }
+                .filter { it.isNotEmpty() }
+                .joinToString("/")
+                .take(96)
     }
 }

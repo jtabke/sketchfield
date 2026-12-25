@@ -470,13 +470,13 @@ class SketchCanvasView(
         fastInk.onToolStateChanged(toolState, camera, document, forceBypass = mustBypassRawInk())
     }
 
-    /** Render the current document into a crisp standalone Bitmap for PNG export. */
+    /** Render the current document into a crisp standalone Bitmap for PNG export or thumbnails. */
     fun renderExportBitmap(maxDim: Int = 2400): Bitmap {
         val snap = document.snapshot()
         val b = snap.totalBounds()?.expand(28.0) ?: camera.visibleWorldBounds(width.coerceAtLeast(800), height.coerceAtLeast(600))
-        val scale = minOf(maxDim / b.width.coerceAtLeast(1.0), maxDim / b.height.coerceAtLeast(1.0), 2.5).coerceAtLeast(0.5)
-        val outW = (b.width * scale).roundToInt().coerceIn(200, maxDim)
-        val outH = (b.height * scale).roundToInt().coerceIn(200, maxDim)
+        val scale = minOf(maxDim / b.width.coerceAtLeast(1.0), maxDim / b.height.coerceAtLeast(1.0), 2.5).coerceAtLeast(0.05)
+        val outW = (b.width * scale).roundToInt().coerceIn(80, maxDim)
+        val outH = (b.height * scale).roundToInt().coerceIn(80, maxDim)
         val bmp = Bitmap.createBitmap(outW, outH, Bitmap.Config.ARGB_8888)
         val c = Canvas(bmp)
         val expCam = Camera(left = b.left, top = b.top, scale = scale)

@@ -17,6 +17,8 @@ import android.os.Bundle
 import android.text.InputType
 import android.view.Gravity
 import android.view.View
+import android.view.inputmethod.EditorInfo
+import android.view.inputmethod.InputMethodManager
 import android.widget.EditText
 import android.widget.FrameLayout
 import android.widget.ImageButton
@@ -26,6 +28,7 @@ import android.widget.ScrollView
 import android.widget.SeekBar
 import android.widget.TextView
 import android.widget.Toast
+import java.io.FileOutputStream
 import java.io.OutputStreamWriter
 import java.util.concurrent.Executors
 import kotlin.math.PI
@@ -56,6 +59,7 @@ class StudioActivity : Activity() {
 
     private lateinit var store: SqliteNotebookStore
     private lateinit var canvasView: SketchCanvasView
+    private lateinit var directoryView: DirectoryView
     private lateinit var overlayHost: OverlayHost
     private lateinit var topBar: LinearLayout
     private lateinit var topDivider: View
@@ -65,6 +69,7 @@ class StudioActivity : Activity() {
     private lateinit var focusExitBtn: ImageButton
     private lateinit var selectionBar: LinearLayout
     private lateinit var titleButton: TextView
+    private lateinit var folderSubLabel: TextView
     private lateinit var zoomHudPill: TextView
     private lateinit var undoBtn: ImageButton
     private lateinit var redoBtn: ImageButton
@@ -87,8 +92,10 @@ class StudioActivity : Activity() {
     }
 
     private var currentNotebook: NotebookMeta? = null
+    private var directoryVisible = false
     private var focusMode = false
     private var railOnRight = false
+    private val collapsedTreeFolders = HashSet<String>()
     private val brushColors = HashMap<ProductBrush, PaletteColor>()
     private val brushScales = HashMap<ProductBrush, Float>()
     private val brushSmooth = HashMap<ProductBrush, Float>()
@@ -165,21 +172,134 @@ class StudioActivity : Activity() {
             topMargin = dp(10); marginEnd = dp(10)
         })
 
+        // Full-screen Sketchbook Directory & Folder Browser (zero window-transition flash!)
+        directoryView = DirectoryView(this, store, object : DirectoryView.Callbacks {
+            override fun onOpenNotebook(meta: NotebookMeta) {
+                if (meta.id != currentNotebook?.id) {
+                    flushSaveSync()
+                    saveThumbnailForCurrent()
+                    openNotebook(meta)
+                }
+                hideDirectory()
+            }
+            override fun onResumeCurrent() {
+                hideDirectory()
+            }
+            override fun onCreateNotebook(folder: String) {
+                val count = store.listNotebooks().size
+                showPromptOverlay("New sketch", "Product Study ${count + 1}") { name ->
+                    flushSaveSync()
+                    saveThumbnailForCurrent()
+                    val created = store.createNotebook(name, folder)
+                    openNotebook(created)
+                    overlayHost.dismiss()
+                    hideDirectory()
+                }
+            }
+            override fun onCreateFolder(parentFolder: String) {
+                val title = if (parentFolder.isEmpty()) "New folder" else "New subfolder in $parentFolder"
+                showPromptOverlay(title, "", selectAll = false) { name ->
+                    val cleanLeaf = name.replace("/", " ").trim()
+                    if (cleanLeaf.isNotEmpty()) {
+                        val fullPath = if (parentFolder.isEmpty()) cleanLeaf else "$parentFolder/$cleanLeaf"
+                        val created = store.createFolder(fullPath)
+                        overlayHost.dismiss()
+                        if (created != null) {
+                            directoryView.selectFolder(created, currentNotebook?.id)
+                            canvasView.pulseUiView(directoryView)
+                        }
+                    }
+                }
+            }
+            override fun onRenameNotebook(meta: NotebookMeta) {
+                showPromptOverlay("Rename sketch", meta.title) { newName ->
+                    store.renameNotebook(meta.id, newName)
+                    if (meta.id == currentNotebook?.id) {
+                        currentNotebook = currentNotebook?.copy(title = newName)
+                        syncTitleDisplay()
+                    }
+                    overlayHost.dismiss()
+                    directoryView.refresh(currentNotebook?.id)
+                    canvasView.pulseUiView(directoryView)
+                }
+            }
+            override fun onMoveNotebook(meta: NotebookMeta) {
+                showMoveToFolderOverlay(meta) {
+                    directoryView.refresh(currentNotebook?.id)
+                    canvasView.pulseUiView(directoryView)
+                }
+            }
+            override fun onDuplicateNotebook(meta: NotebookMeta) {
+                if (meta.id == currentNotebook?.id) {
+                    flushSaveSync()
+                    saveThumbnailForCurrent()
+                }
+                store.duplicateNotebook(meta)
+                directoryView.refresh(currentNotebook?.id)
+                canvasView.pulseUiView(directoryView)
+                Toast.makeText(this@StudioActivity, "Duplicated sketch", Toast.LENGTH_SHORT).show()
+            }
+            override fun onDeleteNotebook(meta: NotebookMeta) {
+                val deletingCurrent = meta.id == currentNotebook?.id
+                store.deleteNotebook(meta.id)
+                if (deletingCurrent) {
+                    val remaining = store.listNotebooks()
+                    val next = remaining.firstOrNull() ?: store.createNotebook("Product Sketch 1")
+                    openNotebook(next)
+                }
+                directoryView.refresh(currentNotebook?.id)
+                canvasView.pulseUiView(directoryView)
+            }
+            override fun onRenameFolder(folderPath: String) {
+                showPromptOverlay("Rename folder", folderPath) { newPath ->
+                    val renamed = store.renameFolder(folderPath, newPath)
+                    if (renamed != null) {
+                        syncCurrentNotebookFromStore()
+                        overlayHost.dismiss()
+                        directoryView.selectFolder(renamed, currentNotebook?.id)
+                        canvasView.pulseUiView(directoryView)
+                    }
+                }
+            }
+            override fun onDeleteFolder(folderPath: String) {
+                store.deleteFolder(folderPath)
+                syncCurrentNotebookFromStore()
+                directoryView.selectFolder(DirectoryView.FILTER_ALL, currentNotebook?.id)
+                canvasView.pulseUiView(directoryView)
+                Toast.makeText(this@StudioActivity, "Folder removed · sketches kept", Toast.LENGTH_SHORT).show()
+            }
+            override fun onPulseView(view: View) {
+                canvasView.pulseUiView(view)
+            }
+        }).apply {
+            visibility = View.GONE
+            onSketchActionsRequested = { meta -> showDirectorySketchActionsOverlay(meta) }
+            onFolderActionsRequested = { path -> showDirectoryFolderActionsOverlay(path) }
+        }
+        root.addView(directoryView, FrameLayout.LayoutParams(-1, -1))
+
         overlayHost = OverlayHost(this) { visible, dismissedRect ->
-            if (visible) canvasView.cancelTransientGestures()
-            canvasView.onOverlayVisible(visible)
+            if (!visible) hideKeyboard()
             if (visible) {
+                canvasView.cancelTransientGestures()
+                canvasView.onOverlayVisible(true)
                 canvasView.pulseUiView(overlayHost)
-            } else if (dismissedRect != null) {
-                // Wipe only the dismissed popover's card region so zero border ghosting lingers on canvas.
-                val loc = IntArray(2)
-                canvasView.getLocationInWindow(loc)
-                val local = android.graphics.Rect(
-                    dismissedRect.left - loc[0], dismissedRect.top - loc[1],
-                    dismissedRect.right - loc[0], dismissedRect.bottom - loc[1],
-                )
-                if (local.intersect(0, 0, canvasView.width, canvasView.height)) {
-                    canvasView.settleRegion(local)
+            } else if (directoryVisible) {
+                // Keep BOOX raw-ink paused while DirectoryView covers the canvas!
+                canvasView.pulseUiView(directoryView)
+            } else {
+                canvasView.onOverlayVisible(false)
+                if (dismissedRect != null) {
+                    // Wipe only the dismissed popover's card region so zero border ghosting lingers on canvas.
+                    val loc = IntArray(2)
+                    canvasView.getLocationInWindow(loc)
+                    val local = android.graphics.Rect(
+                        dismissedRect.left - loc[0], dismissedRect.top - loc[1],
+                        dismissedRect.right - loc[0], dismissedRect.bottom - loc[1],
+                    )
+                    if (local.intersect(0, 0, canvasView.width, canvasView.height)) {
+                        canvasView.settleRegion(local)
+                    }
                 }
             }
         }
@@ -190,6 +310,7 @@ class StudioActivity : Activity() {
         canvasView.configureFastUiChrome(topBar)
         canvasView.configureFastUiChrome(leftRail)
         canvasView.configureFastUiChrome(selectionBar)
+        canvasView.configureFastUiChrome(directoryView)
         canvasView.configureFastUiChrome(overlayHost)
         syncChromeInsets()
 
@@ -241,10 +362,14 @@ class StudioActivity : Activity() {
     @Deprecated("Deprecated in Java")
     override fun onBackPressed() {
         if (overlayHost.dismiss()) return
+        if (directoryVisible) {
+            @Suppress("DEPRECATION")
+            super.onBackPressed()
+            return
+        }
         if (focusMode) { toggleFocusMode(false); return }
         if (canvasView.hasSelection) { canvasView.clearSelection(); return }
-        @Suppress("DEPRECATION")
-        super.onBackPressed()
+        showDirectory()
     }
 
     override fun onDestroy() {
@@ -275,20 +400,41 @@ class StudioActivity : Activity() {
         setBackgroundColor(getColor(R.color.editor_paper))
         setPadding(dp(8), dp(2), dp(6), dp(2))
 
-        val notebooksIcon = iconActionButton(R.drawable.ic_folder, "Notebooks") { showNotebooksOverlay() }
-        addView(notebooksIcon, LinearLayout.LayoutParams(dp(42), dp(42)))
+        val backToDirBtn = iconActionButton(R.drawable.ic_back, "Back to directory") { showDirectory() }
+        addView(backToDirBtn, LinearLayout.LayoutParams(dp(40), dp(42)))
 
+        val folderTreeBtn = iconActionButton(R.drawable.ic_folder, "Folder tree & quick switch") { showQuickFolderTreeOverlay() }
+        addView(folderTreeBtn, LinearLayout.LayoutParams(dp(40), dp(42)))
+
+        // Tapping the canvas name immediately opens the Rename dialog with soft keyboard ready.
+        val titleWrap = LinearLayout(this@StudioActivity).apply {
+            orientation = LinearLayout.VERTICAL
+            gravity = Gravity.CENTER_VERTICAL
+            setBackgroundResource(R.drawable.editor_action_background)
+            setPadding(dp(6), dp(2), dp(8), dp(2))
+            isClickable = true
+            contentDescription = "Tap to rename sketch"
+            setOnClickListener { renameCurrentNotebook() }
+        }
         titleButton = TextView(this@StudioActivity).apply {
             text = "Sketch"
-            textSize = 15.5f
+            textSize = 15f
             setTextColor(getColor(R.color.editor_ink))
             typeface = Typeface.DEFAULT_BOLD
             maxLines = 1
             ellipsize = android.text.TextUtils.TruncateAt.END
-            setPadding(dp(4), dp(6), dp(10), dp(6))
-            setOnClickListener { showNotebooksOverlay() }
         }
-        addView(titleButton, LinearLayout.LayoutParams(0, -2, 1f))
+        folderSubLabel = TextView(this@StudioActivity).apply {
+            text = ""
+            textSize = 10.5f
+            setTextColor(getColor(R.color.editor_disabled))
+            maxLines = 1
+            ellipsize = android.text.TextUtils.TruncateAt.END
+            visibility = View.GONE
+        }
+        titleWrap.addView(titleButton, LinearLayout.LayoutParams(-1, -2))
+        titleWrap.addView(folderSubLabel, LinearLayout.LayoutParams(-1, -2))
+        addView(titleWrap, LinearLayout.LayoutParams(0, dp(42), 1f).apply { marginEnd = dp(4) })
 
         // Compact Zoom + Rotation HUD pill (tap toggles 100% / Fit to sketch)
         zoomHudPill = TextView(this@StudioActivity).apply {
@@ -1226,80 +1372,516 @@ class StudioActivity : Activity() {
         overlayHost.showCard(box, gravity = Gravity.END or Gravity.TOP, maxWidthDp = 280, marginTopDp = 54, marginEndDp = 10)
     }
 
-    private fun showNotebooksOverlay() {
+    private fun showDirectory() {
         flushSaveSync()
-        val list = store.listNotebooks()
+        saveThumbnailForCurrent()
+        overlayHost.dismiss()
+        if (canvasView.hasSelection) canvasView.clearSelection()
+        canvasView.cancelTransientGestures()
+        directoryVisible = true
+        canvasView.onOverlayVisible(true)
+        directoryView.refresh(currentNotebook?.id)
+        directoryView.visibility = View.VISIBLE
+        directoryView.bringToFront()
+        overlayHost.bringToFront()
+        canvasView.pulseUiView(directoryView)
+    }
+
+    private fun hideDirectory() {
+        if (!directoryVisible) return
+        directoryVisible = false
+        directoryView.visibility = View.GONE
+        canvasView.onOverlayVisible(false)
+        canvasView.settleRegion(null)
+    }
+
+    private fun renameCurrentNotebook() {
+        val cur = currentNotebook ?: return
+        showPromptOverlay("Rename sketch", cur.title) { newName ->
+            store.renameNotebook(cur.id, newName)
+            currentNotebook = cur.copy(title = newName)
+            syncTitleDisplay()
+            overlayHost.dismiss()
+        }
+    }
+
+    private fun syncTitleDisplay() {
+        val meta = currentNotebook
+        titleButton.text = meta?.title ?: "Sketch"
+        val folder = meta?.folder.orEmpty()
+        if (folder.isNotEmpty()) {
+            folderSubLabel.text = folder
+            folderSubLabel.visibility = View.VISIBLE
+        } else {
+            folderSubLabel.text = ""
+            folderSubLabel.visibility = View.GONE
+        }
+    }
+
+    private fun syncCurrentNotebookFromStore() {
+        val curId = currentNotebook?.id ?: return
+        val fresh = store.listNotebooks().firstOrNull { it.id == curId }
+        if (fresh != null) {
+            currentNotebook = fresh
+            syncTitleDisplay()
+        }
+    }
+
+    private fun saveThumbnailForCurrent() {
+        val id = currentNotebook?.id ?: return
+        val thumbFile = store.thumbnailFile(id)
+        if (canvasView.document.objects.isEmpty()) {
+            runCatching { if (thumbFile.exists()) thumbFile.delete() }
+            return
+        }
+        runCatching {
+            val bmp = canvasView.renderExportBitmap(maxDim = 360)
+            try {
+                thumbFile.parentFile?.mkdirs()
+                FileOutputStream(thumbFile).use { out ->
+                    bmp.compress(Bitmap.CompressFormat.PNG, 92, out)
+                }
+            } finally {
+                bmp.recycle()
+            }
+        }
+    }
+
+    private fun showQuickFolderTreeOverlay() {
+        flushSaveSync()
+        val cur = currentNotebook
+        val allNotebooks = store.listNotebooks()
+        val folders = store.listFolders()
+
         val box = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
             setPadding(dp(14), dp(12), dp(14), dp(12))
         }
-        val header = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER_VERTICAL }
-        header.addView(sheetTitle("Sketchbook"), LinearLayout.LayoutParams(0, -2, 1f))
-        header.addView(chipButton("+ New sketch") {
-            showPromptOverlay("New sketch", "Product Study ${list.size + 1}") { name ->
-                openNotebook(store.createNotebook(name))
+
+        // Header with 1-tap Full Directory jump
+        val header = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+        }
+        header.addView(sheetTitle("Folders & Files"), LinearLayout.LayoutParams(0, -2, 1f))
+        header.addView(chipButton("All Sketches →") {
+            overlayHost.dismiss()
+            showDirectory()
+        }.apply { typeface = Typeface.DEFAULT_BOLD }, LinearLayout.LayoutParams(-2, dp(34)))
+        box.addView(header, LinearLayout.LayoutParams(-1, -2).apply { bottomMargin = dp(8) })
+
+        // Current sketch location & quick actions row
+        if (cur != null) {
+            val locRow = LinearLayout(this).apply {
+                orientation = LinearLayout.HORIZONTAL
+                gravity = Gravity.CENTER_VERTICAL
+                setBackgroundResource(R.drawable.editor_pill_background)
+                setPadding(dp(10), dp(6), dp(6), dp(6))
+            }
+            locRow.addView(TextView(this).apply {
+                text = if (cur.folder.isEmpty()) "Current: Unfiled" else "In: ${cur.folder}"
+                textSize = 12.5f
+                typeface = Typeface.DEFAULT_BOLD
+                setTextColor(getColor(R.color.editor_ink))
+                maxLines = 1
+                ellipsize = android.text.TextUtils.TruncateAt.END
+            }, LinearLayout.LayoutParams(0, -2, 1f))
+            locRow.addView(chipButton("Move…") {
+                showMoveToFolderOverlay(cur) { showQuickFolderTreeOverlay() }
+            }.apply { textSize = 12f }, LinearLayout.LayoutParams(-2, dp(30)))
+            box.addView(locRow, LinearLayout.LayoutParams(-1, -2).apply { bottomMargin = dp(8) })
+        }
+
+        // Quick create actions
+        val createRow = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
+        createRow.addView(chipButton("+ New sketch") {
+            val targetFolder = cur?.folder.orEmpty()
+            showPromptOverlay("New sketch", "Product Study ${allNotebooks.size + 1}") { name ->
+                saveThumbnailForCurrent()
+                openNotebook(store.createNotebook(name, targetFolder))
                 overlayHost.dismiss()
             }
-        }.apply { typeface = Typeface.DEFAULT_BOLD })
-        box.addView(header, LinearLayout.LayoutParams(-1, -2).apply { bottomMargin = dp(10) })
+        }.apply { typeface = Typeface.DEFAULT_BOLD }, LinearLayout.LayoutParams(0, dp(36), 1f).apply { marginEnd = dp(6) })
+        createRow.addView(chipButton("+ New folder") {
+            showPromptOverlay("New folder", "", selectAll = false) { name ->
+                val created = store.createFolder(name)
+                if (created != null) {
+                    collapsedTreeFolders.remove(created)
+                    showQuickFolderTreeOverlay()
+                }
+            }
+        }, LinearLayout.LayoutParams(0, dp(36), 1f))
+        box.addView(createRow, LinearLayout.LayoutParams(-1, -2).apply { bottomMargin = dp(10) })
 
-        for (nb in list) {
+        fun addSketchTreeRow(nb: NotebookMeta, indentDp: Int) {
             val active = nb.id == currentNotebook?.id
             val row = LinearLayout(this).apply {
                 orientation = LinearLayout.HORIZONTAL
                 gravity = Gravity.CENTER_VERTICAL
                 setBackgroundResource(R.drawable.editor_pill_background)
                 markActive(active)
-                setPadding(dp(12), dp(8), dp(6), dp(8))
-                setOnClickListener { openNotebook(nb); overlayHost.dismiss() }
+                setPadding(dp(10 + indentDp), dp(5), dp(4), dp(5))
+                setOnClickListener {
+                    if (!active) {
+                        saveThumbnailForCurrent()
+                        openNotebook(nb)
+                    }
+                    overlayHost.dismiss()
+                }
             }
-            row.addView(TextView(this).apply {
-                text = "${nb.title}  (${nb.strokeCount})"
-                textSize = 14f
+            val labelCol = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
+            labelCol.addView(TextView(this).apply {
+                text = nb.title
+                textSize = 13.5f
                 typeface = if (active) Typeface.DEFAULT_BOLD else Typeface.DEFAULT
                 setTextColor(getColor(R.color.editor_ink))
-            }, LinearLayout.LayoutParams(0, -2, 1f))
+                maxLines = 1
+                ellipsize = android.text.TextUtils.TruncateAt.END
+            })
+            labelCol.addView(TextView(this).apply {
+                text = if (nb.strokeCount == 1) "1 stroke" else "${nb.strokeCount} strokes"
+                textSize = 10.5f
+                setTextColor(getColor(R.color.editor_disabled))
+            })
+            row.addView(labelCol, LinearLayout.LayoutParams(0, -2, 1f))
+            row.addView(iconActionButton(R.drawable.ic_folder, "Move to folder") {
+                showMoveToFolderOverlay(nb) { showQuickFolderTreeOverlay() }
+            }, LinearLayout.LayoutParams(dp(34), dp(34)))
             row.addView(iconActionButton(R.drawable.ic_edit, "Rename") {
                 showPromptOverlay("Rename sketch", nb.title) { newName ->
                     store.renameNotebook(nb.id, newName)
-                    if (active) { currentNotebook = nb.copy(title = newName); titleButton.text = newName }
-                    showNotebooksOverlay()
+                    if (active) {
+                        currentNotebook = nb.copy(title = newName)
+                        syncTitleDisplay()
+                    }
+                    showQuickFolderTreeOverlay()
                 }
-            }, LinearLayout.LayoutParams(dp(36), dp(36)))
-            if (list.size > 1) {
-                row.addView(iconActionButton(R.drawable.ic_trash, "Delete") {
-                    store.deleteNotebook(nb.id)
-                    if (active) openLastOrCreateNotebook()
-                    showNotebooksOverlay()
-                }, LinearLayout.LayoutParams(dp(36), dp(36)))
-            }
-            box.addView(row, LinearLayout.LayoutParams(-1, -2).apply { bottomMargin = dp(6) })
+            }, LinearLayout.LayoutParams(dp(34), dp(34)))
+            box.addView(row, LinearLayout.LayoutParams(-1, -2).apply { bottomMargin = dp(5) })
         }
-        overlayHost.showCard(box, gravity = Gravity.START or Gravity.TOP, maxWidthDp = 360, marginStartDp = 10, marginTopDp = 54)
+
+        // Folder tree sections (each folder + its sketches)
+        for (folder in folders) {
+            val parts = folder.split('/')
+            val depth = (parts.size - 1).coerceAtMost(3)
+            val items = allNotebooks.filter { it.folder == folder }
+            val collapsed = folder in collapsedTreeFolders
+
+            val folderRow = LinearLayout(this).apply {
+                orientation = LinearLayout.HORIZONTAL
+                gravity = Gravity.CENTER_VERTICAL
+                setPadding(dp(4 + depth * 12), dp(4), dp(2), dp(4))
+                isClickable = true
+                setOnClickListener {
+                    if (collapsed) collapsedTreeFolders.remove(folder) else collapsedTreeFolders.add(folder)
+                    showQuickFolderTreeOverlay()
+                }
+            }
+            folderRow.addView(TextView(this).apply {
+                text = if (collapsed) "▸" else "▾"
+                textSize = 12f
+                setTextColor(getColor(R.color.editor_disabled))
+                setPadding(0, 0, dp(5), 0)
+            })
+            folderRow.addView(ImageView(this).apply {
+                setImageResource(R.drawable.ic_folder)
+                setColorFilter(getColor(R.color.editor_ink))
+                scaleType = ImageView.ScaleType.CENTER_INSIDE
+            }, LinearLayout.LayoutParams(dp(16), dp(16)).apply { marginEnd = dp(6) })
+            folderRow.addView(TextView(this).apply {
+                text = "${parts.last()} (${items.size})"
+                textSize = 13f
+                typeface = Typeface.DEFAULT_BOLD
+                setTextColor(getColor(R.color.editor_ink))
+                maxLines = 1
+                ellipsize = android.text.TextUtils.TruncateAt.END
+            }, LinearLayout.LayoutParams(0, -2, 1f))
+            folderRow.addView(iconActionButton(R.drawable.ic_add, "New sketch in $folder") {
+                showPromptOverlay("New sketch in ${parts.last()}", "Product Study ${allNotebooks.size + 1}") { name ->
+                    saveThumbnailForCurrent()
+                    openNotebook(store.createNotebook(name, folder))
+                    overlayHost.dismiss()
+                }
+            }, LinearLayout.LayoutParams(dp(30), dp(30)))
+            folderRow.addView(iconActionButton(R.drawable.ic_more, "Folder actions") {
+                showQuickFolderActionsOverlay(folder)
+            }, LinearLayout.LayoutParams(dp(30), dp(30)))
+            box.addView(folderRow, LinearLayout.LayoutParams(-1, -2).apply { topMargin = dp(2); bottomMargin = dp(3) })
+
+            if (!collapsed) {
+                for (nb in items) addSketchTreeRow(nb, indentDp = 12 + depth * 10)
+            }
+        }
+
+        // Unfiled sketches
+        val unfiled = allNotebooks.filter { it.folder.isEmpty() }
+        if (unfiled.isNotEmpty() || folders.isEmpty()) {
+            box.addView(sectionHint("Unfiled (${unfiled.size})"))
+            for (nb in unfiled) addSketchTreeRow(nb, indentDp = 0)
+        }
+
+        overlayHost.showCard(box, gravity = Gravity.START or Gravity.TOP, maxWidthDp = 390, marginStartDp = 10, marginTopDp = 54)
     }
 
-    private fun showPromptOverlay(title: String, initial: String, onAccept: (String) -> Unit) {
+    private fun showQuickFolderActionsOverlay(folderPath: String) {
+        val box = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(dp(14), dp(12), dp(14), dp(12))
+        }
+        val header = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER_VERTICAL }
+        header.addView(iconActionButton(R.drawable.ic_back, "Back") { showQuickFolderTreeOverlay() }, LinearLayout.LayoutParams(dp(36), dp(36)).apply { marginEnd = dp(6) })
+        header.addView(sheetTitle(folderPath), LinearLayout.LayoutParams(0, -2, 1f))
+        box.addView(header, LinearLayout.LayoutParams(-1, -2).apply { bottomMargin = dp(8) })
+
+        fun item(label: String, onClick: () -> Unit) {
+            box.addView(chipButton(label) { onClick() }.apply {
+                gravity = Gravity.START or Gravity.CENTER_VERTICAL
+                setPadding(dp(14), dp(8), dp(14), dp(8))
+            }, LinearLayout.LayoutParams(-1, dp(42)).apply { bottomMargin = dp(6) })
+        }
+        item("Open in Full Directory") {
+            overlayHost.dismiss()
+            directoryView.selectFolder(folderPath, currentNotebook?.id)
+            showDirectory()
+        }
+        item("New subfolder") {
+            showPromptOverlay("Subfolder in $folderPath", "", selectAll = false) { leaf ->
+                val clean = leaf.replace("/", " ").trim()
+                if (clean.isNotEmpty()) store.createFolder("$folderPath/$clean")
+                showQuickFolderTreeOverlay()
+            }
+        }
+        item("Rename folder") {
+            showPromptOverlay("Rename folder", folderPath) { next ->
+                store.renameFolder(folderPath, next)
+                syncCurrentNotebookFromStore()
+                showQuickFolderTreeOverlay()
+            }
+        }
+        item("Delete folder (keep sketches)") {
+            store.deleteFolder(folderPath)
+            syncCurrentNotebookFromStore()
+            Toast.makeText(this, "Folder removed · sketches kept", Toast.LENGTH_SHORT).show()
+            showQuickFolderTreeOverlay()
+        }
+        overlayHost.showCard(box, gravity = Gravity.START or Gravity.TOP, maxWidthDp = 310, marginStartDp = 10, marginTopDp = 54)
+    }
+
+    private fun showMoveToFolderOverlay(meta: NotebookMeta, onMoved: () -> Unit) {
+        val folders = store.listFolders()
+        val box = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(dp(14), dp(12), dp(14), dp(12))
+        }
+        box.addView(sheetTitle("Move “${meta.title}”"))
+        box.addView(sectionHint("Choose destination folder"))
+
+        fun applyMove(dest: String) {
+            store.moveNotebook(meta.id, dest)
+            if (meta.id == currentNotebook?.id) {
+                currentNotebook = currentNotebook?.copy(folder = dest)
+                syncTitleDisplay()
+            }
+            overlayHost.dismiss()
+            onMoved()
+        }
+
+        box.addView(chipButton("Unfiled (Root)") { applyMove("") }.apply {
+            markActive(meta.folder.isEmpty())
+            gravity = Gravity.START or Gravity.CENTER_VERTICAL
+            setPadding(dp(14), dp(8), dp(14), dp(8))
+        }, LinearLayout.LayoutParams(-1, dp(42)).apply { bottomMargin = dp(6) })
+
+        for (folder in folders) {
+            box.addView(chipButton(folder) { applyMove(folder) }.apply {
+                markActive(meta.folder == folder)
+                gravity = Gravity.START or Gravity.CENTER_VERTICAL
+                setPadding(dp(14), dp(8), dp(14), dp(8))
+            }, LinearLayout.LayoutParams(-1, dp(42)).apply { bottomMargin = dp(6) })
+        }
+
+        box.addView(chipButton("+ New folder & move here") {
+            showPromptOverlay("New folder", "", selectAll = false) { name ->
+                val created = store.createFolder(name)
+                if (created != null) applyMove(created)
+            }
+        }.apply { typeface = Typeface.DEFAULT_BOLD }, LinearLayout.LayoutParams(-1, dp(42)).apply { topMargin = dp(4) })
+
+        overlayHost.showCard(box, gravity = Gravity.CENTER, maxWidthDp = 340)
+    }
+
+    private fun showDirectorySketchActionsOverlay(meta: NotebookMeta) {
+        val box = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(dp(14), dp(12), dp(14), dp(12))
+        }
+        box.addView(sheetTitle(meta.title))
+        box.addView(sectionHint(if (meta.folder.isEmpty()) "Unfiled" else meta.folder))
+
+        fun item(label: String, onClick: () -> Unit) {
+            box.addView(chipButton(label) { onClick() }.apply {
+                gravity = Gravity.START or Gravity.CENTER_VERTICAL
+                setPadding(dp(14), dp(8), dp(14), dp(8))
+            }, LinearLayout.LayoutParams(-1, dp(42)).apply { bottomMargin = dp(6) })
+        }
+        item("Open canvas") {
+            overlayHost.dismiss()
+            if (meta.id != currentNotebook?.id) {
+                flushSaveSync()
+                saveThumbnailForCurrent()
+                openNotebook(meta)
+            }
+            hideDirectory()
+        }
+        item("Rename sketch") {
+            showPromptOverlay("Rename sketch", meta.title) { newName ->
+                store.renameNotebook(meta.id, newName)
+                if (meta.id == currentNotebook?.id) {
+                    currentNotebook = currentNotebook?.copy(title = newName)
+                    syncTitleDisplay()
+                }
+                overlayHost.dismiss()
+                directoryView.refresh(currentNotebook?.id)
+            }
+        }
+        item("Move to folder…") {
+            showMoveToFolderOverlay(meta) {
+                directoryView.refresh(currentNotebook?.id)
+            }
+        }
+        item("Duplicate") {
+            overlayHost.dismiss()
+            if (meta.id == currentNotebook?.id) {
+                flushSaveSync()
+                saveThumbnailForCurrent()
+            }
+            store.duplicateNotebook(meta)
+            directoryView.refresh(currentNotebook?.id)
+            Toast.makeText(this, "Duplicated sketch", Toast.LENGTH_SHORT).show()
+        }
+        item("Delete sketch") {
+            overlayHost.dismiss()
+            val deletingCurrent = meta.id == currentNotebook?.id
+            store.deleteNotebook(meta.id)
+            if (deletingCurrent) {
+                val remaining = store.listNotebooks()
+                val next = remaining.firstOrNull() ?: store.createNotebook("Product Sketch 1")
+                openNotebook(next)
+            }
+            directoryView.refresh(currentNotebook?.id)
+        }
+        overlayHost.showCard(box, gravity = Gravity.CENTER, maxWidthDp = 310)
+    }
+
+    private fun showDirectoryFolderActionsOverlay(folderPath: String) {
+        val box = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(dp(14), dp(12), dp(14), dp(12))
+        }
+        box.addView(sheetTitle(folderPath))
+        fun item(label: String, onClick: () -> Unit) {
+            box.addView(chipButton(label) { onClick() }.apply {
+                gravity = Gravity.START or Gravity.CENTER_VERTICAL
+                setPadding(dp(14), dp(8), dp(14), dp(8))
+            }, LinearLayout.LayoutParams(-1, dp(42)).apply { bottomMargin = dp(6) })
+        }
+        item("+ New sketch in folder") {
+            val count = store.listNotebooks().size
+            showPromptOverlay("New sketch", "Product Study ${count + 1}") { name ->
+                flushSaveSync()
+                saveThumbnailForCurrent()
+                val created = store.createNotebook(name, folderPath)
+                openNotebook(created)
+                overlayHost.dismiss()
+                hideDirectory()
+            }
+        }
+        item("+ New subfolder") {
+            showPromptOverlay("Subfolder in $folderPath", "", selectAll = false) { leaf ->
+                val clean = leaf.replace("/", " ").trim()
+                if (clean.isNotEmpty()) {
+                    val created = store.createFolder("$folderPath/$clean")
+                    overlayHost.dismiss()
+                    if (created != null) directoryView.selectFolder(created, currentNotebook?.id)
+                }
+            }
+        }
+        item("Rename folder") {
+            showPromptOverlay("Rename folder", folderPath) { next ->
+                val renamed = store.renameFolder(folderPath, next)
+                if (renamed != null) {
+                    syncCurrentNotebookFromStore()
+                    overlayHost.dismiss()
+                    directoryView.selectFolder(renamed, currentNotebook?.id)
+                }
+            }
+        }
+        item("Delete folder (keep sketches)") {
+            overlayHost.dismiss()
+            store.deleteFolder(folderPath)
+            syncCurrentNotebookFromStore()
+            directoryView.selectFolder(DirectoryView.FILTER_ALL, currentNotebook?.id)
+            Toast.makeText(this, "Folder removed · sketches kept", Toast.LENGTH_SHORT).show()
+        }
+        overlayHost.showCard(box, gravity = Gravity.CENTER, maxWidthDp = 310)
+    }
+
+    private fun hideKeyboard() {
+        val imm = getSystemService(Context.INPUT_METHOD_SERVICE) as? InputMethodManager ?: return
+        val token = currentFocus?.windowToken ?: window.decorView.windowToken
+        imm.hideSoftInputFromWindow(token, 0)
+    }
+
+    private fun showPromptOverlay(
+        title: String,
+        initial: String,
+        autoShowKeyboard: Boolean = true,
+        selectAll: Boolean = true,
+        onAccept: (String) -> Unit,
+    ) {
         val box = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
             setPadding(dp(16), dp(14), dp(16), dp(14))
         }
         box.addView(sheetTitle(title))
-        val input = EditText(this).apply {
-            setText(initial); setSelection(initial.length)
-            inputType = InputType.TYPE_CLASS_TEXT
+        lateinit var input: EditText
+        fun submit() {
+            val clean = input.text.toString().trim()
+            if (clean.isNotEmpty()) {
+                hideKeyboard()
+                onAccept(clean)
+            }
+        }
+        input = EditText(this).apply {
+            setText(initial)
+            inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_FLAG_CAP_SENTENCES
+            imeOptions = EditorInfo.IME_ACTION_DONE
+            isSingleLine = true
             setTextColor(getColor(R.color.editor_ink))
             setBackgroundResource(R.drawable.eink_input_background)
             setPadding(dp(12), dp(8), dp(12), dp(8))
+            setOnEditorActionListener { _, actionId, _ ->
+                if (actionId == EditorInfo.IME_ACTION_DONE || actionId == EditorInfo.IME_ACTION_GO) {
+                    submit()
+                    true
+                } else false
+            }
         }
         box.addView(input, LinearLayout.LayoutParams(-1, dp(44)).apply { topMargin = dp(8); bottomMargin = dp(12) })
         val row = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
-        row.addView(chipButton("Cancel") { overlayHost.dismiss() }, LinearLayout.LayoutParams(0, dp(42), 1f).apply { marginEnd = dp(8) })
-        row.addView(chipButton("Save") {
-            val clean = input.text.toString().trim()
-            if (clean.isNotEmpty()) onAccept(clean)
-        }.apply { typeface = Typeface.DEFAULT_BOLD }, LinearLayout.LayoutParams(0, dp(42), 1f))
+        row.addView(chipButton("Cancel") { hideKeyboard(); overlayHost.dismiss() }, LinearLayout.LayoutParams(0, dp(42), 1f).apply { marginEnd = dp(8) })
+        row.addView(chipButton("Save") { submit() }.apply { typeface = Typeface.DEFAULT_BOLD }, LinearLayout.LayoutParams(0, dp(42), 1f))
         box.addView(row, LinearLayout.LayoutParams(-1, -2))
-        overlayHost.showCard(box, gravity = Gravity.CENTER, maxWidthDp = 320)
+        overlayHost.showCard(box, gravity = Gravity.CENTER, maxWidthDp = 340)
+
+        if (autoShowKeyboard) {
+            input.post {
+                input.requestFocus()
+                if (selectAll && initial.isNotEmpty()) input.selectAll() else input.setSelection(input.text.length)
+                val imm = getSystemService(Context.INPUT_METHOD_SERVICE) as? InputMethodManager
+                imm?.showSoftInput(input, InputMethodManager.SHOW_IMPLICIT)
+            }
+        }
     }
 
     // ── Export & Persistence ──────────────────────────────────────────────────
@@ -1350,7 +1932,7 @@ class StudioActivity : Activity() {
     private fun openNotebook(meta: NotebookMeta) {
         currentNotebook = meta
         prefs.edit().putString("last_notebook_id", meta.id).apply()
-        titleButton.text = meta.title
+        syncTitleDisplay()
         canvasView.document = store.loadDocument(meta.id)
         canvasView.fitToContent()
         syncHeaderButtons()

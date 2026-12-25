@@ -162,8 +162,10 @@ class SketchCanvasView(
     private var navLastDist = 1.0
     private var navLastAngle = 0.0
     private var navAccumAngle = 0.0
+    private var navRawAngleRad = 0.0
     private var navRotationUnlocked = false
     private var navStartCam: Camera? = null
+    private var navRenderedCam: Camera? = null
     // Unified 30 Hz (32 ms) E Ink frame pacer for ALL continuous canvas gestures (Pan/Zoom/Spin,
     // Marker/White/WYSIWYG drawing, Shape, Lasso, Selection drag, Floating Ruler, Symmetry handle)
     // so frames NEVER outrun BOOX's physical EPD refresh queue and cause trailing "momentum"!
@@ -723,7 +725,9 @@ class SketchCanvasView(
                     navLastDist = hypot(x1 - x0, y1 - y0).coerceAtLeast(1.0)
                     navLastAngle = atan2(y1 - y0, x1 - x0)
                     navAccumAngle = 0.0
+                    navRawAngleRad = camera.angleRad
                     navRotationUnlocked = abs(camera.angleRad) > 0.01
+                    navRenderedCam = null
                 }
             }
             MotionEvent.ACTION_MOVE -> {
@@ -750,18 +754,28 @@ class SketchCanvasView(
                             beginNav()
                         }
                         if (navActive) {
-                            camera.panScreen(cx - navLastCx, cy - navLastCy)
-                            val factor = (dist / navLastDist).coerceIn(0.5, 2.0)
-                            val appliedRot = if (rotationLocked) 0.0 else {
-                                navAccumAngle += dAng
-                                if (!navRotationUnlocked && abs(navAccumAngle) > Math.toRadians(6.0)) {
-                                    navRotationUnlocked = true
+                            if (dist >= 32.0 * d) {
+                                camera.panScreen(cx - navLastCx, cy - navLastCy)
+                                val factor = (dist / navLastDist).coerceIn(0.5, 2.0)
+                                val appliedRot = if (rotationLocked) 0.0 else {
+                                    navAccumAngle += dAng
+                                    if (!navRotationUnlocked && abs(navAccumAngle) > Math.toRadians(4.0)) {
+                                        navRotationUnlocked = true
+                                        navRawAngleRad = camera.angleRad
+                                    }
+                                    if (navRotationUnlocked) {
+                                        navRawAngleRad += dAng
+                                        val q = (navRawAngleRad / (PI * 0.5)).roundToInt() * (PI * 0.5)
+                                        val snapped = if (abs(navRawAngleRad - q) < Math.toRadians(3.0)) q else navRawAngleRad
+                                        val target = if (abs(snapped) < 1e-4) 0.0 else snapped
+                                        target - camera.angleRad
+                                    } else 0.0
                                 }
-                                if (navRotationUnlocked) dAng else 0.0
+                                camera.zoomAround(cx, cy, factor, appliedRot)
+                                if (abs(camera.angleRad) < 1e-4) camera.angleRad = 0.0
+                                scheduleInteractiveRedraw(null)
                             }
-                            camera.zoomAround(cx, cy, factor, appliedRot)
                             navLastCx = cx; navLastCy = cy; navLastDist = dist; navLastAngle = ang
-                            scheduleInteractiveRedraw(null)
                         }
                     }
                 }
@@ -831,13 +845,27 @@ class SketchCanvasView(
         navP0Id = MotionEvent.INVALID_POINTER_ID
         navP1Id = MotionEvent.INVALID_POINTER_ID
         navStartCam = null
-        // Magnetic snap to 0/90/180/270 deg when within ±6 deg.
-        if (!rotationLocked && abs(camera.angleRad) > 1e-4) {
-            val q = (camera.angleRad / (PI * 0.5)).roundToInt() * (PI * 0.5)
-            if (abs(camera.angleRad - q) < Math.toRadians(6.0)) {
-                val cx = width * 0.5; val cy = height * 0.5
-                camera.zoomAround(cx, cy, 1.0, q - camera.angleRad)
-                if (abs(camera.angleRad) < 1e-4) camera.angleRad = 0.0
+        // Cardinal 0/90/180/270 deg magnetic snap happens live during ACTION_MOVE (never on lift).
+        // If the unrendered tail delta in the final <32 ms of finger lift is tiny capacitive
+        // pad-roll jitter, lock onto the exact last rendered frame so the canvas NEVER shifts
+        // after you let go.
+        val lastDrawn = navRenderedCam
+        navRenderedCam = null
+        if (lastDrawn != null && width > 0 && height > 0) {
+            val cx = width * 0.5; val cy = height * 0.5
+            val oldWx = lastDrawn.worldX(cx, cy); val oldWy = lastDrawn.worldY(cx, cy)
+            val shiftPx = hypot(
+                (camera.screenX(oldWx, oldWy) - cx).toDouble(),
+                (camera.screenY(oldWx, oldWy) - cy).toDouble(),
+            )
+            val scaleRatio = abs(camera.scale / lastDrawn.scale - 1.0)
+            val angleDelta = abs(camera.angleRad - lastDrawn.angleRad)
+            val d = resources.displayMetrics.density
+            if (shiftPx < 8.0 * d && scaleRatio < 0.02 && angleDelta < Math.toRadians(1.2)) {
+                camera.left = lastDrawn.left
+                camera.top = lastDrawn.top
+                camera.scale = lastDrawn.scale
+                camera.angleRad = lastDrawn.angleRad
             }
         }
         onCameraChanged?.invoke()
@@ -936,6 +964,7 @@ class SketchCanvasView(
             // Direct GPU vector draw with world-space cached paths: zero CPU bitmaps, zero
             // octaves, zero eviction — EVERY stroke stays crisp and visible at any zoom/rotation!
             renderer.drawScene(canvas, camera, width, height, document, toolState.paperTone, paperPattern)
+            navRenderedCam = camera.copy()
             fastInk.onNavigationFrame(this)
             return
         }

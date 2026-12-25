@@ -157,7 +157,9 @@ class BooxTouchHelperBridge : FastInkBridge {
                 runCatching { EpdDeviceManager.enterAnimationUpdate(true) }
             }
         } else if (inFastNav) {
-            exitFastNav(clear = true)
+            // Exit animation mode WITHOUT triggering an extra premature clear so ONLY the single
+            // post-swap handwritingRepaint settles the final frame (no double-flash on lift).
+            exitFastNav(clear = false)
             scheduleSync()
         }
     }
@@ -176,20 +178,16 @@ class BooxTouchHelperBridge : FastInkBridge {
 
     override fun onWysiwygContactChanged(active: Boolean, target: View) {
         if (!available || inFastNav) return
-        if (active) {
-            if (!inFastWysiwyg) {
-                inFastWysiwyg = true
-                runCatching { EpdDeviceManager.enterAnimationUpdate(true) }
-            }
-        } else {
-            exitFastWysiwyg(target)
-        }
+        // Do NOT enter global EpdDeviceManager.enterAnimationUpdate(true) for WYSIWYG tools like
+        // Marker: global animation mode washes out Kaleido 3 colors during drag and causes a dark
+        // color jump on pen lift. Instead, onWysiwygFramePosted drives tight regional
+        // ANIMATION_QUALITY refreshes for Marker/White and ANIMATION_X for full-screen wireframes.
+        inFastWysiwyg = active
     }
 
     private fun exitFastWysiwyg(target: View? = host) {
         if (!inFastWysiwyg) return
         inFastWysiwyg = false
-        runCatching { EpdDeviceManager.exitAnimationUpdate(false) }
         if (target != null) runCatching { EpdDeviceManager.resetUpdateMode(target) }
     }
 
@@ -206,12 +204,20 @@ class BooxTouchHelperBridge : FastInkBridge {
             }
             return
         }
-        if (damage == null || damage.isEmpty) return
+        if (damage == null || damage.isEmpty) {
+            // Full-viewport interactive wireframe guides (Shape, Lasso, Ruler, Symmetry, Selection)
+            // use fast ANIMATION_X during active drag, then settle cleanly via clearGhosting.
+            if (activeContact) {
+                runCatching { EpdController.invalidate(host, UpdateMode.ANIMATION_X) }
+            }
+            return
+        }
         val r = Rect(damage)
         if (activeContact) {
-            // Paced ~30 Hz regional BSR update while actively dragging Marker / White / Shapes.
+            // Paced ~30 Hz regional ANIMATION_QUALITY BSR update while actively dragging Marker /
+            // White so Kaleido 3 color saturation matches the settled stroke with zero dark jump.
             runCatching {
-                EpdController.refreshScreenRegion(host, r.left, r.top, r.right, r.bottom, UpdateMode.ANIMATION_X)
+                EpdController.refreshScreenRegion(host, r.left, r.top, r.right, r.bottom, UpdateMode.ANIMATION_QUALITY)
             }
         } else {
             // Post AFTER SwapBuffers so the final committed stroke settles cleanly in its region.

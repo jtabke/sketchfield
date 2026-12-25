@@ -271,38 +271,23 @@ class StrokeRenderer {
         }
     }
 
-    /** Rasterize all visible strokes as opaque SRC_OVER boundaries into an ALPHA_8 mask canvas for FloodFill. */
+    /** Rasterize all visible strokes as solid, pinhole-free opaque boundaries into an ALPHA_8 mask canvas for FloodFill. */
     fun drawFillBoundaries(canvas: Canvas, camera: Camera, doc: SceneDocument) {
         val visibleLayers = doc.layers.filter { it.visible }.mapTo(HashSet()) { it.id }
         val vis = camera.visibleWorldBounds(canvas.width, canvas.height)
         for (obj in doc.objects) {
             if (obj !is StrokeObject || obj.layerId !in visibleLayers) continue
             if (!obj.bounds.intersects(vis)) continue
-            if (obj.brush == ProductBrush.MARKER) {
-                // Draw marker outlines with opaque SRC_OVER (not MULTIPLY) so they register on ALPHA_8.
-                val s = obj.samples
-                if (s.size == 0) continue
-                val w = (obj.brush.widthAt(0.5f, obj.widthScale) * camera.scale).toFloat().coerceAtLeast(1.5f)
-                strokePaint.color = Color.BLACK
-                strokePaint.strokeWidth = w
-                fillPaint.shader = null
-                fillPaint.alpha = 255
-                fillPaint.color = Color.BLACK
-                val x0 = camera.screenX(s.x(0), s.y(0))
-                val y0 = camera.screenY(s.x(0), s.y(0))
-                if (s.size == 1) {
-                    canvas.drawCircle(x0, y0, w * 0.5f, fillPaint)
-                } else {
-                    path.rewind()
-                    path.moveTo(x0, y0)
-                    for (i in 1 until s.size) {
-                        path.lineTo(camera.screenX(s.x(i), s.y(i)), camera.screenY(s.x(i), s.y(i)))
-                    }
-                    canvas.drawPath(path, strokePaint)
-                }
-            } else {
-                drawStroke(canvas, obj.samples, obj.brush, PaletteColor.BLACK, obj.widthScale, camera, PaperTone.WHITE)
-            }
+            drawStroke(
+                canvas,
+                obj.samples,
+                obj.brush,
+                PaletteColor.BLACK,
+                obj.widthScale,
+                camera,
+                PaperTone.WHITE,
+                opaqueBoundary = true,
+            )
         }
     }
 
@@ -825,6 +810,7 @@ class StrokeRenderer {
         widthScale: Float,
         camera: Camera,
         tone: PaperTone,
+        opaqueBoundary: Boolean = false,
     ) {
         val n = samples.size
         if (n == 0) return
@@ -843,7 +829,7 @@ class StrokeRenderer {
             fillPaint.shader = null
             fillPaint.alpha = 255
             fillPaint.color = argb
-            if (brush == ProductBrush.MARKER) {
+            if (brush == ProductBrush.MARKER && !opaqueBoundary) {
                 drawMarkerWithBuildup(canvas, samples, w, color, camera, hasClip)
                 return
             }
@@ -871,7 +857,9 @@ class StrokeRenderer {
 
         // Variable-width strokes (Pencil with tilt shading, Contour Pen, Bold Brush) tessellate
         // into closed filled tapered ribbons (zero per-segment drawLine overhead).
-        val isPencil = brush == ProductBrush.PENCIL
+        // When rasterizing flood-fill boundaries, Pencil renders as a solid opaque ribbon so
+        // paper-grain pores never leak at supersampled fill resolutions.
+        val isPencil = brush == ProductBrush.PENCIL && !opaqueBoundary
         fillPaint.color = argb
         fillPaint.shader = null
         fillPaint.alpha = 255

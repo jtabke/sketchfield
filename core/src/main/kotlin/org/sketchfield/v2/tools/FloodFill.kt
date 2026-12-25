@@ -4,6 +4,8 @@ import java.io.ByteArrayOutputStream
 import java.nio.ByteBuffer
 import java.util.zip.Deflater
 import java.util.zip.Inflater
+import kotlin.math.ceil
+import org.sketchfield.v2.document.WorldBounds
 
 /**
  * Compact deflated alpha mask (0 or 255 per pixel) for [org.sketchfield.v2.document.FillObject].
@@ -97,6 +99,89 @@ class PackedMask(
  * so colored fills tuck cleanly underneath enclosing ink outlines.
  */
 object FloodFill {
+    const val COARSE_MAX_DIM = 720
+    const val FINE_MAX_DIM = 1536
+    const val LOCAL_SEED_MAX_DIM = 768
+
+    data class RasterWindow(
+        val world: WorldBounds,
+        val scale: Double,
+        val width: Int,
+        val height: Int,
+    )
+
+    /** Stage 1: coarse window covering the expanded viewport (or whole sketch) for fast enclosure discovery. */
+    fun planCoarseWindow(
+        visible: WorldBounds,
+        totalBounds: WorldBounds,
+        cameraScale: Double,
+        maxDim: Int = COARSE_MAX_DIM,
+    ): RasterWindow {
+        val pad = maxOf(visible.width, visible.height) * 0.25
+        val visExpanded = visible.expand(pad)
+        val totalPadded = totalBounds.expand(32.0)
+        val world = if (totalPadded.width <= visible.width * 2.5 && totalPadded.height <= visible.height * 2.5) {
+            visExpanded.union(totalPadded)
+        } else {
+            visExpanded
+        }
+        val scale = minOf(
+            cameraScale,
+            maxDim / maxOf(world.width, world.height).coerceAtLeast(1.0),
+        ).coerceAtLeast(0.05)
+        return RasterWindow(
+            world = world,
+            scale = scale,
+            width = ceil(world.width * scale).toInt().coerceIn(32, maxDim),
+            height = ceil(world.height * scale).toInt().coerceIn(32, maxDim),
+        )
+    }
+
+    /** Stage 2: tight high-resolution window around a discovered coarse fill region (1.5x supersampled when possible). */
+    fun planFineWindow(
+        coarseBounds: WorldBounds,
+        coarseScale: Double,
+        cameraScale: Double,
+        maxDim: Int = FINE_MAX_DIM,
+    ): RasterWindow {
+        val margin = maxOf(10.0 / coarseScale.coerceAtLeast(0.05), maxOf(coarseBounds.width, coarseBounds.height) * 0.08)
+        val world = coarseBounds.expand(margin)
+        val desiredScale = (cameraScale * 1.5).coerceIn(1.0, 6.0)
+        val scale = minOf(
+            desiredScale,
+            maxDim / maxOf(world.width, world.height).coerceAtLeast(1.0),
+        ).coerceAtLeast(coarseScale.coerceAtLeast(0.05))
+        return RasterWindow(
+            world = world,
+            scale = scale,
+            width = ceil(world.width * scale).toInt().coerceIn(32, maxDim),
+            height = ceil(world.height * scale).toInt().coerceIn(32, maxDim),
+        )
+    }
+
+    /** Fallback local fine window when a tiny/narrow enclosed region was blocked at coarse resolution. */
+    fun planLocalSeedWindow(
+        wx: Double,
+        wy: Double,
+        visible: WorldBounds,
+        cameraScale: Double,
+        maxDim: Int = LOCAL_SEED_MAX_DIM,
+    ): RasterWindow {
+        val half = (minOf(visible.width, visible.height) * 0.20).coerceAtLeast(48.0)
+        val world = WorldBounds(wx - half, wy - half, wx + half, wy + half)
+        val desiredScale = (cameraScale * 1.5).coerceIn(1.0, 6.0)
+        val scale = minOf(
+            desiredScale,
+            maxDim / maxOf(world.width, world.height).coerceAtLeast(1.0),
+        ).coerceAtLeast(0.05)
+        return RasterWindow(
+            world = world,
+            scale = scale,
+            width = ceil(world.width * scale).toInt().coerceIn(32, maxDim),
+            height = ceil(world.height * scale).toInt().coerceIn(32, maxDim),
+        )
+    }
+
     sealed interface Result {
         data object BlockedSeed : Result
         data object Unenclosed : Result

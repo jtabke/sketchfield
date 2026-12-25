@@ -286,4 +286,30 @@ class StateMachineTest {
         assertTrue(rotated.hitTest(50.0, 10.0))
         assertFalse(rotated.hitTest(10.0, 50.0))
     }
+
+    @Test fun twoStageFillPlannerKeepsHighResolutionForEnclosedShapes() {
+        val vis = org.sketchfield.v2.document.WorldBounds(0.0, 0.0, 1860.0, 2480.0)
+        val total = org.sketchfield.v2.document.WorldBounds(-400.0, -400.0, 2200.0, 2800.0)
+        val coarse = org.sketchfield.v2.tools.FloodFill.planCoarseWindow(vis, total, cameraScale = 1.0)
+        assertTrue(coarse.width <= org.sketchfield.v2.tools.FloodFill.COARSE_MAX_DIM)
+        assertTrue(coarse.height <= org.sketchfield.v2.tools.FloodFill.COARSE_MAX_DIM)
+
+        // A 400x400 enclosed shape at 100% zoom gets full 1.5x supersampled resolution (not ~0.22x coarse!).
+        val shapeBounds = org.sketchfield.v2.document.WorldBounds(500.0, 600.0, 900.0, 1000.0)
+        val fine = org.sketchfield.v2.tools.FloodFill.planFineWindow(shapeBounds, coarse.scale, cameraScale = 1.0)
+        assertEquals(1.5, fine.scale, 1e-6)
+        assertTrue(fine.width <= org.sketchfield.v2.tools.FloodFill.FINE_MAX_DIM)
+        assertTrue(fine.height <= org.sketchfield.v2.tools.FloodFill.FINE_MAX_DIM)
+
+        // Zoomed in 3x on a small 180x180 detail still targets 1.5x screen scale (4.5 world px/unit).
+        val smallBounds = org.sketchfield.v2.document.WorldBounds(100.0, 100.0, 280.0, 280.0)
+        val fineZoomed = org.sketchfield.v2.tools.FloodFill.planFineWindow(smallBounds, coarseScale = 1.0, cameraScale = 3.0)
+        assertEquals(4.5, fineZoomed.scale, 1e-6)
+        assertTrue(fineZoomed.width <= org.sketchfield.v2.tools.FloodFill.FINE_MAX_DIM)
+
+        // Tiny-shape local recovery window stays centered and high-res.
+        val local = org.sketchfield.v2.tools.FloodFill.planLocalSeedWindow(500.0, 500.0, vis, cameraScale = 1.0)
+        assertTrue(local.scale >= 1.0)
+        assertTrue(500.0 in local.world.left..local.world.right && 500.0 in local.world.top..local.world.bottom)
+    }
 }

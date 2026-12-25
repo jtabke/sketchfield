@@ -479,8 +479,8 @@ class StudioActivity : Activity() {
             val defSmooth = if (b == ProductBrush.PENCIL || b == ProductBrush.CONTOUR) 0.15f else 0f
             brushColors[b] = PaletteColor.decode(prefs.getInt("col_${b.wire}", defColor.wire))
             brushScales[b] = prefs.getFloat("scale_${b.wire}", b.defaultScale).coerceIn(0.4f, 3.0f)
-            brushSmooth[b] = prefs.getFloat("smooth_${b.wire}", defSmooth).coerceIn(0f, 1f)
-            brushFlows[b] = prefs.getFloat("flow_${b.wire}", 1.0f).coerceIn(0.5f, 1.6f)
+            brushSmooth[b] = defSmooth
+            brushFlows[b] = 1.0f
         }
         stylusProfile = StylusProfile(
             minForce = prefs.getFloat("stylus_min", StylusProfile.DEFAULT_MIN_FORCE),
@@ -615,58 +615,33 @@ class StudioActivity : Activity() {
         val st = canvasView.toolState
         val brush = st.brush
         var curScale = st.widthScale
-        var curSmooth = st.smoothing
         var curColor = st.color
-        var curFeel = st.pressureFeel
 
         val box = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
             setPadding(dp(16), dp(14), dp(16), dp(14))
         }
 
-        // Brush Identity Header
-        box.addView(TextView(this).apply {
+        // Clean header strictly for the active brush
+        val header = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+        }
+        header.addView(TextView(this).apply {
             text = "${brush.displayName}  ·  ${brush.roleLabel}"
             textSize = 15.5f
             typeface = Typeface.DEFAULT_BOLD
             setTextColor(getColor(R.color.editor_ink))
-        })
-
-        // 3 Product-Sketching Quick Presets (tap to apply, long-press to save current)
-        box.addView(sectionHint("Quick presets (long-press to save)"))
-        val presetRow = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
-        val defaults = listOf(
-            Triple(ProductBrush.PENCIL, PaletteColor.GRAY_DARK, 0.8f),
-            Triple(ProductBrush.FINELINER, PaletteColor.BLACK, 1.0f),
-            Triple(ProductBrush.MARKER, PaletteColor.GRAY_LIGHT, 1.0f),
-        )
-        defaults.forEachIndexed { idx, (defB, defC, defS) ->
-            val pb = ProductBrush.decode(prefs.getInt("fav_${idx}_b", defB.wire))
-            val pc = PaletteColor.decode(prefs.getInt("fav_${idx}_c", defC.wire))
-            val ps = prefs.getFloat("fav_${idx}_s", defS)
-            val pill = chipButton(pb.shortLabel) {
-                brushColors[pb] = pc; brushScales[pb] = ps
-                canvasView.mode = EditorMode.DRAW
-                canvasView.toolState = canvasView.toolState.copy(brush = pb, color = pc, widthScale = ps, eraserMode = false)
-                syncRailVisuals()
-                overlayHost.dismiss()
-            }.apply {
-                textSize = 12f
-                compoundDrawablePadding = dp(5)
-                setCompoundDrawablesRelativeWithIntrinsicBounds(colorSwatch(pc, dp(10)), null, null, null)
-                setOnLongClickListener {
-                    prefs.edit().putInt("fav_${idx}_b", brush.wire).putInt("fav_${idx}_c", curColor.wire).putFloat("fav_${idx}_s", curScale).apply()
-                    Toast.makeText(this@StudioActivity, "Saved ${brush.displayName} to preset ${idx + 1}", Toast.LENGTH_SHORT).show()
-                    overlayHost.dismiss()
-                    true
-                }
-            }
-            presetRow.addView(pill, LinearLayout.LayoutParams(0, dp(34), 1f).apply { if (idx > 0) marginStart = dp(6) })
-        }
-        box.addView(presetRow, LinearLayout.LayoutParams(-1, -2).apply { bottomMargin = dp(8) })
+        }, LinearLayout.LayoutParams(0, -2, 1f))
+        header.addView(iconActionButton(R.drawable.ic_close, "Close") { overlayHost.dismiss() }, LinearLayout.LayoutParams(dp(34), dp(34)))
+        box.addView(header, LinearLayout.LayoutParams(-1, -2).apply { bottomMargin = dp(4) })
 
         val previewView = ImageView(this).apply { scaleType = ImageView.ScaleType.FIT_XY }
         val sizeLabel = sectionHint("")
+        val sizePresets = listOf("Fine" to 0.6f, "Medium" to 1.0f, "Bold" to 1.8f)
+        val presetBtns = ArrayList<TextView>(3)
+        lateinit var sizeSlider: SeekBar
+
         fun refreshPreview() {
             val midPx = brush.widthAt(0.55f, curScale)
             sizeLabel.text = "Size: ${"%.1f".format(midPx)} px (${"%.1f".format(curScale)}×)"
@@ -676,13 +651,34 @@ class StudioActivity : Activity() {
                 setStroke(dp(1).coerceAtLeast(1), getColor(R.color.editor_divider))
             }
             previewView.setImageDrawable(SquigglePreviewDrawable(brush, curColor, curScale))
+            sizePresets.forEachIndexed { i, (_, presetScale) ->
+                if (i < presetBtns.size) presetBtns[i].markActive(kotlin.math.abs(curScale - presetScale) < 0.08f)
+            }
         }
-        refreshPreview()
+
+        fun applyScale(nextScale: Float, syncSlider: Boolean) {
+            curScale = nextScale.coerceIn(0.4f, 3.0f)
+            brushScales[brush] = curScale
+            prefs.edit().putFloat("scale_${brush.wire}", curScale).apply()
+            canvasView.toolState = canvasView.toolState.copy(widthScale = curScale)
+            if (syncSlider) {
+                sizeSlider.progress = ((curScale - 0.4f) * 10f).roundToInt().coerceIn(0, 26)
+            }
+            refreshPreview()
+        }
 
         box.addView(sizeLabel)
-        box.addView(previewView, LinearLayout.LayoutParams(-1, dp(50)).apply { bottomMargin = dp(4) })
+        box.addView(previewView, LinearLayout.LayoutParams(-1, dp(52)).apply { bottomMargin = dp(6) })
 
-        box.addView(einkSlider(max = 26, progress = ((curScale - 0.4f) * 10f).roundToInt().coerceIn(0, 26)) { v, fromUser ->
+        val sizeRow = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
+        sizePresets.forEachIndexed { idx, (label, presetScale) ->
+            val btn = chipButton(label) { applyScale(presetScale, syncSlider = true) }.apply { textSize = 12.5f }
+            presetBtns.add(btn)
+            sizeRow.addView(btn, LinearLayout.LayoutParams(0, dp(34), 1f).apply { if (idx > 0) marginStart = dp(6) })
+        }
+        box.addView(sizeRow, LinearLayout.LayoutParams(-1, -2).apply { bottomMargin = dp(6) })
+
+        sizeSlider = einkSlider(max = 26, progress = ((curScale - 0.4f) * 10f).roundToInt().coerceIn(0, 26)) { v, fromUser ->
             curScale = (4 + v) / 10f
             refreshPreview()
             if (fromUser) {
@@ -690,68 +686,9 @@ class StudioActivity : Activity() {
                 prefs.edit().putFloat("scale_${brush.wire}", curScale).apply()
                 canvasView.toolState = canvasView.toolState.copy(widthScale = curScale)
             }
-        }, LinearLayout.LayoutParams(-1, dp(40)))
-
-        val smoothLabel = sectionHint("Smoothing: ${(curSmooth * 100f).roundToInt()}%")
-        box.addView(smoothLabel)
-        box.addView(einkSlider(max = 10, progress = (curSmooth * 10f).roundToInt().coerceIn(0, 10)) { v, fromUser ->
-            curSmooth = v / 10f
-            smoothLabel.text = "Smoothing: ${v * 10}%"
-            if (fromUser) {
-                brushSmooth[brush] = curSmooth
-                prefs.edit().putFloat("smooth_${brush.wire}", curSmooth).apply()
-                canvasView.toolState = canvasView.toolState.copy(smoothing = curSmooth)
-            }
-        }, LinearLayout.LayoutParams(-1, dp(38)))
-
-        if (brush == ProductBrush.MARKER || brush == ProductBrush.PENCIL) {
-            var curFlow = brushFlows[brush] ?: 1.0f
-            val flowTitle = if (brush == ProductBrush.MARKER) "Wash opacity" else "Graphite density"
-            fun fmtFlow(f: Float): String = if (brush == ProductBrush.MARKER) {
-                "$flowTitle: ${(f * 33f).roundToInt()}%"
-            } else {
-                "$flowTitle: ${(f * 85f).roundToInt().coerceIn(45, 100)}%"
-            }
-            val flowLabel = sectionHint(fmtFlow(curFlow))
-            box.addView(flowLabel)
-            val initProg = ((curFlow - 0.5f) * 10f).roundToInt().coerceIn(0, 11)
-            box.addView(einkSlider(max = 11, progress = initProg) { v, fromUser ->
-                curFlow = (5 + v) / 10f
-                flowLabel.text = fmtFlow(curFlow)
-                if (fromUser) {
-                    brushFlows[brush] = curFlow
-                    prefs.edit().putFloat("flow_${brush.wire}", curFlow).apply()
-                    canvasView.toolState = canvasView.toolState.copy(flow = curFlow)
-                }
-            }, LinearLayout.LayoutParams(-1, dp(38)))
         }
-
-        box.addView(sectionHint("Pressure feel"))
-        val feelRow = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
-        val feelBtns = ArrayList<TextView>()
-        fun refreshFeel() {
-            PressureFeel.entries.forEachIndexed { i, f ->
-                feelBtns[i].markActive(f == curFeel)
-            }
-        }
-        PressureFeel.entries.forEachIndexed { idx, f ->
-            val b = chipButton(f.label) {
-                curFeel = f
-                prefs.edit().putInt("pressure_feel", f.wire).apply()
-                canvasView.toolState = canvasView.toolState.copy(pressureFeel = f)
-                refreshFeel()
-            }
-            feelBtns.add(b)
-            feelRow.addView(b, LinearLayout.LayoutParams(0, dp(34), 1f).apply { if (idx > 0) marginStart = dp(6) })
-        }
-        refreshFeel()
-        box.addView(feelRow, LinearLayout.LayoutParams(-1, -2).apply { bottomMargin = dp(6) })
-
-        val calLabel = if (stylusProfile.isDefault) "Calibrate pen nib…" else {
-            "Pen calibrated (${(stylusProfile.minForce * 100).roundToInt()}–${(stylusProfile.maxForce * 100).roundToInt()}%) · Recalibrate"
-        }
-        box.addView(chipButton(calLabel) { showPenCalibrationOverlay() }.apply { textSize = 12f },
-            LinearLayout.LayoutParams(-1, dp(34)).apply { bottomMargin = dp(8) })
+        box.addView(sizeSlider, LinearLayout.LayoutParams(-1, dp(40)).apply { bottomMargin = dp(8) })
+        refreshPreview()
 
         val colorHeading = sectionHint("Color: ${curColor.label}")
         box.addView(colorHeading)
@@ -779,7 +716,7 @@ class StudioActivity : Activity() {
         }
 
         val grav = (if (railOnRight) Gravity.END else Gravity.START) or Gravity.CENTER_VERTICAL
-        overlayHost.showCard(box, gravity = grav, maxWidthDp = 340, marginStartDp = if (railOnRight) 12 else 66, marginEndDp = if (railOnRight) 66 else 12)
+        overlayHost.showCard(box, gravity = grav, maxWidthDp = 320, marginStartDp = if (railOnRight) 12 else 66, marginEndDp = if (railOnRight) 66 else 12)
     }
 
     private fun showShapePickerOverlay() {
@@ -850,7 +787,7 @@ class StudioActivity : Activity() {
             showOverflowOverlay()
         }, LinearLayout.LayoutParams(-1, dp(42)).apply { bottomMargin = dp(5) })
 
-        box.addView(menuRow("Calibrate Pen Nib", if (stylusProfile.isDefault) "Default" else "Custom", !stylusProfile.isDefault) {
+        box.addView(menuRow("Stylus & Pressure", "${canvasView.toolState.pressureFeel.label}${if (stylusProfile.isDefault) "" else " · Custom"}", !stylusProfile.isDefault) {
             showPenCalibrationOverlay()
         }, LinearLayout.LayoutParams(-1, dp(42)).apply { bottomMargin = dp(5) })
 
@@ -868,11 +805,33 @@ class StudioActivity : Activity() {
 
     private fun showPenCalibrationOverlay() {
         var candidate: StylusProfile? = null
+        var curFeel = canvasView.toolState.pressureFeel
         val box = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
             setPadding(dp(16), dp(14), dp(16), dp(14))
         }
-        box.addView(sheetTitle("Calibrate Pen Pressure"))
+        box.addView(sheetTitle("Stylus & Pressure"))
+
+        box.addView(sectionHint("Pressure curve"))
+        val feelRow = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
+        val feelBtns = ArrayList<TextView>(3)
+        fun refreshFeel() {
+            PressureFeel.entries.forEachIndexed { i, f -> feelBtns[i].markActive(f == curFeel) }
+        }
+        PressureFeel.entries.forEachIndexed { idx, f ->
+            val b = chipButton(f.label) {
+                curFeel = f
+                prefs.edit().putInt("pressure_feel", f.wire).apply()
+                canvasView.toolState = canvasView.toolState.copy(pressureFeel = f)
+                refreshFeel()
+            }
+            feelBtns.add(b)
+            feelRow.addView(b, LinearLayout.LayoutParams(0, dp(36), 1f).apply { if (idx > 0) marginStart = dp(6) })
+        }
+        refreshFeel()
+        box.addView(feelRow, LinearLayout.LayoutParams(-1, -2).apply { bottomMargin = dp(10) })
+
+        box.addView(sectionHint("Nib calibration"))
         val readout = TextView(this).apply {
             text = "Draw one smooth line below from feather-light to firm press."
             textSize = 13f

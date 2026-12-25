@@ -42,6 +42,7 @@ import org.sketchfield.v2.tools.LassoSelector
 import org.sketchfield.v2.tools.RulerGuide
 import org.sketchfield.v2.tools.ShapeGenerator
 import org.sketchfield.v2.tools.ShapeKind
+import org.sketchfield.v2.tools.ShapeRecognizer
 import org.sketchfield.v2.tools.SymmetryGuide
 import org.sketchfield.v2.tools.ToolState
 
@@ -82,7 +83,8 @@ class SketchCanvasView(
         }
 
     var shapeKind: ShapeKind = ShapeKind.LINE
-    var angleSnap: Boolean = true
+    var angleSnap: Boolean = false
+    var shapeRecognition: Boolean = true
     var rotationLocked: Boolean = false
 
     var document: SceneDocument = SceneDocument()
@@ -221,9 +223,16 @@ class SketchCanvasView(
         setWillNotDraw(false)
         fastInk.bind(this, object : FastInkBridge.Callbacks {
             override fun onRawStrokeCommitted(brush: ProductBrush, color: PaletteColor, widthScale: Float, samples: PackedSamples) {
-                val added = document.addStroke(brush, color, widthScale, samples)
+                val snapped = if (shapeRecognition) ShapeRecognizer.recognizeHoldSnap(samples, camera.scale) else null
+                val finalSamples = snapped ?: samples
+                val added = document.addStroke(brush, color, widthScale, finalSamples)
                 if (added != null) {
                     sceneNodeDirty = true
+                    if (snapped != null) {
+                        // Replace BOOX's freehand raw ink overlay immediately with the crisp snapped shape.
+                        val dmg = added.bounds.union(WorldBounds.ofPoints(samples, brush.maxRadius(widthScale)))
+                        fastInk.onExternalSceneEdit(dmg)
+                    }
                     onDocumentMutated?.invoke()
                 }
             }
@@ -281,6 +290,25 @@ class SketchCanvasView(
             if (obj.id in selectedIds) acc = acc?.union(obj.bounds) ?: obj.bounds
         }
         return acc
+    }
+
+    /** Screen-space bounding box of the active selection (accounting for rotation and active drag). */
+    fun selectionScreenRect(): RectF? {
+        val sb = selectionBounds() ?: return null
+        val x0 = camera.screenX(sb.left + dragDx, sb.top + dragDy)
+        val y0 = camera.screenY(sb.left + dragDx, sb.top + dragDy)
+        val x1 = camera.screenX(sb.right + dragDx, sb.top + dragDy)
+        val y1 = camera.screenY(sb.right + dragDx, sb.top + dragDy)
+        val x2 = camera.screenX(sb.left + dragDx, sb.bottom + dragDy)
+        val y2 = camera.screenY(sb.left + dragDx, sb.bottom + dragDy)
+        val x3 = camera.screenX(sb.right + dragDx, sb.bottom + dragDy)
+        val y3 = camera.screenY(sb.right + dragDx, sb.bottom + dragDy)
+        return RectF(
+            minOf(x0, x1, x2, x3),
+            minOf(y0, y1, y2, y3),
+            maxOf(x0, x1, x2, x3),
+            maxOf(y0, y1, y2, y3),
+        )
     }
 
     fun notifyExternalEdit(damage: WorldBounds? = document.lastDamageBounds) {
@@ -514,6 +542,7 @@ class SketchCanvasView(
                         dragDx = 0.0; dragDy = 0.0
                         pendingAntiGhostSettle = true
                         requestRedraw(null)
+                        onSelectionChanged?.invoke()
                     }
                     shapeStart != null -> {
                         val s = shapeStart!!; val e = sampleFrom(event, idx)
@@ -547,15 +576,34 @@ class SketchCanvasView(
                         val pt = sampleFrom(event, idx, applyRuler = true)
                         rulerLockedEdge = 0
                         fastInk.onWysiwygContactChanged(false, this)
-                        if (tool === freehandTool && symmetry.active) {
+                        if (tool === freehandTool) {
                             val draftPts = freehandTool.draftPoints.toMutableList().apply { add(pt) }
+                            val b = freehandTool.draftBrush
+                            val col = freehandTool.draftColor
+                            val sc = freehandTool.draftWidthScale
                             freehandTool.onCancel()
-                            val raw = PackedSamples.from(draftPts)
-                            val sm = if (toolState.smoothing > 0.01f && raw.size >= 4) raw.smoothed(toolState.smoothing) else raw
-                            document.addStrokeBatch(toolState.brush, toolState.color, toolState.widthScale, symmetry.mirrorBatches(sm))
-                            sceneNodeDirty = true
-                            onDocumentMutated?.invoke()
-                            requestRedraw(null)
+                            if (draftPts.isNotEmpty()) {
+                                val raw = PackedSamples.from(draftPts)
+                                val snapped = if (shapeRecognition) ShapeRecognizer.recognizeHoldSnap(raw, camera.scale) else null
+                                val finalSamples = snapped ?: if (toolState.smoothing > 0.01f && raw.size >= 4) raw.smoothed(toolState.smoothing) else raw
+                                if (symmetry.active) {
+                                    document.addStrokeBatch(b, col, sc, symmetry.mirrorBatches(finalSamples))
+                                    sceneNodeDirty = true
+                                    onDocumentMutated?.invoke()
+                                    requestRedraw(null)
+                                } else {
+                                    val added = document.addStroke(b, col, sc, finalSamples)
+                                    if (added != null) {
+                                        sceneNodeDirty = true
+                                        onDocumentMutated?.invoke()
+                                    }
+                                    val dmg = added?.bounds?.union(WorldBounds.ofPoints(raw, b.maxRadius(sc))) ?: added?.bounds
+                                    requestRedraw(dmg)
+                                    syncFastInk()
+                                }
+                            } else {
+                                requestRedraw(null)
+                            }
                         } else {
                             val before = document.revision
                             val dmg = tool.onUp(pt, toolState, camera, document)

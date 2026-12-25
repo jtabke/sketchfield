@@ -122,11 +122,15 @@ class StudioActivity : Activity() {
         val canvasStage = FrameLayout(this)
         canvasView = SketchCanvasView(this, createFastInkBridge()).apply {
             rotationLocked = prefs.getBoolean("rotation_locked", false)
+            shapeRecognition = prefs.getBoolean("shape_recognition", true)
             onDocumentMutated = {
                 syncHeaderButtons()
                 scheduleAutosave()
             }
-            onCameraChanged = { syncZoomHud() }
+            onCameraChanged = {
+                syncZoomHud()
+                if (hasSelection) syncSelectionBar()
+            }
             onSelectionChanged = { syncSelectionBar() }
             onTwoFingerUndo = { performUndo() }
             onThreeFingerRedo = { performRedo() }
@@ -141,11 +145,9 @@ class StudioActivity : Activity() {
         }
         canvasStage.addView(canvasView, FrameLayout.LayoutParams(-1, -1))
 
-        // Floating Selection Action Pill (top-center over canvas when Lasso selects strokes)
+        // Floating Selection Action Pill (anchored near selected strokes when Lasso selects)
         selectionBar = buildSelectionBar()
-        canvasStage.addView(selectionBar, FrameLayout.LayoutParams(-2, -2, Gravity.TOP or Gravity.CENTER_HORIZONTAL).apply {
-            topMargin = dp(10)
-        })
+        canvasStage.addView(selectionBar, FrameLayout.LayoutParams(-2, -2, Gravity.TOP or Gravity.START))
 
         // Floating Focus-mode exit button (visible only in Focus mode)
         focusExitBtn = iconActionButton(R.drawable.ic_focus_exit, "Exit focus mode") { toggleFocusMode(false) }.apply {
@@ -396,75 +398,97 @@ class StudioActivity : Activity() {
                 scaleType = ImageView.ScaleType.CENTER
                 setPadding(0, 0, 0, 0)
                 setImageDrawable(colorSwatch(color, dp(20)))
-                setOnClickListener { selectColor(color) }
+                setOnClickListener {
+                    val cur = canvasView.toolState
+                    if (canvasView.mode != EditorMode.ERASER && !cur.eraserMode && cur.color == color) {
+                        showBrushTuneOverlay()
+                    } else {
+                        selectColor(color)
+                    }
+                }
             }
             quickBtns.add(btn)
             col.addView(btn, LinearLayout.LayoutParams(dp(42), dp(34)).apply { bottomMargin = dp(3) })
         }
         quickColorBtns = quickBtns
 
-        val tuneIcon = railToolButton(R.drawable.ic_drawing_options, "Brush size & palette") { showBrushTuneOverlay() }
-        col.addView(tuneIcon, LinearLayout.LayoutParams(dp(46), dp(38)).apply { topMargin = dp(2) })
-
         addView(col, FrameLayout.LayoutParams(-1, -2))
     }
 
-    // ── Floating Selection Bar ────────────────────────────────────────────────
+    // ── Floating Selection Bar (Anchored Near Selection with Crisp Icons) ─────
 
     private fun buildSelectionBar(): LinearLayout = LinearLayout(this).apply {
         orientation = LinearLayout.HORIZONTAL
         gravity = Gravity.CENTER_VERTICAL
         background = ContextCompatPill(selected = false)
-        setPadding(dp(8), dp(4), dp(8), dp(4))
+        setPadding(dp(4), dp(3), dp(4), dp(3))
         visibility = View.GONE
 
-        fun selBtn(label: String, onClick: () -> Unit) {
-            addView(TextView(this@StudioActivity).apply {
+        fun selBtn(iconRes: Int, label: String, onClick: () -> Unit) {
+            val item = LinearLayout(this@StudioActivity).apply {
+                orientation = LinearLayout.VERTICAL
+                gravity = Gravity.CENTER
+                contentDescription = label
+                setBackgroundResource(R.drawable.editor_action_background)
+                setPadding(dp(4), dp(3), dp(4), dp(3))
+                isClickable = true
+                setOnClickListener { onClick() }
+            }
+            item.addView(ImageView(this@StudioActivity).apply {
+                setImageResource(iconRes)
+                setColorFilter(getColor(R.color.editor_ink))
+                scaleType = ImageView.ScaleType.CENTER_INSIDE
+            }, LinearLayout.LayoutParams(dp(19), dp(19)))
+            item.addView(TextView(this@StudioActivity).apply {
                 text = label
-                textSize = 12f
+                textSize = 8.5f
                 setTextColor(getColor(R.color.editor_ink))
                 typeface = Typeface.DEFAULT_BOLD
-                setPadding(dp(8), dp(6), dp(8), dp(6))
-                setBackgroundResource(R.drawable.editor_action_background)
-                setOnClickListener { onClick() }
-            })
+                maxLines = 1
+            }, LinearLayout.LayoutParams(-2, -2))
+            addView(item, LinearLayout.LayoutParams(dp(44), dp(40)))
         }
 
-        selBtn("Dup") {
+        selBtn(R.drawable.ic_sel_duplicate, "Dup") {
             val dup = canvasView.document.duplicateObjects(canvasView.selectedIds.toSet(), 24.0 / canvasView.camera.scale, 24.0 / canvasView.camera.scale)
             if (dup.isNotEmpty()) {
                 canvasView.selectedIds.clear(); canvasView.selectedIds.addAll(dup)
                 canvasView.notifyExternalEdit()
+                syncSelectionBar()
             }
         }
-        selBtn("Rot 90°") {
+        selBtn(R.drawable.ic_sel_rotate, "Rot") {
             val sb = canvasView.selectionBounds() ?: return@selBtn
             if (canvasView.document.transformObjects(canvasView.selectedIds.toSet(), 0.0, 0.0, (sb.left + sb.right) * 0.5, (sb.top + sb.bottom) * 0.5, 1.0, PI * 0.5)) {
                 canvasView.notifyExternalEdit()
+                syncSelectionBar()
             }
         }
-        selBtn("Size+") {
+        selBtn(R.drawable.ic_sel_scale_up, "Bigger") {
             val sb = canvasView.selectionBounds() ?: return@selBtn
-            if (canvasView.document.transformObjects(canvasView.selectedIds.toSet(), 0.0, 0.0, (sb.left + sb.right) * 0.5, (sb.top + sb.bottom) * 0.5, 1.15, 0.0)) {
+            if (canvasView.document.transformObjects(canvasView.selectedIds.toSet(), 0.0, 0.0, (sb.left + sb.right) * 0.5, (sb.top + sb.bottom) * 0.5, 1.20, 0.0)) {
                 canvasView.notifyExternalEdit()
+                syncSelectionBar()
             }
         }
-        selBtn("Size−") {
+        selBtn(R.drawable.ic_sel_scale_down, "Smaller") {
             val sb = canvasView.selectionBounds() ?: return@selBtn
-            if (canvasView.document.transformObjects(canvasView.selectedIds.toSet(), 0.0, 0.0, (sb.left + sb.right) * 0.5, (sb.top + sb.bottom) * 0.5, 0.87, 0.0)) {
+            if (canvasView.document.transformObjects(canvasView.selectedIds.toSet(), 0.0, 0.0, (sb.left + sb.right) * 0.5, (sb.top + sb.bottom) * 0.5, 0.83, 0.0)) {
                 canvasView.notifyExternalEdit()
+                syncSelectionBar()
             }
         }
-        selBtn("Color") { showRecolorSelectionOverlay() }
-        selBtn("Front") {
+        selBtn(R.drawable.ic_sel_color, "Color") { showRecolorSelectionOverlay() }
+        selBtn(R.drawable.ic_sel_front, "Front") {
             if (canvasView.document.reorderObjects(canvasView.selectedIds.toSet(), toFront = true)) canvasView.notifyExternalEdit()
         }
-        selBtn("Delete") {
+        addView(vSep(), LinearLayout.LayoutParams(dp(1).coerceAtLeast(1), dp(24)).apply { marginHorizontal(dp(2)) })
+        selBtn(R.drawable.ic_trash, "Delete") {
             val ids = canvasView.selectedIds.toSet()
             canvasView.clearSelection()
             if (canvasView.document.removeObjects(ids)) canvasView.notifyExternalEdit()
         }
-        selBtn("Done") { canvasView.clearSelection() }
+        selBtn(R.drawable.ic_sel_done, "Done") { canvasView.clearSelection() }
     }
 
     // ── Tool & State Sync (Zero-Lag Cached Rail Updates) ──────────────────────
@@ -478,7 +502,7 @@ class StudioActivity : Activity() {
             }
             val defSmooth = if (b == ProductBrush.PENCIL || b == ProductBrush.CONTOUR) 0.15f else 0f
             brushColors[b] = PaletteColor.decode(prefs.getInt("col_${b.wire}", defColor.wire))
-            brushScales[b] = prefs.getFloat("scale_${b.wire}", b.defaultScale).coerceIn(0.4f, 3.0f)
+            brushScales[b] = prefs.getFloat("scale_${b.wire}", b.defaultScale).coerceIn(0.35f, 5.0f)
             brushSmooth[b] = defSmooth
             brushFlows[b] = 1.0f
         }
@@ -606,7 +630,33 @@ class StudioActivity : Activity() {
     }
 
     private fun syncSelectionBar() {
-        selectionBar.visibility = if (canvasView.hasSelection) View.VISIBLE else View.GONE
+        val rect = canvasView.selectionScreenRect()
+        if (!canvasView.hasSelection || rect == null) {
+            selectionBar.visibility = View.GONE
+            return
+        }
+        selectionBar.visibility = View.VISIBLE
+        selectionBar.measure(
+            View.MeasureSpec.makeMeasureSpec(0, View.MeasureSpec.UNSPECIFIED),
+            View.MeasureSpec.makeMeasureSpec(0, View.MeasureSpec.UNSPECIFIED),
+        )
+        val barW = selectionBar.measuredWidth
+        val barH = selectionBar.measuredHeight
+        val stageW = canvasView.width.coerceAtLeast(barW + dp(20))
+        val stageH = canvasView.height.coerceAtLeast(barH + dp(20))
+        val pad = dp(10).toFloat()
+        val gap = dp(14).toFloat()
+        val desiredX = (rect.centerX() - barW * 0.5f).coerceIn(pad, (stageW - barW - pad).coerceAtLeast(pad))
+        val aboveY = rect.top - barH - gap
+        val belowY = rect.bottom + gap
+        val desiredY = when {
+            aboveY >= pad -> aboveY
+            belowY + barH <= stageH - pad -> belowY
+            else -> pad
+        }.coerceIn(pad, (stageH - barH - pad).coerceAtLeast(pad))
+        selectionBar.translationX = desiredX
+        selectionBar.translationY = desiredY
+        canvasView.pulseUiView(selectionBar)
     }
 
     // ── Root Overlay Sheets (Zero PopupWindows -> Zero Crashes!) ──────────────
@@ -638,9 +688,21 @@ class StudioActivity : Activity() {
 
         val previewView = ImageView(this).apply { scaleType = ImageView.ScaleType.FIT_XY }
         val sizeLabel = sectionHint("")
-        val sizePresets = listOf("Fine" to 0.6f, "Medium" to 1.0f, "Bold" to 1.8f)
-        val presetBtns = ArrayList<TextView>(3)
+        val sizePresets = listOf("Fine" to 0.5f, "Med" to 1.0f, "Bold" to 2.2f, "XL" to 3.8f)
+        val presetBtns = ArrayList<TextView>(4)
         lateinit var sizeSlider: SeekBar
+
+        // Perceptual exponential mapping (0..40 -> 0.35x..5.0x) so both fine & bold strokes feel unmistakable.
+        fun progressToScale(v: Int): Float {
+            val frac = (v.coerceIn(0, 40)) / 40.0
+            val raw = 0.35 * Math.pow(5.0 / 0.35, frac)
+            return ((raw * 20.0).roundToInt() / 20.0).toFloat().coerceIn(0.35f, 5.0f)
+        }
+        fun scaleToProgress(s: Float): Int {
+            val clamped = s.coerceIn(0.35f, 5.0f).toDouble()
+            val frac = kotlin.math.ln(clamped / 0.35) / kotlin.math.ln(5.0 / 0.35)
+            return (frac * 40.0).roundToInt().coerceIn(0, 40)
+        }
 
         fun refreshPreview() {
             val midPx = brush.widthAt(0.55f, curScale)
@@ -652,34 +714,34 @@ class StudioActivity : Activity() {
             }
             previewView.setImageDrawable(SquigglePreviewDrawable(brush, curColor, curScale))
             sizePresets.forEachIndexed { i, (_, presetScale) ->
-                if (i < presetBtns.size) presetBtns[i].markActive(kotlin.math.abs(curScale - presetScale) < 0.08f)
+                if (i < presetBtns.size) presetBtns[i].markActive(kotlin.math.abs(curScale - presetScale) / presetScale < 0.14f)
             }
         }
 
         fun applyScale(nextScale: Float, syncSlider: Boolean) {
-            curScale = nextScale.coerceIn(0.4f, 3.0f)
+            curScale = nextScale.coerceIn(0.35f, 5.0f)
             brushScales[brush] = curScale
             prefs.edit().putFloat("scale_${brush.wire}", curScale).apply()
             canvasView.toolState = canvasView.toolState.copy(widthScale = curScale)
             if (syncSlider) {
-                sizeSlider.progress = ((curScale - 0.4f) * 10f).roundToInt().coerceIn(0, 26)
+                sizeSlider.progress = scaleToProgress(curScale)
             }
             refreshPreview()
         }
 
         box.addView(sizeLabel)
-        box.addView(previewView, LinearLayout.LayoutParams(-1, dp(52)).apply { bottomMargin = dp(6) })
+        box.addView(previewView, LinearLayout.LayoutParams(-1, dp(56)).apply { bottomMargin = dp(6) })
 
         val sizeRow = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
         sizePresets.forEachIndexed { idx, (label, presetScale) ->
-            val btn = chipButton(label) { applyScale(presetScale, syncSlider = true) }.apply { textSize = 12.5f }
+            val btn = chipButton(label) { applyScale(presetScale, syncSlider = true) }.apply { textSize = 12f }
             presetBtns.add(btn)
-            sizeRow.addView(btn, LinearLayout.LayoutParams(0, dp(34), 1f).apply { if (idx > 0) marginStart = dp(6) })
+            sizeRow.addView(btn, LinearLayout.LayoutParams(0, dp(34), 1f).apply { if (idx > 0) marginStart = dp(5) })
         }
         box.addView(sizeRow, LinearLayout.LayoutParams(-1, -2).apply { bottomMargin = dp(6) })
 
-        sizeSlider = einkSlider(max = 26, progress = ((curScale - 0.4f) * 10f).roundToInt().coerceIn(0, 26)) { v, fromUser ->
-            curScale = (4 + v) / 10f
+        sizeSlider = einkSlider(max = 40, progress = scaleToProgress(curScale)) { v, fromUser ->
+            curScale = progressToScale(v)
             refreshPreview()
             if (fromUser) {
                 brushScales[brush] = curScale
@@ -755,6 +817,12 @@ class StudioActivity : Activity() {
         box.addView(sheetTitle("Guides, Paper & Export"))
 
         box.addView(sectionHint("Drafting guides"))
+        box.addView(menuRow("Hold-to-Snap Shapes", if (canvasView.shapeRecognition) "On" else "Off", canvasView.shapeRecognition) {
+            canvasView.shapeRecognition = !canvasView.shapeRecognition
+            prefs.edit().putBoolean("shape_recognition", canvasView.shapeRecognition).apply()
+            showOverflowOverlay()
+        }, LinearLayout.LayoutParams(-1, dp(42)).apply { bottomMargin = dp(5) })
+
         box.addView(menuRow("Floating Ruler", if (canvasView.ruler.visible) "Active" else "Off", canvasView.ruler.visible) {
             canvasView.toggleRuler()
             overlayHost.dismiss()
@@ -981,7 +1049,13 @@ class StudioActivity : Activity() {
             }
             box.addView(row, LinearLayout.LayoutParams(-1, -2).apply { bottomMargin = dp(4) })
         }
-        overlayHost.showCard(box, gravity = Gravity.TOP or Gravity.CENTER_HORIZONTAL, maxWidthDp = 250, marginTopDp = 64)
+        val selRect = canvasView.selectionScreenRect()
+        val loc = IntArray(2)
+        canvasView.getLocationInWindow(loc)
+        val marginTop = if (selRect != null) {
+            ((loc[1] + selRect.top) / resources.displayMetrics.density).roundToInt().coerceIn(58, 520)
+        } else 64
+        overlayHost.showCard(box, gravity = Gravity.TOP or Gravity.CENTER_HORIZONTAL, maxWidthDp = 250, marginTopDp = marginTop)
     }
 
     private fun showLayersOverlay() {

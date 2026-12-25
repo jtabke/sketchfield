@@ -147,13 +147,13 @@ enum class ProductBrush(
             profile.minWidth + (profile.maxWidth - profile.minWidth) * p
         }
         val tiltMult = if (tiltSensitive) StylusCalibration.pencilTiltMultiplier(tiltRad, profile.tiltWidthMax) else 1f
-        return base * scale.coerceIn(0.3f, 3.5f) * tiltMult
+        return base * scale.coerceIn(0.25f, 5.0f) * tiltMult
     }
 
     /** Worst-case radius for spatial culling and bounding boxes. */
     fun maxRadius(scale: Float = 1f): Double {
         val tiltMax = if (tiltSensitive) profile.tiltWidthMax else 1f
-        return profile.maxWidth * scale.coerceIn(0.3f, 3.5f) * tiltMax * 0.5
+        return profile.maxWidth * scale.coerceIn(0.25f, 5.0f) * tiltMax * 0.5
     }
 
     /**

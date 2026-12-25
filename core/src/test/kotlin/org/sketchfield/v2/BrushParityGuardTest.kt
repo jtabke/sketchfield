@@ -127,4 +127,28 @@ class BrushParityGuardTest {
         assertTrue(added != null && doc.lastDamageBounds != null)
         assertTrue(doc.lastDamageBounds!!.width < 200.0)
     }
+
+    @Test fun holdToSnapRecognizesLinesAndCirclesOnlyWhenHeldStill() {
+        // Fast freehand line (120 ms total, no end hold) must NOT snap.
+        val fastLine = PackedSamples.from((0..12).map { i ->
+            InputPoint(100.0 + i * 20.0, 200.0 + (if (i % 2 == 0) 2.0 else -2.0), i * 10L, 0.5f)
+        })
+        assertTrue(org.sketchfield.v2.tools.ShapeRecognizer.recognizeHoldSnap(fastLine, 1.0) == null)
+
+        // Held straight line (pauses 450 ms at endpoint) snaps cleanly to 2 endpoints.
+        val heldLine = PackedSamples.from(
+            (0..12).map { i -> InputPoint(100.0 + i * 20.0, 200.0 + (if (i % 2 == 0) 2.5 else -2.5), i * 12L, 0.5f) } +
+                listOf(InputPoint(341.0, 201.0, 620L, 0.5f)),
+        )
+        val snappedLine = org.sketchfield.v2.tools.ShapeRecognizer.recognizeHoldSnap(heldLine, 1.0)
+        assertTrue("Expected held line to snap", snappedLine != null && snappedLine.size == 2)
+
+        // Held closed circle snaps to smooth fitted ellipse.
+        val circlePts = (0..36).map { i ->
+            val a = 2.0 * Math.PI * i / 36.0
+            InputPoint(400.0 + kotlin.math.cos(a) * 90.0, 400.0 + kotlin.math.sin(a) * 90.0, i * 12L, 0.5f)
+        } + listOf(InputPoint(490.0, 401.0, 920L, 0.5f))
+        val snappedCircle = org.sketchfield.v2.tools.ShapeRecognizer.recognizeHoldSnap(PackedSamples.from(circlePts), 1.0)
+        assertTrue("Expected held circle to snap", snappedCircle != null && snappedCircle.size >= 16)
+    }
 }

@@ -366,7 +366,10 @@ class BooxTouchHelperBridge : FastInkBridge {
             else -> TouchHelper.STROKE_STYLE_FOUNTAIN
         }
         val mult = if (state.brush.pressureSensitive) profile.booxLiveWidthMult * curveScale * handComp else profile.booxLiveWidthMult
-        val minLivePx = if (state.brush.pressureSensitive && camera.scale >= 0.45) profile.booxLiveMinPx else 1.2f
+        // Scale FOUNTAIN low-end safety floor proportionally when user selects Fine (< 1.0x) sizes
+        // so small brush sizes visibly draw thinner live instead of clamping at 5.4-6.2 px.
+        val scaledMinPx = (profile.booxLiveMinPx * state.widthScale.coerceAtMost(1.0f)).coerceAtLeast(2.6f)
+        val minLivePx = if (state.brush.pressureSensitive && camera.scale >= 0.45) scaledMinPx else 1.2f
         val w = (profile.maxWidth * state.widthScale * mult * camera.scale).toFloat().coerceAtLeast(minLivePx)
         val argb = if (profile.booxLiveTintWhite > 0f) blendWhite(state.color.argb, profile.booxLiveTintWhite) else state.color.argb
         return NativeBrush(sdkStyle, w, argb)

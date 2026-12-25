@@ -49,7 +49,7 @@ CANVAS_Y2=$(( H * 45 / 100 ))
 
 # Normalize starting tool (select Black + Brush) before resetting gfxinfo so we measure pure switching.
 adb shell input tap "$RAIL_X" 605
-adb shell input tap "$RAIL_X" 1060
+adb shell input tap "$RAIL_X" 1006
 sleep 0.3
 adb shell dumpsys gfxinfo "$PKG" reset >/dev/null
 
@@ -61,8 +61,9 @@ done
 # Quick swipe across canvas (exercises frame rendering / UI responsiveness)
 adb shell input swipe "$CANVAS_X1" "$CANVAS_Y1" "$CANVAS_X2" "$CANVAS_Y1" 140
 adb shell input swipe "$CANVAS_X2" "$CANVAS_Y1" "$CANVAS_X1" "$CANVAS_Y2" 140
-# Rapid color taps after strokes (Gray 7, Gray 2, Black, Gray 7, Black)
-for dy in 1135 1210 1060 1135 1060; do
+# Rapid distinct color taps after strokes (Black=1006, Gray 2=1146, Gray 7=1076, Black=1006, Gray 2=1146)
+# — avoids double-tapping an active swatch (which intentionally opens brush settings) or White (GPU switch).
+for dy in 1006 1146 1076 1006 1146; do
   adb shell input tap "$RAIL_X" "$dy"
 done
 sleep 0.6

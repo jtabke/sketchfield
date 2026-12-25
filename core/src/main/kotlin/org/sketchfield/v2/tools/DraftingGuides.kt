@@ -296,3 +296,58 @@ object LassoSelector {
         return inside
     }
 }
+
+/**
+ * Hold-to-snap freehand shape recognizer built on [org.sketchfield.core.ink.ShapeInk].
+ * Recognizes straight lines, tilted/orthogonal rectangles & squares, triangles, and ellipses/circles
+ * when the stylus pauses still at the end of a stroke (>= [minHoldMs]). Works identically on BOOX
+ * raw-ink strokes and GPU WYSIWYG strokes with zero extra latency during normal freehand drawing.
+ */
+object ShapeRecognizer {
+    fun recognizeHoldSnap(
+        samples: PackedSamples,
+        cameraScale: Double,
+        minHoldMs: Long = 380L,
+        holdRadiusPx: Double = 16.0,
+        minSizePx: Double = 28.0,
+    ): PackedSamples? {
+        val n = samples.size
+        if (n < 5) return null
+        val scale = cameraScale.coerceAtLeast(0.05)
+        val holdRadWorld = holdRadiusPx / scale
+        val endX = samples.x(n - 1)
+        val endY = samples.y(n - 1)
+        val endT = samples.timeMs(n - 1)
+        var dwellStart = n - 1
+        while (dwellStart > 0 && hypot(samples.x(dwellStart - 1) - endX, samples.y(dwellStart - 1) - endY) <= holdRadWorld) {
+            dwellStart--
+        }
+        val dwellMs = endT - samples.timeMs(dwellStart)
+        if (dwellMs < minHoldMs) return null
+
+        val bodyCount = (dwellStart + 1).coerceIn(5, n)
+        val viewSamples = ArrayList<org.sketchfield.core.ink.StrokeSample>(bodyCount)
+        var pSum = 0f
+        for (i in 0 until bodyCount) {
+            val p = samples.pressure(i)
+            pSum += p
+            viewSamples.add(
+                org.sketchfield.core.ink.StrokeSample(
+                    x = samples.x(i) * scale,
+                    y = samples.y(i) * scale,
+                    timeMs = samples.timeMs(i),
+                    pressure = p,
+                )
+            )
+        }
+        val recognized = org.sketchfield.core.ink.ShapeInk.recognize(viewSamples, minSize = minSizePx) ?: return null
+        if (recognized.size < 2) return null
+        val avgP = (pSum / bodyCount).coerceIn(0.35f, 0.85f)
+        val inv = 1.0 / scale
+        val out = ArrayList<InputPoint>(recognized.size)
+        for (s in recognized) {
+            out.add(InputPoint(s.x * inv, s.y * inv, s.timeMs, avgP, 0f))
+        }
+        return PackedSamples.from(out)
+    }
+}

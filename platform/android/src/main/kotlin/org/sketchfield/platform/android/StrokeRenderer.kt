@@ -1011,7 +1011,7 @@ class StrokeRenderer {
             else -> 3
         }
 
-        fun quantizeAlpha(a: Int): Int = ((a + 8) / 16 * 16).coerceIn(72, 255)
+        fun quantizeAlpha(a: Int): Int = ((a + 4) / 8 * 8).coerceIn(72, 255)
 
         val pencilGrainShaders: Array<BitmapShader> by lazy {
             val size = 64

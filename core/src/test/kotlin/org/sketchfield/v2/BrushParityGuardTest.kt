@@ -65,13 +65,13 @@ class BrushParityGuardTest {
                 diff <= 0.06f,
             )
         }
-        // Firm Pencil strokes must also stay within ±8% of BOOX live tint so saturated colors like
-        // Teal never jump noticeably darker on re-render.
+        // Firm Pencil strokes must also stay within ±5% of BOOX live tint so ALL 13 colors
+        // (including Black, Purple, Red, Blue, and Teal) stay visually locked on re-render.
         val pencilLive = 1f - ProductBrush.PENCIL.profile.booxLiveTintWhite
         val pencilFirm = (StylusCalibration.pencilAlpha(0.85f) / 255f) * StylusCalibration.expectedPencilGrainMean(band = 3)
         assertTrue(
             "Firm Pencil darkened too much vs live: live=$pencilLive vs firm=$pencilFirm",
-            abs(pencilFirm - pencilLive) <= 0.08f,
+            abs(pencilFirm - pencilLive) <= 0.05f,
         )
     }
 

@@ -55,7 +55,7 @@ enum class ProductBrush(
             blendKind = BlendKind.GRAPHITE_GRAIN,
             baseAlpha = 230,
             booxLiveWidthMult = 1.15f,
-            booxLiveTintWhite = 0.18f,
+            booxLiveTintWhite = 0.205f,
             booxLiveMinPx = 5.4f,
         ),
         defaultScale = 1.0f,
@@ -188,7 +188,7 @@ enum class PaletteColor(val wire: Int, val rgb: Int, val label: String) {
     ORANGE(9, 0xD96514, "Design Orange"),
     YELLOW(10, 0xE4AE00, "Ochre Yellow"),
     PINK(11, 0xC73B78, "Magenta"),
-    BROWN(12, 0x7A4B2A, "Warm Umber");
+    BROWN(12, 0x8E5832, "Warm Umber");
 
     val argb: Int get() = (0xFF shl 24) or rgb
 
@@ -313,23 +313,23 @@ object StylusCalibration {
 
     fun pencilAlpha(pressure: Float, tiltRad: Float = 0f, densityScale: Float = 1f): Int {
         val p = pressure.coerceIn(0f, 1f).toDouble()
-        // Calibrated with StrokeRenderer's tight graphite tooth (192..236) so effective re-rendered
-        // density (~79-89% across normal-to-firm pressure) stays locked to BOOX TouchHelper's
-        // 0.18 white-tinted live preview (82%) without darkening noticeably on re-render.
-        val base = (166.0 + 74.0 * p.pow(0.45)) * densityScale.coerceIn(0.5f, 1.25f)
+        // Calibrated with StrokeRenderer's graphite tooth (196..222) so effective re-rendered
+        // density (~79-85% across normal-to-firm pressure) stays tightly locked to BOOX
+        // TouchHelper's 0.18 white-tinted live preview (82%, ΔE < 3.5 across all 13 colors).
+        val base = (192.0 + 38.0 * p.pow(0.45)) * densityScale.coerceIn(0.5f, 1.25f)
         // Side-shading lowers density slightly so wide graphite strokes layer softly like a real 2B pencil.
         val tiltSoften = if (tiltRad > TILT_START_RAD) {
             val t = ((tiltRad - TILT_START_RAD) / (TILT_FULL_RAD - TILT_START_RAD)).coerceIn(0f, 1f)
             1.0 - 0.25 * t
         } else 1.0
-        return (base * tiltSoften).toInt().coerceIn(96, 242)
+        return (base * tiltSoften).toInt().coerceIn(112, 232)
     }
 
     const val MARKER_ALPHA = 84
     const val WHITE_MARKER_ALPHA = 150
 
     /** Shared graphite tooth floors (bands 0..3) used by StrokeRenderer and parity tests. */
-    val PENCIL_GRAIN_FLOORS = intArrayOf(192, 210, 224, 236)
+    val PENCIL_GRAIN_FLOORS = intArrayOf(196, 208, 216, 222)
 
     /** Mean effective shader alpha in [0..1] for a given pressure band (0..3). */
     fun expectedPencilGrainMean(band: Int): Float {

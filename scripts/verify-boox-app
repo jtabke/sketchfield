@@ -47,9 +47,14 @@ CANVAS_X2=$(( W * 70 / 100 ))
 CANVAS_Y1=$(( H * 30 / 100 ))
 CANVAS_Y2=$(( H * 45 / 100 ))
 
-# Normalize starting tool (select Black + Brush) before resetting gfxinfo so we measure pure switching.
+# Normalize starting tool deterministically (Pencil=Gray 2, then Brush=Black) before resetting
+# gfxinfo so rapid color taps never collide with an already-active swatch (which opens brush settings).
+adb shell input tap "$RAIL_X" 320
+adb shell input tap "$RAIL_X" 225
+adb shell input tap "$RAIL_X" 1146
 adb shell input tap "$RAIL_X" 605
 adb shell input tap "$RAIL_X" 1006
+adb shell input tap 1200 1200
 sleep 0.3
 adb shell dumpsys gfxinfo "$PKG" reset >/dev/null
 

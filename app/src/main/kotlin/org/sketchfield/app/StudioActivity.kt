@@ -268,7 +268,7 @@ class StudioActivity : Activity() {
         }
         addView(titleButton, LinearLayout.LayoutParams(0, -2, 1f))
 
-        // Compact Zoom + Rotation HUD pill (tap to reset 100% / 0°)
+        // Compact Zoom + Rotation HUD pill (tap toggles 100% / Fit to sketch)
         zoomHudPill = TextView(this@StudioActivity).apply {
             text = "100%"
             textSize = 12f
@@ -277,7 +277,15 @@ class StudioActivity : Activity() {
             gravity = Gravity.CENTER
             setBackgroundResource(R.drawable.editor_pill_background)
             setPadding(dp(10), dp(4), dp(10), dp(4))
-            setOnClickListener { canvasView.resetZoomAndRotation() }
+            setOnClickListener {
+                if (kotlin.math.abs(canvasView.camera.scale - 1.0) > 0.02 ||
+                    kotlin.math.abs(canvasView.camera.angleRad) > 0.01
+                ) {
+                    canvasView.resetZoomAndRotation()
+                } else {
+                    canvasView.fitToContent()
+                }
+            }
         }
         addView(zoomHudPill, LinearLayout.LayoutParams(-2, dp(32)).apply { marginEnd = dp(4) })
 
@@ -285,10 +293,8 @@ class StudioActivity : Activity() {
 
         undoBtn = iconActionButton(R.drawable.ic_undo, "Undo") { performUndo() }
         redoBtn = iconActionButton(R.drawable.ic_redo, "Redo") { performRedo() }
-        val fitBtn = iconActionButton(R.drawable.ic_overview, "Fit to sketch") { canvasView.fitToContent() }
         addView(undoBtn, LinearLayout.LayoutParams(dp(42), dp(42)))
         addView(redoBtn, LinearLayout.LayoutParams(dp(42), dp(42)))
-        addView(fitBtn, LinearLayout.LayoutParams(dp(42), dp(42)))
 
         addView(vSep(), LinearLayout.LayoutParams(dp(1).coerceAtLeast(1), dp(22)).apply { marginHorizontal(dp(3)) })
 

@@ -162,6 +162,7 @@ class StudioActivity : Activity() {
         shell.addView(workspace, LinearLayout.LayoutParams(-1, 0, 1f))
 
         overlayHost = OverlayHost(this) { visible, dismissedRect ->
+            if (visible) canvasView.cancelTransientGestures()
             canvasView.onOverlayVisible(visible)
             if (visible) {
                 canvasView.pulseUiView(overlayHost)
@@ -226,6 +227,7 @@ class StudioActivity : Activity() {
 
     override fun onDestroy() {
         canvasView.removeCallbacks(autosaveRunnable)
+        canvasView.releaseResources()
         saveExecutor.shutdown()
         store.close()
         super.onDestroy()
@@ -865,6 +867,7 @@ class StudioActivity : Activity() {
             val stage = (0 until workspace.childCount).map { workspace.getChildAt(it) }
                 .first { it !== leftRail && it !== railDivider }
             assembleWorkspace(stage)
+            canvasView.onHostResumed(true)
             overlayHost.dismiss()
         }, LinearLayout.LayoutParams(-1, dp(42)))
 

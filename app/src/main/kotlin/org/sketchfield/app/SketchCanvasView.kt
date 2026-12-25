@@ -257,6 +257,8 @@ class SketchCanvasView(
     fun toggleRuler() {
         if (!ruler.visible && width > 0 && height > 0) ruler.reset(width, height, resources.displayMetrics.density)
         ruler.visible = !ruler.visible
+        rulerDragMode = 0; rulerP0Id = MotionEvent.INVALID_POINTER_ID; rulerP1Id = MotionEvent.INVALID_POINTER_ID
+        pendingAntiGhostSettle = true
         syncFastInk()
         requestRedraw(null)
         onGuidesChanged?.invoke()
@@ -268,9 +270,33 @@ class SketchCanvasView(
             symmetry.axisY = camera.worldY(width * 0.5, height * 0.5)
         }
         symmetry.mode = next
+        symmetryDragId = MotionEvent.INVALID_POINTER_ID
+        pendingAntiGhostSettle = true
         syncFastInk()
         requestRedraw(null)
         onGuidesChanged?.invoke()
+    }
+
+    /** Cancel any transient gesture pointers (e.g., when an overlay opens or activity pauses). */
+    fun cancelTransientGestures() {
+        activePointerId = MotionEvent.INVALID_POINTER_ID
+        activeTool?.onCancel(); activeTool = null
+        shapeStart = null; shapeEnd = null
+        lassoPoly.clear()
+        dragSelection = false; dragDx = 0.0; dragDy = 0.0
+        rulerDragMode = 0; rulerP0Id = MotionEvent.INVALID_POINTER_ID; rulerP1Id = MotionEvent.INVALID_POINTER_ID
+        symmetryDragId = MotionEvent.INVALID_POINTER_ID
+        rulerLockedEdge = 0
+        if (navActive) endNav()
+    }
+
+    /** Release BOOX/GPU resources once on permanent Activity destruction (not on view reparent). */
+    fun releaseResources() {
+        cancelTransientGestures()
+        removeCallbacks(pacedRedrawRunnable)
+        sceneNode.discardDisplayList()
+        fastInk.release()
+        renderer.clearGeometryCache()
     }
 
     fun clearSelection() {
@@ -379,6 +405,14 @@ class SketchCanvasView(
     override fun onAttachedToWindow() {
         super.onAttachedToWindow()
         if (Build.VERSION.SDK_INT >= 30) requestUnbufferedDispatch(InputDevice.SOURCE_CLASS_POINTER)
+        // Restore viewReady & redraw on re-attach (e.g., after swapping Tool Rail Side where
+        // dimensions stay identical so onSizeChanged does not re-fire).
+        if (width > 0 && height > 0) {
+            viewReady = true
+            sceneNodeDirty = true
+            requestRedraw(null)
+            syncFastInk()
+        }
     }
 
     override fun onWindowFocusChanged(hasWindowFocus: Boolean) {
@@ -397,9 +431,9 @@ class SketchCanvasView(
     override fun onDetachedFromWindow() {
         viewReady = false
         removeCallbacks(pacedRedrawRunnable)
-        sceneNode.discardDisplayList()
-        fastInk.release()
-        renderer.clearGeometryCache()
+        // Only pause BOOX raw ink here — permanent teardown lives in releaseResources() so
+        // transient reparenting (such as swapping Tool Rail Side) never freezes the canvas.
+        fastInk.onResumed(false)
         super.onDetachedFromWindow()
     }
 
@@ -407,6 +441,14 @@ class SketchCanvasView(
     override fun onTouchEvent(event: MotionEvent): Boolean {
         val action = event.actionMasked
         val idx = event.actionIndex
+
+        // Defensive reset: a fresh primary ACTION_DOWN can never belong to a stale prior gesture.
+        if (action == MotionEvent.ACTION_DOWN) {
+            activePointerId = MotionEvent.INVALID_POINTER_ID
+            rulerDragMode = 0; rulerP0Id = MotionEvent.INVALID_POINTER_ID; rulerP1Id = MotionEvent.INVALID_POINTER_ID
+            symmetryDragId = MotionEvent.INVALID_POINTER_ID
+            if (activeTool != null) { activeTool?.onCancel(); activeTool = null }
+        }
 
         // 1. Floating Ruler handle & 1-tap close (fingers or tap on ×)
         if (ruler.visible && activeTool == null && handleRulerTouch(event)) return true
@@ -642,6 +684,7 @@ class SketchCanvasView(
                 val sx = event.getX(0).toDouble(); val sy = event.getY(0).toDouble()
                 if (ruler.hitTestClose(sx, sy, 28.0 * d)) {
                     ruler.visible = false
+                    pendingAntiGhostSettle = true
                     syncFastInk(); requestRedraw(null); onGuidesChanged?.invoke()
                     return true
                 }
@@ -689,7 +732,9 @@ class SketchCanvasView(
             }
             MotionEvent.ACTION_UP, MotionEvent.ACTION_POINTER_UP, MotionEvent.ACTION_CANCEL -> {
                 if (rulerDragMode != 0) {
-                    if (action == MotionEvent.ACTION_UP || action == MotionEvent.ACTION_CANCEL || event.pointerCount <= 1) {
+                    val liftedId = event.getPointerId(event.actionIndex)
+                    if (action == MotionEvent.ACTION_UP || action == MotionEvent.ACTION_CANCEL ||
+                        liftedId == rulerP0Id || liftedId == rulerP1Id || event.pointerCount <= 2) {
                         rulerDragMode = 0; rulerP0Id = MotionEvent.INVALID_POINTER_ID; rulerP1Id = MotionEvent.INVALID_POINTER_ID
                         fastInk.onWysiwygContactChanged(false, this)
                         pendingAntiGhostSettle = true
@@ -711,12 +756,14 @@ class SketchCanvasView(
         when (action) {
             MotionEvent.ACTION_DOWN -> {
                 val sx = event.getX(0).toDouble(); val sy = event.getY(0).toDouble()
-                if (hypot(sx - closeX, sy - hy) <= 24.0 * d) {
+                if (hypot(sx - closeX, sy - hy) <= 28.0 * d) {
                     symmetry.mode = SymmetryGuide.Mode.OFF
+                    symmetryDragId = MotionEvent.INVALID_POINTER_ID
+                    pendingAntiGhostSettle = true
                     syncFastInk(); requestRedraw(null); onGuidesChanged?.invoke()
                     return true
                 }
-                if (event.getToolType(0) == MotionEvent.TOOL_TYPE_FINGER && hypot(sx - hx, sy - hy) <= 26.0 * d) {
+                if (event.getToolType(0) == MotionEvent.TOOL_TYPE_FINGER && hypot(sx - hx, sy - hy) <= 28.0 * d) {
                     symmetryDragId = event.getPointerId(0)
                     fastInk.onWysiwygContactChanged(true, this)
                     return true
@@ -733,12 +780,14 @@ class SketchCanvasView(
                     return true
                 }
             }
-            MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
+            MotionEvent.ACTION_UP, MotionEvent.ACTION_POINTER_UP, MotionEvent.ACTION_CANCEL -> {
                 if (symmetryDragId != MotionEvent.INVALID_POINTER_ID) {
-                    symmetryDragId = MotionEvent.INVALID_POINTER_ID
-                    fastInk.onWysiwygContactChanged(false, this)
-                    pendingAntiGhostSettle = true
-                    requestRedraw(null)
+                    if (action != MotionEvent.ACTION_POINTER_UP || event.getPointerId(event.actionIndex) == symmetryDragId) {
+                        symmetryDragId = MotionEvent.INVALID_POINTER_ID
+                        fastInk.onWysiwygContactChanged(false, this)
+                        pendingAntiGhostSettle = true
+                        requestRedraw(null)
+                    }
                     return true
                 }
             }
@@ -1105,16 +1154,29 @@ class SketchCanvasView(
             canvas.drawRect(box, guideDashPaint)
         }
 
-        // 6. Symmetry Guide axes & handle
+        // 6. Symmetry Guide axes & handle (projected through camera so mirror plane matches rotation!)
         if (symmetry.active) {
             val sx = camera.screenX(symmetry.axisX, symmetry.axisY)
             val sy = camera.screenY(symmetry.axisX, symmetry.axisY)
+            val span = (hypot(width.toDouble(), height.toDouble()) / camera.scale.coerceAtLeast(0.05)) * 1.5
             guideDashPaint.strokeWidth = 1.6f * d
             if (symmetry.mode == SymmetryGuide.Mode.VERTICAL || symmetry.mode == SymmetryGuide.Mode.QUADRANT) {
-                canvas.drawLine(sx, 0f, sx, height.toFloat(), guideDashPaint)
+                canvas.drawLine(
+                    camera.screenX(symmetry.axisX, symmetry.axisY - span),
+                    camera.screenY(symmetry.axisX, symmetry.axisY - span),
+                    camera.screenX(symmetry.axisX, symmetry.axisY + span),
+                    camera.screenY(symmetry.axisX, symmetry.axisY + span),
+                    guideDashPaint,
+                )
             }
             if (symmetry.mode == SymmetryGuide.Mode.HORIZONTAL || symmetry.mode == SymmetryGuide.Mode.QUADRANT) {
-                canvas.drawLine(0f, sy, width.toFloat(), sy, guideDashPaint)
+                canvas.drawLine(
+                    camera.screenX(symmetry.axisX - span, symmetry.axisY),
+                    camera.screenY(symmetry.axisX - span, symmetry.axisY),
+                    camera.screenX(symmetry.axisX + span, symmetry.axisY),
+                    camera.screenY(symmetry.axisX + span, symmetry.axisY),
+                    guideDashPaint,
+                )
             }
             val hx = sx.coerceIn(48f * d, (width - 48f * d).coerceAtLeast(48f * d))
             val hy = sy.coerceIn(48f * d, (height - 48f * d).coerceAtLeast(48f * d))

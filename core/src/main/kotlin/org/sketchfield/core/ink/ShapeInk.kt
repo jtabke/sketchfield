@@ -65,19 +65,26 @@ object ShapeInk {
         val dx = last.x - first.x
         val dy = last.y - first.y
         val chord = hypot(dx, dy)
+        val minDim = minOf(w, h)
+        val diag = hypot(w, h)
+        // Small hand-drawn shapes (20..80 px) naturally carry proportionally larger pixel hand
+        // tremor; apply a bounded small-shape boost while keeping large-shape gates strict.
+        val smallLineBoost = ((80.0 - chord) / 60.0).coerceIn(0.0, 1.0)
+        val smallShapeBoost = ((80.0 - minDim) / 60.0).coerceIn(0.0, 1.0)
 
         // 1. Straight line check (open stroke with small perpendicular deviation).
-        if (chord >= minSize && travel <= chord * 1.15 &&
-            samples.all { abs((it.x - first.x) * dy - (it.y - first.y) * dx) <= chord * maxOf(4.0, chord * 0.065) }
+        if (chord >= minSize && travel <= chord * (1.15 + 0.10 * smallLineBoost) &&
+            samples.all {
+                abs((it.x - first.x) * dy - (it.y - first.y) * dx) <=
+                    chord * maxOf(4.5, chord * (0.065 + 0.025 * smallLineBoost))
+            }
         ) return line(first, last)
 
         // 2. Closed shape gate (handles slight under-closure or slight overshoot at the seam).
-        val minDim = minOf(w, h)
-        val diag = hypot(w, h)
         if (minDim < minSize) return null
-        if (travel !in (w + h) * 1.15..(w + h) * 3.0) return null
+        if (travel !in (w + h) * 1.10..(w + h) * (3.0 + 0.6 * smallShapeBoost)) return null
 
-        val trimmed = trimClosedOvershoot(samples, minDim, minSize) ?: return null
+        val trimmed = trimClosedOvershoot(samples, minDim, minSize, smallShapeBoost) ?: return null
         val resampled = resampleClosed(trimmed, 64) ?: return null
         fun point(x: Double, y: Double) = first.copy(x = x, y = y)
 
@@ -96,9 +103,9 @@ object ShapeInk {
         }
         if (sectors != 255) return null
 
-        // 3. Try polygon recognition (rectangle/square at any tilt, or triangle).
-        val polyFit = fitPolygon(resampled, cx, cy, w, h, diag, ::point)
-        val ellipseFit = fitEllipse(resampled, l, r, t, b, ::point)
+        // 3. Try polygon recognition (rectangle/square at any tilt, or triangle) and arbitrary-tilt ellipse.
+        val polyFit = fitPolygon(resampled, cx, cy, w, h, diag, smallShapeBoost, ::point)
+        val ellipseFit = fitEllipse(resampled, cx, cy, smallShapeBoost, ::point)
 
         return when {
             polyFit != null && ellipseFit != null ->
@@ -112,11 +119,16 @@ object ShapeInk {
     private data class Fit(val points: List<StrokeSample>, val error: Double)
 
     /** Verify loop closure and trim a short closing overshoot past the start point. */
-    private fun trimClosedOvershoot(samples: List<StrokeSample>, minDim: Double, minSize: Double): List<StrokeSample>? {
+    private fun trimClosedOvershoot(
+        samples: List<StrokeSample>,
+        minDim: Double,
+        minSize: Double,
+        smallBoost: Double,
+    ): List<StrokeSample>? {
         val n = samples.size
         val first = samples.first()
         val last = samples.last()
-        val closeLimit = maxOf(minDim * 0.42, minSize * 0.85)
+        val closeLimit = maxOf(minDim * (0.42 + 0.14 * smallBoost), minSize * 0.95, 14.0 * smallBoost)
         val endDist = hypot(last.x - first.x, last.y - first.y)
         // Check if the final 25% of samples passes closer to start (closing overshoot).
         val tailStart = maxOf(3, (n * 3) / 4)
@@ -163,7 +175,7 @@ object ShapeInk {
     private data class Pt(val x: Double, val y: Double)
 
     private fun fitPolygon(
-        loop: List<Pt>, cx: Double, cy: Double, w: Double, h: Double, diag: Double,
+        loop: List<Pt>, cx: Double, cy: Double, w: Double, h: Double, diag: Double, smallBoost: Double,
         point: (Double, Double) -> StrokeSample,
     ): Fit? {
         // Start RDP from the point farthest from the centroid (most likely a true corner).
@@ -177,7 +189,7 @@ object ShapeInk {
         for (i in loop.indices) rotated.add(loop[(startIdx + i) % loop.size])
         rotated.add(rotated.first())
 
-        val eps = diag * 0.065
+        val eps = maxOf(diag * (0.065 + 0.025 * smallBoost), 3.0 * smallBoost)
         val simplified = rdp(rotated, eps).dropLast(1).toMutableList()
         // Merge near-duplicate or nearly-collinear vertices on the closed polygon.
         val minEdge = diag * 0.13
@@ -213,7 +225,7 @@ object ShapeInk {
                 val tri = listOf(a, b, c)
                 val (meanErr, maxErr) = polygonError(loop, tri)
                 val norm = minOf(w, h)
-                if (meanErr <= norm * 0.11 && maxErr <= norm * 0.26) {
+                if (meanErr <= norm * (0.11 + 0.05 * smallBoost) && maxErr <= norm * (0.26 + 0.09 * smallBoost)) {
                     return Fit(listOf(point(a.x, a.y), point(b.x, b.y), point(c.x, c.y), point(a.x, a.y)), meanErr / norm)
                 }
             }
@@ -277,13 +289,13 @@ object ShapeInk {
             fun toWorld(u: Double, v: Double) = Pt(u * cosT - v * sinT, u * sinT + v * cosT)
             val corners = listOf(toWorld(uMin, vMin), toWorld(uMax, vMin), toWorld(uMax, vMax), toWorld(uMin, vMax))
             val cornersVisited = corners.all { c ->
-                loop.any { hypot(it.x - c.x, it.y - c.y) <= hypot(rw, rh) * 0.22 }
+                loop.any { hypot(it.x - c.x, it.y - c.y) <= hypot(rw, rh) * (0.22 + 0.06 * smallBoost) }
             }
             if (!cornersVisited) continue
             val (meanErr, maxErr) = polygonError(loop, corners)
             val norm = minOf(rw, rh)
-            val meanLimit = if (simplified.size == 4) 0.12 else 0.095
-            if (meanErr <= norm * meanLimit && maxErr <= norm * 0.26) {
+            val meanLimit = (if (simplified.size == 4) 0.125 else 0.10) + 0.055 * smallBoost
+            if (meanErr <= norm * meanLimit && maxErr <= norm * (0.26 + 0.10 * smallBoost)) {
                 val fit = Fit(corners.map { point(it.x, it.y) } + point(corners[0].x, corners[0].y), meanErr / norm)
                 if (bestRect == null || fit.error < bestRect.error) bestRect = fit
             }
@@ -292,37 +304,79 @@ object ShapeInk {
     }
 
     private fun fitEllipse(
-        loop: List<Pt>, l: Double, r: Double, t: Double, b: Double,
+        loop: List<Pt>, cx: Double, cy: Double, smallBoost: Double,
         point: (Double, Double) -> StrokeSample,
     ): Fit? {
-        val cx = (l + r) * 0.5
-        val cy = (t + b) * 0.5
-        var rx = (r - l) * 0.5
-        var ry = (b - t) * 0.5
-        if (rx < 1e-3 || ry < 1e-3) return null
-        // Snap near-circles to an exact circle.
-        if (minOf(rx, ry) / maxOf(rx, ry) >= 0.86) {
-            val rad = (rx + ry) * 0.5
-            rx = rad; ry = rad
-        }
-        var sumErr = 0.0
-        var insideBand = 0
-        var maxErr = 0.0
+        // Compute 2x2 covariance principal axis so both axis-aligned AND tilted ellipses (e.g.
+        // isometric wheels/cylinders in product sketches) snap accurately at any size!
+        var cxx = 0.0; var cyy = 0.0; var cxy = 0.0
         for (p in loop) {
-            val d = hypot((p.x - cx) / rx, (p.y - cy) / ry)
-            val err = abs(d - 1.0)
-            sumErr += err
-            if (err > maxErr) maxErr = err
-            if (d in 0.72..1.28) insideBand++
+            val dx = p.x - cx; val dy = p.y - cy
+            cxx += dx * dx; cyy += dy * dy; cxy += dx * dy
         }
-        val meanErr = sumErr / loop.size
-        if (meanErr > 0.13 || maxErr > 0.34 || insideBand < (loop.size * 9) / 10) return null
-        val ring = List(48) { step ->
-            val angle = 2.0 * PI * step / 48.0
-            point(cx + rx * cos(angle), cy + ry * sin(angle))
+        val pcaTheta = 0.5 * atan2(2.0 * cxy, cxx - cyy)
+        val snapStep = PI * 0.5
+        val nearestCard = round(pcaTheta / snapStep) * snapStep
+        val candidateAngles = if (abs(pcaTheta - nearestCard) > Math.toRadians(8.0)) {
+            doubleArrayOf(0.0, pcaTheta)
+        } else {
+            doubleArrayOf(0.0)
         }
-        // Slightly prefer rectangles over ellipses when errors are very close on boxy shapes (ellipse error is normalized to radius = 0.5 * minDim, so divide by 2 to match minDim scale).
-        return Fit(ring + ring.first(), meanErr * 0.55)
+
+        val meanLimit = 0.13 + 0.065 * smallBoost
+        val maxLimit = 0.34 + 0.12 * smallBoost
+        val bandHalf = 0.28 + 0.10 * smallBoost
+        val minBandCount = (loop.size * (90 - (6 * smallBoost).toInt())) / 100
+
+        var best: Fit? = null
+        for (theta in candidateAngles) {
+            val cosT = cos(theta); val sinT = sin(theta)
+            var uMin = Double.POSITIVE_INFINITY; var uMax = Double.NEGATIVE_INFINITY
+            var vMin = Double.POSITIVE_INFINITY; var vMax = Double.NEGATIVE_INFINITY
+            for (p in loop) {
+                val dx = p.x - cx; val dy = p.y - cy
+                val u = dx * cosT + dy * sinT
+                val v = -dx * sinT + dy * cosT
+                if (u < uMin) uMin = u; if (u > uMax) uMax = u
+                if (v < vMin) vMin = v; if (v > vMax) vMax = v
+            }
+            val uMid = (uMin + uMax) * 0.5
+            val vMid = (vMin + vMax) * 0.5
+            var rx = (uMax - uMin) * 0.5
+            var ry = (vMax - vMin) * 0.5
+            if (rx < 1e-3 || ry < 1e-3) continue
+            // Snap near-circles to an exact circle.
+            if (minOf(rx, ry) / maxOf(rx, ry) >= 0.86) {
+                val rad = (rx + ry) * 0.5
+                rx = rad; ry = rad
+            }
+            var sumErr = 0.0
+            var insideBand = 0
+            var maxErr = 0.0
+            for (p in loop) {
+                val dx = p.x - cx; val dy = p.y - cy
+                val u = dx * cosT + dy * sinT - uMid
+                val v = -dx * sinT + dy * cosT - vMid
+                val d = hypot(u / rx, v / ry)
+                val err = abs(d - 1.0)
+                sumErr += err
+                if (err > maxErr) maxErr = err
+                if (d in (1.0 - bandHalf)..(1.0 + bandHalf)) insideBand++
+            }
+            val meanErr = sumErr / loop.size
+            if (meanErr > meanLimit || maxErr > maxLimit || insideBand < minBandCount) continue
+            val ecx = cx + uMid * cosT - vMid * sinT
+            val ecy = cy + uMid * sinT + vMid * cosT
+            val ring = List(48) { step ->
+                val angle = 2.0 * PI * step / 48.0
+                val lu = rx * cos(angle)
+                val lv = ry * sin(angle)
+                point(ecx + lu * cosT - lv * sinT, ecy + lu * sinT + lv * cosT)
+            }
+            val fit = Fit(ring + ring.first(), meanErr * 0.55)
+            if (best == null || fit.error < best.error) best = fit
+        }
+        return best
     }
 
     private fun polygonError(loop: List<Pt>, verts: List<Pt>): Pair<Double, Double> {

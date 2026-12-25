@@ -96,4 +96,54 @@ class ShapeInkTest {
         val tinyB = a.copy(x = a.x + 1e-8, y = a.y + 1e-8, timeMs = 200L)
         assertEquals(listOf(a, tinyB), ShapeInk.snapLine(a, tinyB))
     }
+
+    @Test fun recognizesSmallHandDrawnShapesAndTiltedEllipsesWithoutFalsePositives() {
+        // Small 28 px hand-drawn circle with realistic ~2.5 px wobble & small gap.
+        val smallCircle = List(22) { i ->
+            val a = 2 * PI * i / 24.0
+            val w = 14.0 + (if (i % 3 == 0) 2.2 else -1.6)
+            p(100.0 + w * cos(a), 100.0 + w * sin(a))
+        }
+        assertEquals("Small 28px circle should snap", 49, ShapeInk.recognize(smallCircle, 18.0)?.size)
+
+        // Small 30 px hand-drawn checkbox square with slight wobble & closing gap.
+        val smallSquare = listOf(
+            p(0.0, 1.5), p(15.0, -1.0), p(31.0, 1.0),
+            p(30.0, 16.0), p(31.5, 30.0),
+            p(15.0, 31.5), p(-1.0, 29.5),
+            p(1.0, 15.0), p(2.0, 4.0),
+        )
+        assertEquals("Small 30px square should snap", 5, ShapeInk.recognize(smallSquare, 18.0)?.size)
+
+        // Small 32 px triangle.
+        val smallTri = listOf(
+            p(16.0, 0.0), p(25.0, 15.0), p(33.0, 31.0),
+            p(16.0, 32.5), p(-1.0, 30.0),
+            p(8.0, 14.0), p(15.0, 2.5),
+        )
+        assertEquals("Small 32px triangle should snap", 4, ShapeInk.recognize(smallTri, 18.0)?.size)
+
+        // Small 24 px short line with slight hand wobble.
+        val smallLine = listOf(p(0.0, 0.0), p(6.0, 1.2), p(12.0, -1.0), p(18.0, 1.1), p(24.0, 0.0))
+        assertEquals("Small 24px line should snap", 2, ShapeInk.recognize(smallLine, 18.0)?.size)
+
+        // Tilted 35-degree isometric ellipse (e.g. product-sketch wheel/cylinder).
+        val tilt = Math.toRadians(35.0)
+        val ct = cos(tilt); val st = sin(tilt)
+        val tiltedEllipse = List(36) { i ->
+            val a = 2 * PI * i / 36.0
+            val u = 70.0 * cos(a); val v = 28.0 * sin(a)
+            p(300.0 + u * ct - v * st, 300.0 + u * st + v * ct)
+        }
+        assertEquals("Tilted 35deg ellipse should snap", 49, ShapeInk.recognize(tiltedEllipse, 18.0)?.size)
+
+        // Negative checks: tiny 8 px dot and S-curve must NOT snap.
+        val tinyDot = List(12) { i ->
+            val a = 2 * PI * i / 12.0
+            p(50.0 + 4.0 * cos(a), 50.0 + 4.0 * sin(a))
+        }
+        assertNull("Tiny dot must not snap", ShapeInk.recognize(tinyDot, 18.0))
+        val sCurve = List(20) { i -> p(i * 6.0, 25.0 * sin(i * PI / 6.0)) }
+        assertNull("S-curve must not snap", ShapeInk.recognize(sCurve, 18.0))
+    }
 }

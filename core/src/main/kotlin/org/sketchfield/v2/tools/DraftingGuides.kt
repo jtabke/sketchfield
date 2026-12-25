@@ -308,14 +308,24 @@ object ShapeRecognizer {
     fun recognizeLiveSnap(
         samples: PackedSamples,
         cameraScale: Double,
-        minSizePx: Double = 28.0,
+        minSizePx: Double = 18.0,
     ): PackedSamples? {
         val n = samples.size
         if (n < 5) return null
         val scale = cameraScale.coerceAtLeast(0.05)
-        val viewSamples = ArrayList<org.sketchfield.core.ink.StrokeSample>(n)
+        // Trim trailing stationary hold-jitter points (< 3.5 px around endpoint) so micro-tremor
+        // during the 380 ms hold never distorts small shapes or inflates travel length.
+        val endX = samples.x(n - 1)
+        val endY = samples.y(n - 1)
+        val jitterRad = 3.5 / scale
+        var bodyEnd = n - 1
+        while (bodyEnd > 4 && hypot(samples.x(bodyEnd - 1) - endX, samples.y(bodyEnd - 1) - endY) <= jitterRad) {
+            bodyEnd--
+        }
+        val count = (bodyEnd + 1).coerceIn(5, n)
+        val viewSamples = ArrayList<org.sketchfield.core.ink.StrokeSample>(count)
         var pSum = 0f
-        for (i in 0 until n) {
+        for (i in 0 until count) {
             val p = samples.pressure(i)
             pSum += p
             viewSamples.add(
@@ -329,7 +339,7 @@ object ShapeRecognizer {
         }
         val recognized = org.sketchfield.core.ink.ShapeInk.recognize(viewSamples, minSize = minSizePx) ?: return null
         if (recognized.size < 2) return null
-        val avgP = (pSum / n).coerceIn(0.35f, 0.85f)
+        val avgP = (pSum / count).coerceIn(0.35f, 0.85f)
         val inv = 1.0 / scale
         val out = ArrayList<InputPoint>(recognized.size)
         for (s in recognized) {
@@ -342,8 +352,8 @@ object ShapeRecognizer {
         samples: PackedSamples,
         cameraScale: Double,
         minHoldMs: Long = 380L,
-        holdRadiusPx: Double = 16.0,
-        minSizePx: Double = 28.0,
+        holdRadiusPx: Double = 14.0,
+        minSizePx: Double = 18.0,
     ): PackedSamples? {
         val n = samples.size
         if (n < 5) return null

@@ -15,7 +15,6 @@ import kotlin.math.abs
 import kotlin.math.floor
 import kotlin.math.hypot
 import kotlin.math.roundToInt
-import kotlin.math.sqrt
 import org.sketchfield.v2.canvas.Camera
 import org.sketchfield.v2.canvas.PaperPattern
 import org.sketchfield.v2.canvas.PaperTone
@@ -24,8 +23,6 @@ import org.sketchfield.v2.document.FillObject
 import org.sketchfield.v2.document.SceneDocument
 import org.sketchfield.v2.document.StrokeObject
 import org.sketchfield.v2.document.TextObject
-import org.sketchfield.v2.document.WorldBounds
-import org.sketchfield.v2.ink.InputPoint
 import org.sketchfield.v2.ink.PackedSamples
 import org.sketchfield.v2.ink.PaletteColor
 import org.sketchfield.v2.ink.ProductBrush
@@ -459,19 +456,6 @@ class StrokeRenderer {
         }
     }
 
-    fun drawDraft(
-        canvas: Canvas,
-        points: List<InputPoint>,
-        brush: ProductBrush,
-        color: PaletteColor,
-        widthScale: Float,
-        camera: Camera,
-        tone: PaperTone,
-    ) {
-        if (points.isEmpty()) return
-        drawStroke(canvas, PackedSamples.from(points), brush, color, widthScale, camera, tone)
-    }
-
     fun drawStroke(
         canvas: Canvas,
         samples: PackedSamples,
@@ -567,47 +551,14 @@ class StrokeRenderer {
 
             fun flush(endCap: Boolean) {
                 if (ribN < 2) { ribN = 0; return }
-                var prevNx = 0f; var prevNy = 0f; var hasPrev = false
-                for (k in 0 until ribN) {
-                    val nx: Float; val ny: Float
-                    if (k < ribN - 1) {
-                        val dx = ribX[k + 1] - ribX[k]
-                        val dy = ribY[k + 1] - ribY[k]
-                        val len = hypot(dx.toDouble(), dy.toDouble()).toFloat()
-                        if (len > 1e-4f) {
-                            val snx = -dy / len; val sny = dx / len
-                            if (hasPrev) {
-                                val ax = prevNx + snx; val ay = prevNy + sny
-                                val alenSq = ax * ax + ay * ay
-                                if (alenSq > 0.1225f) {
-                                    val inv = 1f / sqrt(alenSq)
-                                    nx = ax * inv; ny = ay * inv
-                                } else {
-                                    nx = snx; ny = sny
-                                    if (!isPencil && ribR[k] >= 1.2f) canvas.drawCircle(ribX[k], ribY[k], ribR[k], fillPaint)
-                                }
-                            } else {
-                                nx = snx; ny = sny
-                            }
-                            prevNx = snx; prevNy = sny; hasPrev = true
-                        } else if (hasPrev) {
-                            nx = prevNx; ny = prevNy
-                        } else {
-                            nx = 0f; ny = 1f
-                        }
-                    } else {
-                        nx = if (hasPrev) prevNx else 0f
-                        ny = if (hasPrev) prevNy else 1f
-                    }
-                    val r = ribR[k]
-                    ribLx[k] = ribX[k] + nx * r; ribLy[k] = ribY[k] + ny * r
-                    ribRx[k] = ribX[k] - nx * r; ribRy[k] = ribY[k] - ny * r
-                }
                 path.rewind()
-                path.moveTo(ribLx[0], ribLy[0])
-                for (k in 1 until ribN) path.lineTo(ribLx[k], ribLy[k])
-                for (k in ribN - 1 downTo 0) path.lineTo(ribRx[k], ribRy[k])
-                path.close()
+                StrokeGeometryCompiler.appendRibbonToPath(
+                    target = path,
+                    xs = ribX, ys = ribY, rs = ribR,
+                    lx = ribLx, ly = ribLy, rx = ribRx, ry = ribRy,
+                    ribN = ribN,
+                    addJointCaps = !isPencil,
+                )
                 canvas.drawPath(path, fillPaint)
                 if (endCap && !isPencil && ribR[ribN - 1] >= 1f) {
                     canvas.drawCircle(ribX[ribN - 1], ribY[ribN - 1], ribR[ribN - 1], fillPaint)

@@ -26,18 +26,22 @@ rules from line 1 (and many are enforced automatically in `scripts/test_app_inva
 - **Active drags (Pan/Zoom/Spin, Ruler, Symmetry, Selection, Marker/White)**: Use BOOX's official
   high-level wrapper `EpdDeviceManager.enterAnimationUpdate(true)` on down and
   `EpdDeviceManager.exitAnimationUpdate(clear)` on up (`ACTION_POINTER_UP` / `ACTION_UP`), with
-  regional `EpdController.refreshScreenRegion(..., UpdateMode.ANIMATION_X)` during strokes and
-  post-swap `EpdController.handwritingRepaint(host, rect)` after `SwapBuffers` to clear ghosting.
+  typed `FastInkBridge.FrameSignal` values routed through `BooxEpdController`: regional
+  `EpdController.refreshScreenRegion(..., UpdateMode.ANIMATION_X / ANIMATION_QUALITY)` during
+  strokes (never `EpdController.invalidate()` inside `onDraw()`) and post-swap
+  `EpdController.handwritingRepaint(host, rect)` after `SwapBuffers` to clear ghosting.
 - **Overlay dismiss**: Wipe only the dismissed card's screen rectangle via regional
   `EpdController.handwritingRepaint(host, rect)` — zero full-screen flash, zero card-border ghosting.
 
 ## 3. Direct-GPU Vector Rendering (No Fragile CPU Tile Caches)
 - Keep `SketchCanvasView` a hardware-accelerated GPU `View` (never CPU software `SurfaceView`).
-- Compile committed stroke geometry once into origin-relative world-space `Path`s (preserving full
-  `Double` precision across the infinite canvas) and draw directly under the GPU camera matrix on
-  pan/zoom/spin. Never introduce LRU CPU bitmap tile caches that can evict or drop strokes mid-pan.
-- Use a single GPU VRAM `RenderNode` (`setUseCompositingLayer(true)`) strictly as the O(1) backdrop
-  during live WYSIWYG strokes.
+- Compile committed stroke geometry once into origin-relative world-space `Path`s in
+  `StrokeGeometryCompiler` (preserving full `Double` precision across the infinite canvas) and
+  draw directly under the GPU camera matrix on pan/zoom/spin. Keep decoded `ALPHA_8` fill masks
+  under a byte-budgeted LRU (`FillBitmapCache`, 24 MB cap) and `SoftReference` decode caches.
+- Own `sceneNode` (keyed by `hiddenIds` for O(1) selection drag & eraser sweep), `navNode`,
+  `DirtyRegion`, and 30 Hz pacing inside `CanvasRenderPipeline`. Mirror live symmetry drafts with
+  GPU `Canvas` matrices rather than cloning `PackedSamples` every frame.
 
 ## 4. Zero LCD Animations & Zero Artificial Tap Delays
 - Override `shouldDelayChildPressedState() = false` and `isScrollbarFadingEnabled = false` on every
@@ -46,12 +50,16 @@ rules from line 1 (and many are enforced automatically in `scripts/test_app_inva
   (`windowAnimationStyle = @null`), zero `PopupWindow`s (all sheets go through root `OverlayHost`).
 - Every selectable pill/button selector XML must provide explicit `state_activated="true"` contrast.
 
-## 5. Non-Blocking Raw Ink & Persistence Boundaries
+## 5. Non-Blocking Raw Ink, Async Fill & Persistence Boundaries
 - Never invoke BOOX `TouchHelper` IPC synchronously inside UI clicks (`onToolStateChanged` coalesces
-  at 80 ms and flushes immediately on stylus `ACTION_DOWN`).
+  at 80 ms and flushes immediately on stylus `ACTION_DOWN`; external edits like Undo/Redo defer
+  reopen by 240 ms so rapid undo bursts never thrash `TouchHelper`).
 - Whenever `TouchHelper` closes (two fingers down, overlay open, switch to Marker/White/Eraser),
   always flush uncommitted raw strokes (`closeHelper(flush = hasPendingRawInk)`).
-- Debounce SQLite WAL autosaves (≥ 1.2 s idle) and reuse the open scene database handle.
+- Run flood fill (`CanvasFillRunner.executeAsync`) on a dedicated background worker against an
+  immutable `SceneDocument.Snapshot` with revision guards.
+- Debounce incremental SQLite WAL autosaves (≥ 1.2 s idle) and off-UI-thread atomic PNG thumbnails
+  in `NotebookSessionController`, reusing the open scene database handle.
 
 ## 6. High-Contrast Monochrome Chrome & Kaleido 3 Color Discipline
 - **Zero pale-gray surface shading:** Use pure `#FFFFFF` white for cards, inputs, thumbnails, and

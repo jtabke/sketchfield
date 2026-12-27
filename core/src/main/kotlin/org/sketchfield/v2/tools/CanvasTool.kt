@@ -154,7 +154,16 @@ class EraserTool : CanvasTool {
     override val active: Boolean get() = state is State.Sweeping
     val pendingRemovedIds: Set<Long> get() = (state as? State.Sweeping)?.markedIds ?: emptySet()
 
-    override fun onDown(point: InputPoint, state: ToolState, camera: Camera, document: SceneDocument): WorldBounds? {
+    override fun onDown(point: InputPoint, state: ToolState, camera: Camera, document: SceneDocument): WorldBounds? =
+        onDown(point, state, camera, document, symmetry = null)
+
+    fun onDown(
+        point: InputPoint,
+        state: ToolState,
+        camera: Camera,
+        document: SceneDocument,
+        symmetry: SymmetryGuide?,
+    ): WorldBounds? {
         if (!document.canEditActive) return null
         val sweeping = State.Sweeping(
             worldRadius = state.eraserRadiusPx / camera.scale.coerceAtLeast(0.1),
@@ -162,10 +171,19 @@ class EraserTool : CanvasTool {
             lastY = point.y,
         )
         this.state = sweeping
-        return sweep(sweeping, point.x, point.y, document)
+        return sweepMirrored(sweeping, point.x, point.y, document, symmetry)
     }
 
-    override fun onMove(point: InputPoint, state: ToolState, camera: Camera, document: SceneDocument): WorldBounds? {
+    override fun onMove(point: InputPoint, state: ToolState, camera: Camera, document: SceneDocument): WorldBounds? =
+        onMove(point, state, camera, document, symmetry = null)
+
+    fun onMove(
+        point: InputPoint,
+        state: ToolState,
+        camera: Camera,
+        document: SceneDocument,
+        symmetry: SymmetryGuide?,
+    ): WorldBounds? {
         val sweeping = this.state as? State.Sweeping ?: return null
         val prevX = sweeping.lastX; val prevY = sweeping.lastY
         sweeping.lastX = point.x; sweeping.lastY = point.y
@@ -175,15 +193,24 @@ class EraserTool : CanvasTool {
         var damage: WorldBounds? = null
         for (i in 1..steps) {
             val t = i.toDouble() / steps
-            val d = sweep(sweeping, prevX + (point.x - prevX) * t, prevY + (point.y - prevY) * t, document)
+            val d = sweepMirrored(sweeping, prevX + (point.x - prevX) * t, prevY + (point.y - prevY) * t, document, symmetry)
             if (d != null) damage = damage?.union(d) ?: d
         }
         return damage
     }
 
-    override fun onUp(point: InputPoint?, state: ToolState, camera: Camera, document: SceneDocument): WorldBounds? {
+    override fun onUp(point: InputPoint?, state: ToolState, camera: Camera, document: SceneDocument): WorldBounds? =
+        onUp(point, state, camera, document, symmetry = null)
+
+    fun onUp(
+        point: InputPoint?,
+        state: ToolState,
+        camera: Camera,
+        document: SceneDocument,
+        symmetry: SymmetryGuide?,
+    ): WorldBounds? {
         val sweeping = this.state as? State.Sweeping ?: return null
-        if (point != null) onMove(point, state, camera, document)
+        if (point != null) onMove(point, state, camera, document, symmetry)
         val toDelete = sweeping.markedIds.toSet()
         this.state = State.Idle
         return if (document.removeObjects(toDelete)) document.lastDamageBounds else null
@@ -192,6 +219,22 @@ class EraserTool : CanvasTool {
     override fun onCancel(): WorldBounds? {
         state = State.Idle
         return null
+    }
+
+    private fun sweepMirrored(
+        sweeping: State.Sweeping,
+        wx: Double,
+        wy: Double,
+        document: SceneDocument,
+        symmetry: SymmetryGuide?,
+    ): WorldBounds? {
+        if (symmetry == null || !symmetry.active) return sweep(sweeping, wx, wy, document)
+        var damage: WorldBounds? = null
+        for ((mx, my) in symmetry.mirrorPoints(wx, wy)) {
+            val d = sweep(sweeping, mx, my, document)
+            if (d != null) damage = damage?.union(d) ?: d
+        }
+        return damage
     }
 
     private fun sweep(sweeping: State.Sweeping, wx: Double, wy: Double, document: SceneDocument): WorldBounds? {

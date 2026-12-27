@@ -228,7 +228,7 @@ internal class StrokeGeometryCompiler {
             push(tx, ty, tw * 0.5f)
             fx = tx; fy = ty; fw = tw
         }
-        appendRibbonToPath(out, ribN, addJointCaps = true)
+        appendRibbonToPath(out, ribX, ribY, ribR, ribLx, ribLy, ribRx, ribRy, ribN, addJointCaps = true)
         if (ribN >= 2 && ribR[ribN - 1] >= 0.02f) {
             out.addCircle(ribX[ribN - 1], ribY[ribN - 1], ribR[ribN - 1], Path.Direction.CW)
         }
@@ -273,7 +273,7 @@ internal class StrokeGeometryCompiler {
                 nextKey == runKey) continue
             if (tx == fx && ty == fy) continue
             if (nextKey != runKey) {
-                appendRibbonToPath(curPath, ribN, addJointCaps = false)
+                appendRibbonToPath(curPath, ribX, ribY, ribR, ribLx, ribLy, ribRx, ribRy, ribN, addJointCaps = false)
                 runs.add(CachedStroke.PencilRun(curPath, runKey.band, runKey.alpha))
                 ribN = 0
                 curPath = Path()
@@ -283,57 +283,67 @@ internal class StrokeGeometryCompiler {
             push(tx, ty, tw * 0.5f)
             fx = tx; fy = ty; fw = tw
         }
-        appendRibbonToPath(curPath, ribN, addJointCaps = false)
+        appendRibbonToPath(curPath, ribX, ribY, ribR, ribLx, ribLy, ribRx, ribRy, ribN, addJointCaps = false)
         runs.add(CachedStroke.PencilRun(curPath, runKey.band, runKey.alpha))
         return CachedStroke.PencilRuns(ox, oy, widthScale, flow, runs)
     }
 
-    private fun appendRibbonToPath(target: Path, ribN: Int, addJointCaps: Boolean) {
-        if (ribN < 2) return
-        var prevNx = 0f; var prevNy = 0f; var hasPrev = false
-        for (k in 0 until ribN) {
-            val nx: Float; val ny: Float
-            if (k < ribN - 1) {
-                val dx = ribX[k + 1] - ribX[k]; val dy = ribY[k + 1] - ribY[k]
-                val len = hypot(dx.toDouble(), dy.toDouble()).toFloat()
-                if (len > 1e-4f) {
-                    val snx = -dy / len; val sny = dx / len
-                    if (hasPrev) {
-                        val ax = prevNx + snx; val ay = prevNy + sny
-                        val alenSq = ax * ax + ay * ay
-                        if (alenSq > 0.1225f) {
-                            val inv = 1f / sqrt(alenSq)
-                            nx = ax * inv; ny = ay * inv
+    companion object {
+        fun appendRibbonToPath(
+            target: Path,
+            xs: FloatArray,
+            ys: FloatArray,
+            rs: FloatArray,
+            lx: FloatArray,
+            ly: FloatArray,
+            rx: FloatArray,
+            ry: FloatArray,
+            ribN: Int,
+            addJointCaps: Boolean,
+        ) {
+            if (ribN < 2) return
+            var prevNx = 0f; var prevNy = 0f; var hasPrev = false
+            for (k in 0 until ribN) {
+                val nx: Float; val ny: Float
+                if (k < ribN - 1) {
+                    val dx = xs[k + 1] - xs[k]; val dy = ys[k + 1] - ys[k]
+                    val len = hypot(dx.toDouble(), dy.toDouble()).toFloat()
+                    if (len > 1e-4f) {
+                        val snx = -dy / len; val sny = dx / len
+                        if (hasPrev) {
+                            val ax = prevNx + snx; val ay = prevNy + sny
+                            val alenSq = ax * ax + ay * ay
+                            if (alenSq > 0.1225f) {
+                                val inv = 1f / sqrt(alenSq)
+                                nx = ax * inv; ny = ay * inv
+                            } else {
+                                nx = snx; ny = sny
+                                if (addJointCaps && rs[k] >= 1.2f) {
+                                    target.addCircle(xs[k], ys[k], rs[k], Path.Direction.CW)
+                                }
+                            }
                         } else {
                             nx = snx; ny = sny
-                            if (addJointCaps && ribR[k] >= 1.2f) {
-                                target.addCircle(ribX[k], ribY[k], ribR[k], Path.Direction.CW)
-                            }
                         }
+                        prevNx = snx; prevNy = sny; hasPrev = true
+                    } else if (hasPrev) {
+                        nx = prevNx; ny = prevNy
                     } else {
-                        nx = snx; ny = sny
+                        nx = 0f; ny = 1f
                     }
-                    prevNx = snx; prevNy = sny; hasPrev = true
-                } else if (hasPrev) {
-                    nx = prevNx; ny = prevNy
                 } else {
-                    nx = 0f; ny = 1f
+                    nx = if (hasPrev) prevNx else 0f
+                    ny = if (hasPrev) prevNy else 1f
                 }
-            } else {
-                nx = if (hasPrev) prevNx else 0f
-                ny = if (hasPrev) prevNy else 1f
+                val r = rs[k]
+                lx[k] = xs[k] + nx * r; ly[k] = ys[k] + ny * r
+                rx[k] = xs[k] - nx * r; ry[k] = ys[k] - ny * r
             }
-            val r = ribR[k]
-            ribLx[k] = ribX[k] + nx * r; ribLy[k] = ribY[k] + ny * r
-            ribRx[k] = ribX[k] - nx * r; ribRy[k] = ribY[k] - ny * r
+            target.moveTo(lx[0], ly[0])
+            for (k in 1 until ribN) target.lineTo(lx[k], ly[k])
+            for (k in ribN - 1 downTo 0) target.lineTo(rx[k], ry[k])
+            target.close()
         }
-        target.moveTo(ribLx[0], ribLy[0])
-        for (k in 1 until ribN) target.lineTo(ribLx[k], ribLy[k])
-        for (k in ribN - 1 downTo 0) target.lineTo(ribRx[k], ribRy[k])
-        target.close()
-    }
-
-    companion object {
         fun grainBand(p: Float): Int = when {
             p < 0.30f -> 0
             p < 0.60f -> 1

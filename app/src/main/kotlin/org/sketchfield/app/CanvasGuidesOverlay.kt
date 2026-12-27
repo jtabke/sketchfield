@@ -13,6 +13,7 @@ import kotlin.math.roundToInt
 import org.sketchfield.v2.canvas.Camera
 import org.sketchfield.v2.ink.InputPoint
 import org.sketchfield.v2.tools.RulerGuide
+import org.sketchfield.v2.tools.SymmetryControlTargets
 import org.sketchfield.v2.tools.SymmetryGuide
 
 /**
@@ -23,8 +24,21 @@ import org.sketchfield.v2.tools.SymmetryGuide
 internal class CanvasGuidesOverlay {
 
     sealed interface SymmetryControlsLayout {
-        data class OnAxis(val hx: Float, val hy: Float, val closeX: Float, val closeY: Float) : SymmetryControlsLayout
-        data class OffScreenPill(val recenterRect: RectF, val closeRect: RectF) : SymmetryControlsLayout
+        fun toTargets(): SymmetryControlTargets
+
+        data class OnAxis(val hx: Float, val hy: Float, val closeX: Float, val closeY: Float) : SymmetryControlsLayout {
+            override fun toTargets(): SymmetryControlTargets =
+                SymmetryControlTargets.OnAxis(hx.toDouble(), hy.toDouble(), closeX.toDouble(), closeY.toDouble())
+        }
+
+        data class OffScreenPill(val recenterRect: RectF, val closeRect: RectF) : SymmetryControlsLayout {
+            override fun toTargets(): SymmetryControlTargets = SymmetryControlTargets.OffScreenPill(
+                recenterRect.left.toDouble(), recenterRect.top.toDouble(),
+                recenterRect.right.toDouble(), recenterRect.bottom.toDouble(),
+                closeRect.left.toDouble(), closeRect.top.toDouble(),
+                closeRect.right.toDouble(), closeRect.bottom.toDouble(),
+            )
+        }
     }
 
     private val strokePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
@@ -54,7 +68,7 @@ internal class CanvasGuidesOverlay {
         density: Float,
     ): SymmetryControlsLayout {
         val minHx = chromeInsets.left + 44f * density
-        val maxHx = (viewW - chromeInsets.right - 84f * density).coerceAtLeast(minHx)
+        val maxHx = (viewW - chromeInsets.right - 94f * density).coerceAtLeast(minHx)
         val minHy = chromeInsets.top + 44f * density
         val maxHy = (viewH - chromeInsets.bottom - 44f * density).coerceAtLeast(minHy)
 
@@ -62,7 +76,7 @@ internal class CanvasGuidesOverlay {
         val ay = camera.screenY(symmetry.axisX, symmetry.axisY)
 
         if (ax in minHx..maxHx && ay in minHy..maxHy) {
-            return SymmetryControlsLayout.OnAxis(ax, ay, ax + 36f * density, ay)
+            return SymmetryControlsLayout.OnAxis(ax, ay, ax + 46f * density, ay)
         }
 
         // For single-axis symmetry, slide the handle strictly along the axis line so it never
@@ -83,7 +97,7 @@ internal class CanvasGuidesOverlay {
                 val t = 0.0.coerceIn(seg.first, seg.second)
                 val hx = (ax + t * dx).toFloat()
                 val hy = (ay + t * dy).toFloat()
-                return SymmetryControlsLayout.OnAxis(hx, hy, hx + 36f * density, hy)
+                return SymmetryControlsLayout.OnAxis(hx, hy, hx + 46f * density, hy)
             }
         }
 

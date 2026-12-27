@@ -23,8 +23,6 @@ import android.widget.TextView
 import android.widget.Toast
 import java.io.FileOutputStream
 import java.io.OutputStreamWriter
-import java.util.concurrent.Executors
-import java.util.concurrent.TimeUnit
 import kotlin.math.PI
 import kotlin.math.abs
 import kotlin.math.roundToInt
@@ -50,6 +48,7 @@ class StudioActivity : Activity() {
     internal lateinit var canvasView: SketchCanvasView
     internal lateinit var directoryView: DirectoryView
     internal lateinit var overlayHost: OverlayHost
+    private lateinit var sessionController: NotebookSessionController
 
     private lateinit var topBar: LinearLayout
     private lateinit var topDivider: View
@@ -77,22 +76,7 @@ class StudioActivity : Activity() {
         data object Directory : ScreenState
     }
 
-    private sealed interface AutosaveState {
-        data object Clean : AutosaveState
-        data class Debouncing(val notebookId: String) : AutosaveState
-    }
-
-    private val saveExecutor = Executors.newSingleThreadExecutor()
     internal val prefs: SharedPreferences by lazy { getSharedPreferences("sketchfield-v2", Context.MODE_PRIVATE) }
-    private var autosaveState: AutosaveState = AutosaveState.Clean
-    private val autosaveRunnable = Runnable {
-        val pending = autosaveState as? AutosaveState.Debouncing ?: return@Runnable
-        autosaveState = AutosaveState.Clean
-        val cur = currentNotebook ?: return@Runnable
-        if (cur.id != pending.notebookId) return@Runnable
-        val snap = canvasView.document.snapshot()
-        saveExecutor.execute { runCatching { store.saveSnapshot(cur.id, snap) } }
-    }
 
     internal var currentNotebook: NotebookMeta? = null
     private var screenState: ScreenState = ScreenState.Canvas(focusMode = false)
@@ -153,6 +137,16 @@ class StudioActivity : Activity() {
             }
         }
         canvasStage.addView(canvasView, FrameLayout.LayoutParams(-1, -1))
+        sessionController = NotebookSessionController(
+            store = store,
+            canvasView = canvasView,
+            currentNotebookId = { currentNotebook?.id },
+            onThumbnailSaved = {
+                if (screenState is ScreenState.Directory) {
+                    directoryView.refresh(currentNotebook?.id)
+                }
+            },
+        )
 
         selectionBar = buildSelectionBar()
         canvasStage.addView(selectionBar, FrameLayout.LayoutParams(-2, -2, Gravity.TOP or Gravity.START))
@@ -310,11 +304,9 @@ class StudioActivity : Activity() {
     }
 
     override fun onDestroy() {
-        canvasView.removeCallbacks(autosaveRunnable)
         directoryView.clearThumbnailCache()
         canvasView.releaseResources()
-        saveExecutor.shutdown()
-        runCatching { saveExecutor.awaitTermination(2L, TimeUnit.SECONDS) }
+        sessionController.shutdown()
         store.close()
         super.onDestroy()
     }
@@ -843,25 +835,7 @@ class StudioActivity : Activity() {
         }
     }
 
-    internal fun saveThumbnailForCurrent() {
-        val id = currentNotebook?.id ?: return
-        val thumbFile = store.thumbnailFile(id)
-        if (canvasView.document.objects.isEmpty()) {
-            runCatching { if (thumbFile.exists()) thumbFile.delete() }
-            return
-        }
-        runCatching {
-            val bmp = canvasView.renderExportBitmap(maxDim = 360)
-            try {
-                thumbFile.parentFile?.mkdirs()
-                FileOutputStream(thumbFile).use { out ->
-                    bmp.compress(Bitmap.CompressFormat.PNG, 92, out)
-                }
-            } finally {
-                bmp.recycle()
-            }
-        }
-    }
+    internal fun saveThumbnailForCurrent() = sessionController.saveThumbnailAsync()
 
     // ── Export & Persistence ──────────────────────────────────────────────────
 
@@ -924,29 +898,9 @@ class StudioActivity : Activity() {
         syncHeaderButtons()
     }
 
-    private fun scheduleAutosave() {
-        val id = currentNotebook?.id ?: return
-        // Coalesce rapid consecutive strokes into one background SQLite write after 1.2s pause.
-        canvasView.removeCallbacks(autosaveRunnable)
-        autosaveState = AutosaveState.Debouncing(id)
-        canvasView.postDelayed(autosaveRunnable, 1200L)
-    }
+    private fun scheduleAutosave() = sessionController.scheduleAutosave()
 
-    internal fun flushSaveSync() {
-        if (autosaveState is AutosaveState.Debouncing) {
-            canvasView.removeCallbacks(autosaveRunnable)
-            autosaveState = AutosaveState.Clean
-        }
-        val id = currentNotebook?.id ?: return
-        val snap = canvasView.document.snapshot()
-        // Submit onto the single-threaded FIFO saveExecutor and await completion so any older
-        // queued async write finishes BEFORE this latest snapshot commits (zero stale overwrite).
-        runCatching {
-            saveExecutor.submit { runCatching { store.saveSnapshot(id, snap) } }.get()
-        }.onFailure {
-            runCatching { store.saveSnapshot(id, snap) }
-        }
-    }
+    internal fun flushSaveSync() = sessionController.flushSaveSync()
 
     companion object {
         internal const val REQ_EXPORT_PNG = 101

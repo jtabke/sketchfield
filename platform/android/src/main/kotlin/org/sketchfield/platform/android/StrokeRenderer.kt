@@ -43,74 +43,13 @@ import org.sketchfield.v2.ink.StylusCalibration
  *   zero background tile races, and mathematically impossible for strokes to vanish on pan/zoom.
  */
 class StrokeRenderer {
-    private sealed interface CachedStroke {
-        val originX: Double
-        val originY: Double
-        val widthScale: Float
-        val flow: Float
-
-        class ConstantPath(
-            override val originX: Double,
-            override val originY: Double,
-            override val widthScale: Float,
-            override val flow: Float,
-            val strokeWidthWorld: Float,
-            val path: Path?,
-            val dotRadius: Float,
-        ) : CachedStroke
-
-        class MarkerPass(
-            val path: Path?,
-            val dotX: Float,
-            val dotY: Float,
-        )
-
-        class MarkerPasses(
-            override val originX: Double,
-            override val originY: Double,
-            override val widthScale: Float,
-            override val flow: Float,
-            val strokeWidthWorld: Float,
-            val passes: List<MarkerPass>,
-        ) : CachedStroke
-
-        class RibbonPath(
-            override val originX: Double,
-            override val originY: Double,
-            override val widthScale: Float,
-            override val flow: Float,
-            val path: Path,
-        ) : CachedStroke
-
-        class PencilRun(val path: Path, val band: Int, val alpha: Int)
-
-        class PencilRuns(
-            override val originX: Double,
-            override val originY: Double,
-            override val widthScale: Float,
-            override val flow: Float,
-            val runs: List<PencilRun>,
-        ) : CachedStroke
-    }
-
     private sealed interface GeometryCacheState {
         data object Unbound : GeometryCacheState
         data class Bound(val docIdentity: Int) : GeometryCacheState
     }
 
-    private sealed interface MarkerPassState {
-        data class AwaitingHeading(val passStart: Int) : MarkerPassState
-        class Tracking(
-            var passStart: Int,
-            var refDx: Float,
-            var refDy: Float,
-        ) : MarkerPassState
-    }
-
-    private data class PencilRunKey(val band: Int, val alpha: Int)
-
-    private val strokeCache = HashMap<Long, CachedStroke>(256)
-    private val fillBitmapCache = HashMap<Long, Bitmap>(32)
+    private val geometryCompiler = StrokeGeometryCompiler()
+    private val fillBitmapCache = FillBitmapCache()
     private var cacheState: GeometryCacheState = GeometryCacheState.Unbound
     private val fillPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
         style = Paint.Style.FILL
@@ -249,45 +188,91 @@ class StrokeRenderer {
     }
 
     fun clearGeometryCache() {
-        strokeCache.clear()
-        for (bmp in fillBitmapCache.values) bmp.recycle()
+        geometryCompiler.clear()
         fillBitmapCache.clear()
         cacheState = GeometryCacheState.Unbound
     }
 
-    private fun syncCacheForDocument(doc: SceneDocument) {
-        val docId = System.identityHashCode(doc)
+    private fun syncCacheForObjects(docIdentity: Int, objects: List<CanvasObject>) {
         val bound = cacheState as? GeometryCacheState.Bound
-        if (bound == null || bound.docIdentity != docId) {
+        if (bound == null || bound.docIdentity != docIdentity) {
             clearGeometryCache()
-            cacheState = GeometryCacheState.Bound(docId)
-        } else if (strokeCache.size + fillBitmapCache.size > doc.objects.size + 96) {
-            // Prune deleted/undone entries lazily without ever evicting active strokes or fills.
-            val liveIds = HashSet<Long>(doc.objects.size * 2)
-            for (o in doc.objects) liveIds.add(o.id)
-            strokeCache.keys.retainAll(liveIds)
-            val deadFills = fillBitmapCache.keys.filter { it !in liveIds }
-            for (id in deadFills) fillBitmapCache.remove(id)?.recycle()
+            cacheState = GeometryCacheState.Bound(docIdentity)
+        } else if (geometryCompiler.size > objects.size + 96 || fillBitmapCache.shouldPrune()) {
+            // Prune deleted/undone entries lazily without ever evicting active strokes.
+            val liveIds = HashSet<Long>(objects.size * 2)
+            for (o in objects) liveIds.add(o.id)
+            if (geometryCompiler.size > objects.size + 96) {
+                geometryCompiler.pruneDead(liveIds)
+            }
+            fillBitmapCache.pruneDead(liveIds)
         }
+    }
+
+    private fun syncCacheForDocument(doc: SceneDocument) {
+        syncCacheForObjects(System.identityHashCode(doc), doc.objects)
     }
 
     /** Rasterize all visible strokes as solid, pinhole-free opaque boundaries into an ALPHA_8 mask canvas for FloodFill. */
     fun drawFillBoundaries(canvas: Canvas, camera: Camera, doc: SceneDocument) {
-        val visibleLayers = doc.layers.filter { it.visible }.mapTo(HashSet()) { it.id }
+        drawFillBoundaries(canvas, camera, doc.snapshot(), System.identityHashCode(doc))
+    }
+
+    /** Thread-safe snapshot overload used by the background fill worker's private [StrokeRenderer]. */
+    fun drawFillBoundaries(canvas: Canvas, camera: Camera, snapshot: SceneDocument.Snapshot, docIdentity: Int) {
+        syncCacheForObjects(docIdentity, snapshot.objects)
+        val visibleLayers = snapshot.layers.filter { it.visible }.mapTo(HashSet()) { it.id }
         val vis = camera.visibleWorldBounds(canvas.width, canvas.height)
-        for (obj in doc.objects) {
+        val sc = camera.scale.toFloat()
+        val minWorldStroke = if (sc > 1e-4f) 0.8f / sc else 0.8f
+        val rotDeg = if (camera.angleRad != 0.0) Math.toDegrees(camera.angleRad).toFloat() else 0f
+
+        fillPaint.shader = null
+        fillPaint.alpha = 255
+        fillPaint.color = Color.BLACK
+        strokePaint.color = Color.BLACK
+
+        for (obj in snapshot.objects) {
             if (obj !is StrokeObject || obj.layerId !in visibleLayers) continue
             if (!obj.bounds.intersects(vis)) continue
-            drawStroke(
-                canvas,
-                obj.samples,
-                obj.brush,
-                PaletteColor.BLACK,
-                obj.widthScale,
-                camera,
-                PaperTone.WHITE,
-                opaqueBoundary = true,
-            )
+            val cached = geometryCompiler.getOrCompile(obj)
+            val sx = camera.screenX(cached.originX, cached.originY)
+            val sy = camera.screenY(cached.originX, cached.originY)
+            canvas.save()
+            canvas.translate(sx, sy)
+            if (rotDeg != 0f) canvas.rotate(rotDeg)
+            canvas.scale(sc, sc)
+            try {
+                when (cached) {
+                    is StrokeGeometryCompiler.CachedStroke.ConstantPath -> {
+                        val w = maxOf(cached.strokeWidthWorld, minWorldStroke)
+                        if (cached.path != null) {
+                            strokePaint.strokeWidth = w
+                            canvas.drawPath(cached.path, strokePaint)
+                        } else {
+                            canvas.drawCircle(0f, 0f, maxOf(cached.dotRadius, w * 0.5f), fillPaint)
+                        }
+                    }
+                    is StrokeGeometryCompiler.CachedStroke.MarkerPasses -> {
+                        val w = maxOf(cached.strokeWidthWorld, minWorldStroke)
+                        strokePaint.strokeWidth = w
+                        for (pass in cached.passes) {
+                            if (pass.path != null) canvas.drawPath(pass.path, strokePaint)
+                            else canvas.drawCircle(pass.dotX, pass.dotY, w * 0.5f, fillPaint)
+                        }
+                    }
+                    is StrokeGeometryCompiler.CachedStroke.RibbonPath -> {
+                        canvas.drawPath(cached.path, fillPaint)
+                    }
+                    is StrokeGeometryCompiler.CachedStroke.PencilRuns -> {
+                        for (run in cached.runs) {
+                            canvas.drawPath(run.path, fillPaint)
+                        }
+                    }
+                }
+            } finally {
+                canvas.restore()
+            }
         }
     }
 
@@ -350,16 +335,7 @@ class StrokeRenderer {
             drawObject(canvas, obj, camera, tone)
             return
         }
-        val existing = strokeCache[obj.id]
-        val cached = if (existing != null &&
-            existing.originX == obj.samples.x(0) &&
-            existing.originY == obj.samples.y(0) &&
-            existing.widthScale == obj.widthScale
-        ) {
-            existing
-        } else {
-            compileStrokeGeometry(obj, flow = 1.0f).also { strokeCache[obj.id] = it }
-        }
+        val cached = geometryCompiler.getOrCompile(obj)
 
         val argb = resolveArgb(obj.color, tone)
         val sx = camera.screenX(cached.originX, cached.originY)
@@ -372,7 +348,7 @@ class StrokeRenderer {
         canvas.scale(sc, sc)
         try {
             when (cached) {
-                is CachedStroke.ConstantPath -> {
+                is StrokeGeometryCompiler.CachedStroke.ConstantPath -> {
                     if (cached.path != null) {
                         strokePaint.color = argb
                         strokePaint.strokeWidth = cached.strokeWidthWorld
@@ -384,7 +360,7 @@ class StrokeRenderer {
                         canvas.drawCircle(0f, 0f, cached.dotRadius, fillPaint)
                     }
                 }
-                is CachedStroke.MarkerPasses -> {
+                is StrokeGeometryCompiler.CachedStroke.MarkerPasses -> {
                     val isWhite = obj.color == PaletteColor.WHITE
                     val alpha = if (isWhite) StylusCalibration.WHITE_MARKER_ALPHA else StylusCalibration.MARKER_ALPHA
                     val mode = if (isWhite) BlendMode.SRC_OVER else BlendMode.MULTIPLY
@@ -400,13 +376,13 @@ class StrokeRenderer {
                         else canvas.drawCircle(pass.dotX, pass.dotY, cached.strokeWidthWorld * 0.5f, markerFillPaint)
                     }
                 }
-                is CachedStroke.RibbonPath -> {
+                is StrokeGeometryCompiler.CachedStroke.RibbonPath -> {
                     fillPaint.shader = null
                     fillPaint.alpha = 255
                     fillPaint.color = argb
                     canvas.drawPath(cached.path, fillPaint)
                 }
-                is CachedStroke.PencilRuns -> {
+                is StrokeGeometryCompiler.CachedStroke.PencilRuns -> {
                     fillPaint.color = argb
                     var activeBand = -1
                     try {
@@ -429,316 +405,10 @@ class StrokeRenderer {
         }
     }
 
-    private fun compileStrokeGeometry(obj: StrokeObject, flow: Float): CachedStroke {
-        val s = obj.samples
-        val ox = s.x(0); val oy = s.y(0)
-        val n = s.size
-        val brush = obj.brush
-
-        if (!brush.pressureSensitive) {
-            val w = brush.widthAt(0.5f, obj.widthScale).coerceAtLeast(0.02f)
-            if (brush == ProductBrush.MARKER) {
-                return compileMarkerPasses(ox, oy, obj.widthScale, flow, s, w)
-            }
-            if (n == 1) return CachedStroke.ConstantPath(ox, oy, obj.widthScale, flow, w, null, w * 0.5f)
-            val p = Path()
-            p.moveTo(0f, 0f)
-            var lx = 0f; var ly = 0f; var moved = false
-            val minStep = minOf(0.4f, w * 0.2f).coerceAtLeast(0.01f)
-            for (i in 1 until n) {
-                val x = (s.x(i) - ox).toFloat()
-                val y = (s.y(i) - oy).toFloat()
-                if (i < n - 1 && abs(x - lx) < minStep && abs(y - ly) < minStep) continue
-                p.lineTo(x, y)
-                lx = x; ly = y; moved = true
-            }
-            return CachedStroke.ConstantPath(ox, oy, obj.widthScale, flow, w, if (moved) p else null, w * 0.5f)
-        }
-
-        if (brush == ProductBrush.PENCIL) {
-            return compilePencilRuns(ox, oy, obj.widthScale, flow, s)
-        }
-        return compileOpaqueRibbon(ox, oy, obj.widthScale, flow, brush, s)
-    }
-
-    private fun compileMarkerPasses(
-        ox: Double,
-        oy: Double,
-        widthScale: Float,
-        flow: Float,
-        samples: PackedSamples,
-        w: Float,
-    ): CachedStroke.MarkerPasses {
-        val n = samples.size
-        var m = 0
-        fun ensureCap(need: Int) {
-            if (need <= ribX.size) return
-            var next = ribX.size
-            while (next < need) next *= 2
-            ribX = ribX.copyOf(next); ribY = ribY.copyOf(next); ribR = ribR.copyOf(next)
-            ribLx = ribLx.copyOf(next); ribLy = ribLy.copyOf(next)
-            ribRx = ribRx.copyOf(next); ribRy = ribRy.copyOf(next)
-        }
-        ensureCap(1)
-        ribX[0] = 0f; ribY[0] = 0f; ribR[0] = 0f; m = 1
-        val minStep = minOf(0.8f, w * 0.12f).coerceAtLeast(0.02f)
-        for (i in 1 until n) {
-            val sx = (samples.x(i) - ox).toFloat()
-            val sy = (samples.y(i) - oy).toFloat()
-            val d = hypot((sx - ribX[m - 1]).toDouble(), (sy - ribY[m - 1]).toDouble()).toFloat()
-            if (i < n - 1 && d < minStep) continue
-            ensureCap(m + 1)
-            ribX[m] = sx; ribY[m] = sy; ribR[m] = ribR[m - 1] + d
-            m++
-        }
-
-        val passes = ArrayList<CachedStroke.MarkerPass>(4)
-        fun emitPass(startIdx: Int, endIdx: Int) {
-            if (endIdx <= startIdx) {
-                passes.add(CachedStroke.MarkerPass(null, ribX[startIdx], ribY[startIdx]))
-            } else {
-                val p = Path()
-                p.moveTo(ribX[startIdx], ribY[startIdx])
-                for (k in startIdx + 1..endIdx) p.lineTo(ribX[k], ribY[k])
-                passes.add(CachedStroke.MarkerPass(p, ribX[startIdx], ribY[startIdx]))
-            }
-        }
-
-        splitMarkerPasses(
-            m = m,
-            w = w,
-            minTurnFloor = 0.15f,
-            minCrossFloor = 0.6f,
-            minSeg = minOf(0.5f, w * 0.08f).coerceAtLeast(0.01f),
-            emitPass = ::emitPass,
-        )
-        return CachedStroke.MarkerPasses(ox, oy, widthScale, flow, w, passes)
-    }
-
-    /** Explicit [MarkerPassState] splitter shared by world-space compilation and live screen drawing. */
-    private fun splitMarkerPasses(
-        m: Int,
-        w: Float,
-        minTurnFloor: Float,
-        minCrossFloor: Float,
-        minSeg: Float,
-        emitPass: (startIdx: Int, endIdx: Int) -> Unit,
-    ) {
-        if (m <= 1) {
-            emitPass(0, 0)
-            return
-        }
-        val minTurnArc = (w * 0.50f).coerceAtLeast(minTurnFloor)
-        val minCrossArc = (w * 2.0f).coerceAtLeast(minCrossFloor)
-        val crossRadSq = (w * 0.58f) * (w * 0.58f)
-        var passState: MarkerPassState = MarkerPassState.AwaitingHeading(passStart = 0)
-
-        for (i in 1 until m) {
-            val dx = ribX[i] - ribX[i - 1]; val dy = ribY[i] - ribY[i - 1]
-            val segLen = hypot(dx.toDouble(), dy.toDouble()).toFloat()
-            if (segLen < minSeg) continue
-            val ux = dx / segLen; val uy = dy / segLen
-            when (val st = passState) {
-                is MarkerPassState.AwaitingHeading -> {
-                    passState = MarkerPassState.Tracking(st.passStart, ux, uy)
-                }
-                is MarkerPassState.Tracking -> {
-                    val passArc = ribR[i] - ribR[st.passStart]
-                    var shouldSplit = false
-                    if (passArc >= minTurnArc && (st.refDx * ux + st.refDy * uy) < -0.20f) {
-                        shouldSplit = true
-                    } else if (passArc >= minCrossArc && i - st.passStart >= 6) {
-                        val curX = ribX[i]; val curY = ribY[i]; val curArc = ribR[i]
-                        var checks = 0; var j = i - 4
-                        while (j >= st.passStart && checks < 64) {
-                            if (curArc - ribR[j] >= minCrossArc) {
-                                val ex = curX - ribX[j]; val ey = curY - ribY[j]
-                                if (ex * ex + ey * ey < crossRadSq) {
-                                    shouldSplit = true
-                                    break
-                                }
-                                checks++
-                            }
-                            j -= 2
-                        }
-                    }
-                    if (shouldSplit && i - 1 > st.passStart) {
-                        emitPass(st.passStart, i - 1)
-                        st.passStart = i - 1
-                        st.refDx = ux; st.refDy = uy
-                    } else {
-                        val bx = st.refDx * 0.72f + ux * 0.28f; val by = st.refDy * 0.72f + uy * 0.28f
-                        val bl = hypot(bx.toDouble(), by.toDouble()).toFloat()
-                        if (bl > 1e-4f) {
-                            st.refDx = bx / bl; st.refDy = by / bl
-                        }
-                    }
-                }
-            }
-        }
-        val finalStart = when (val st = passState) {
-            is MarkerPassState.AwaitingHeading -> st.passStart
-            is MarkerPassState.Tracking -> st.passStart
-        }
-        emitPass(finalStart, m - 1)
-    }
-
-    private fun compileOpaqueRibbon(
-        ox: Double,
-        oy: Double,
-        widthScale: Float,
-        flow: Float,
-        brush: ProductBrush,
-        samples: PackedSamples,
-    ): CachedStroke.RibbonPath {
-        val out = Path()
-        val n = samples.size
-        var fx = 0f; var fy = 0f
-        var fw = brush.widthAt(samples.pressure(0), widthScale, samples.tiltRad(0)).coerceAtLeast(0.02f)
-        out.addCircle(fx, fy, fw * 0.5f, Path.Direction.CW)
-        if (n == 1) return CachedStroke.RibbonPath(ox, oy, widthScale, flow, out)
-
-        var ribN = 0
-        fun push(x: Float, y: Float, r: Float) {
-            if (ribN >= ribX.size) {
-                val next = ribX.size * 2
-                ribX = ribX.copyOf(next); ribY = ribY.copyOf(next); ribR = ribR.copyOf(next)
-                ribLx = ribLx.copyOf(next); ribLy = ribLy.copyOf(next)
-                ribRx = ribRx.copyOf(next); ribRy = ribRy.copyOf(next)
-            }
-            ribX[ribN] = x; ribY[ribN] = y; ribR[ribN] = r; ribN++
-        }
-        push(fx, fy, fw * 0.5f)
-        for (i in 1 until n) {
-            val tx = (samples.x(i) - ox).toFloat()
-            val ty = (samples.y(i) - oy).toFloat()
-            val tw = brush.widthAt(samples.pressure(i), widthScale, samples.tiltRad(i)).coerceAtLeast(0.02f)
-            val minStep = minOf(1.2f, maxOf(0.55f, fw * 0.25f)).coerceAtLeast(0.02f)
-            val minDw = minOf(0.5f, maxOf(0.25f, fw * 0.12f)).coerceAtLeast(0.01f)
-            if (i < n - 1 && abs(tx - fx) < minStep && abs(ty - fy) < minStep && abs(tw - fw) < minDw) continue
-            if (tx == fx && ty == fy) continue
-            push(tx, ty, tw * 0.5f)
-            fx = tx; fy = ty; fw = tw
-        }
-        appendRibbonToPath(out, ribN, addJointCaps = true)
-        if (ribN >= 2 && ribR[ribN - 1] >= 0.02f) {
-            out.addCircle(ribX[ribN - 1], ribY[ribN - 1], ribR[ribN - 1], Path.Direction.CW)
-        }
-        return CachedStroke.RibbonPath(ox, oy, widthScale, flow, out)
-    }
-
-    private fun compilePencilRuns(
-        ox: Double,
-        oy: Double,
-        widthScale: Float,
-        flow: Float,
-        samples: PackedSamples,
-    ): CachedStroke.PencilRuns {
-        val runs = ArrayList<CachedStroke.PencilRun>(4)
-        val n = samples.size
-        val p0 = samples.pressure(0); val t0 = samples.tiltRad(0)
-        var fx = 0f; var fy = 0f
-        var fw = ProductBrush.PENCIL.widthAt(p0, widthScale, t0).coerceAtLeast(0.02f)
-        var runKey = PencilRunKey(grainBand(p0), quantizeAlpha(StylusCalibration.pencilAlpha(p0, t0, flow)))
-
-        var curPath = Path().apply { addCircle(fx, fy, fw * 0.5f, Path.Direction.CW) }
-        if (n == 1) {
-            runs.add(CachedStroke.PencilRun(curPath, runKey.band, runKey.alpha))
-            return CachedStroke.PencilRuns(ox, oy, widthScale, flow, runs)
-        }
-
-        var ribN = 0
-        fun push(x: Float, y: Float, r: Float) {
-            if (ribN >= ribX.size) {
-                val next = ribX.size * 2
-                ribX = ribX.copyOf(next); ribY = ribY.copyOf(next); ribR = ribR.copyOf(next)
-                ribLx = ribLx.copyOf(next); ribLy = ribLy.copyOf(next)
-                ribRx = ribRx.copyOf(next); ribRy = ribRy.copyOf(next)
-            }
-            ribX[ribN] = x; ribY[ribN] = y; ribR[ribN] = r; ribN++
-        }
-        push(fx, fy, fw * 0.5f)
-        for (i in 1 until n) {
-            val sp = samples.pressure(i); val st = samples.tiltRad(i)
-            val tx = (samples.x(i) - ox).toFloat()
-            val ty = (samples.y(i) - oy).toFloat()
-            val tw = ProductBrush.PENCIL.widthAt(sp, widthScale, st).coerceAtLeast(0.02f)
-            val nextKey = PencilRunKey(grainBand(sp), quantizeAlpha(StylusCalibration.pencilAlpha(sp, st, flow)))
-            val minStep = minOf(1.2f, maxOf(0.55f, fw * 0.25f)).coerceAtLeast(0.02f)
-            val minDw = minOf(0.5f, maxOf(0.25f, fw * 0.12f)).coerceAtLeast(0.01f)
-            if (i < n - 1 && abs(tx - fx) < minStep && abs(ty - fy) < minStep && abs(tw - fw) < minDw &&
-                nextKey == runKey) continue
-            if (tx == fx && ty == fy) continue
-            if (nextKey != runKey) {
-                appendRibbonToPath(curPath, ribN, addJointCaps = false)
-                runs.add(CachedStroke.PencilRun(curPath, runKey.band, runKey.alpha))
-                ribN = 0
-                curPath = Path()
-                runKey = nextKey
-                push(fx, fy, fw * 0.5f)
-            }
-            push(tx, ty, tw * 0.5f)
-            fx = tx; fy = ty; fw = tw
-        }
-        appendRibbonToPath(curPath, ribN, addJointCaps = false)
-        runs.add(CachedStroke.PencilRun(curPath, runKey.band, runKey.alpha))
-        return CachedStroke.PencilRuns(ox, oy, widthScale, flow, runs)
-    }
-
-    private fun appendRibbonToPath(target: Path, ribN: Int, addJointCaps: Boolean) {
-        if (ribN < 2) return
-        var prevNx = 0f; var prevNy = 0f; var hasPrev = false
-        for (k in 0 until ribN) {
-            val nx: Float; val ny: Float
-            if (k < ribN - 1) {
-                val dx = ribX[k + 1] - ribX[k]; val dy = ribY[k + 1] - ribY[k]
-                val len = hypot(dx.toDouble(), dy.toDouble()).toFloat()
-                if (len > 1e-4f) {
-                    val snx = -dy / len; val sny = dx / len
-                    if (hasPrev) {
-                        val ax = prevNx + snx; val ay = prevNy + sny
-                        val alenSq = ax * ax + ay * ay
-                        if (alenSq > 0.1225f) {
-                            val inv = 1f / sqrt(alenSq)
-                            nx = ax * inv; ny = ay * inv
-                        } else {
-                            nx = snx; ny = sny
-                            if (addJointCaps && ribR[k] >= 1.2f) {
-                                target.addCircle(ribX[k], ribY[k], ribR[k], Path.Direction.CW)
-                            }
-                        }
-                    } else {
-                        nx = snx; ny = sny
-                    }
-                    prevNx = snx; prevNy = sny; hasPrev = true
-                } else if (hasPrev) {
-                    nx = prevNx; ny = prevNy
-                } else {
-                    nx = 0f; ny = 1f
-                }
-            } else {
-                nx = if (hasPrev) prevNx else 0f
-                ny = if (hasPrev) prevNy else 1f
-            }
-            val r = ribR[k]
-            ribLx[k] = ribX[k] + nx * r; ribLy[k] = ribY[k] + ny * r
-            ribRx[k] = ribX[k] - nx * r; ribRy[k] = ribY[k] - ny * r
-        }
-        target.moveTo(ribLx[0], ribLy[0])
-        for (k in 1 until ribN) target.lineTo(ribLx[k], ribLy[k])
-        for (k in ribN - 1 downTo 0) target.lineTo(ribRx[k], ribRy[k])
-        target.close()
-    }
-
     private val fillDstRect = RectF()
 
     private fun drawFillObject(canvas: Canvas, obj: FillObject, camera: Camera, tone: PaperTone) {
-        val bmp = fillBitmapCache.getOrPut(obj.id) {
-            val alpha = obj.mask.decodeAlpha()
-            Bitmap.createBitmap(obj.mask.width, obj.mask.height, Bitmap.Config.ALPHA_8).apply {
-                copyPixelsFromBuffer(ByteBuffer.wrap(alpha))
-            }
-        }
+        val bmp = fillBitmapCache.getOrDecode(obj)
         val lb = obj.localBounds
         val cx = (lb.left + lb.right) * 0.5
         val cy = (lb.top + lb.bottom) * 0.5
@@ -865,7 +535,7 @@ class StrokeRenderer {
         fillPaint.alpha = 255
         var activeBand = -1
 
-        fun applyPencil(key: PencilRunKey) {
+        fun applyPencil(key: StrokeGeometryCompiler.PencilRunKey) {
             fillPaint.alpha = key.alpha
             if (key.band != activeBand) {
                 fillPaint.shader = pencilGrainShaders[key.band]
@@ -878,7 +548,7 @@ class StrokeRenderer {
             var fx = camera.screenX(samples.x(0), samples.y(0))
             var fy = camera.screenY(samples.x(0), samples.y(0))
             var fw = (brush.widthAt(p0, widthScale, t0) * camera.scale).toFloat().coerceAtLeast(0.8f)
-            var runKey = if (isPencil) PencilRunKey(grainBand(p0), quantizeAlpha(StylusCalibration.pencilAlpha(p0, t0))) else null
+            var runKey = if (isPencil) StrokeGeometryCompiler.PencilRunKey(StrokeGeometryCompiler.grainBand(p0), StrokeGeometryCompiler.quantizeAlpha(StylusCalibration.pencilAlpha(p0, t0))) else null
             if (runKey != null) applyPencil(runKey)
             canvas.drawCircle(fx, fy, fw * 0.5f, fillPaint)
             if (n == 1) return
@@ -951,7 +621,7 @@ class StrokeRenderer {
                 val tx = camera.screenX(samples.x(i), samples.y(i))
                 val ty = camera.screenY(samples.x(i), samples.y(i))
                 val tw = (brush.widthAt(sp, widthScale, st) * camera.scale).toFloat().coerceAtLeast(0.8f)
-                val nextKey = if (isPencil) PencilRunKey(grainBand(sp), quantizeAlpha(StylusCalibration.pencilAlpha(sp, st))) else null
+                val nextKey = if (isPencil) StrokeGeometryCompiler.PencilRunKey(StrokeGeometryCompiler.grainBand(sp), StrokeGeometryCompiler.quantizeAlpha(StylusCalibration.pencilAlpha(sp, st))) else null
                 if (i < n - 1 && abs(tx - fx) < 0.5f && abs(ty - fy) < 0.5f &&
                     abs(tw - fw) < 0.35f && nextKey == runKey) {
                     continue
@@ -1052,7 +722,10 @@ class StrokeRenderer {
             }
         }
 
-        splitMarkerPasses(
+        StrokeGeometryCompiler.splitMarkerPasses(
+            xs = ribX,
+            ys = ribY,
+            arcs = ribR,
             m = m,
             w = w,
             minTurnFloor = 6f,
@@ -1063,15 +736,6 @@ class StrokeRenderer {
     }
 
     private companion object {
-        fun grainBand(p: Float): Int = when {
-            p < 0.30f -> 0
-            p < 0.60f -> 1
-            p < 0.85f -> 2
-            else -> 3
-        }
-
-        fun quantizeAlpha(a: Int): Int = ((a + 8) / 16 * 16).coerceIn(80, 240)
-
         val pencilGrainShaders: Array<BitmapShader> by lazy {
             val size = 64
             val tooth = IntArray(size * size)

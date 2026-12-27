@@ -1,6 +1,7 @@
 package org.sketchfield.v2.tools
 
 import java.io.ByteArrayOutputStream
+import java.lang.ref.SoftReference
 import java.nio.ByteBuffer
 import java.util.zip.Deflater
 import java.util.zip.Inflater
@@ -20,10 +21,10 @@ class PackedMask(
         require(width > 0 && height > 0) { "Invalid mask dimensions: ${width}x$height" }
     }
 
-    @Volatile private var cachedAlpha: ByteArray? = null
+    @Volatile private var cachedAlpha: SoftReference<ByteArray>? = null
 
     fun decodeAlpha(): ByteArray {
-        cachedAlpha?.let { return it }
+        cachedAlpha?.get()?.let { return it }
         val out = ByteArray(width * height)
         val inflater = Inflater()
         try {
@@ -39,7 +40,7 @@ class PackedMask(
         } finally {
             inflater.end()
         }
-        cachedAlpha = out
+        cachedAlpha = SoftReference(out)
         return out
     }
 
@@ -77,7 +78,7 @@ class PackedMask(
             } finally {
                 deflater.end()
             }
-            return PackedMask(width, height, bos.toByteArray()).also { it.cachedAlpha = alpha }
+            return PackedMask(width, height, bos.toByteArray()).also { it.cachedAlpha = SoftReference(alpha) }
         }
 
         fun decode(bytes: ByteArray): PackedMask {

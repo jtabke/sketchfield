@@ -8,10 +8,7 @@ import android.os.SystemClock
 import android.util.Log
 import android.view.MotionEvent
 import android.view.View
-import com.onyx.android.sdk.api.device.EpdDeviceManager
 import com.onyx.android.sdk.api.device.epd.EpdController
-import com.onyx.android.sdk.api.device.epd.UpdateMode
-import com.onyx.android.sdk.api.device.epd.UpdateOption
 import com.onyx.android.sdk.data.note.TouchPoint
 import com.onyx.android.sdk.pen.RawInputCallback
 import com.onyx.android.sdk.pen.TouchHelper
@@ -65,12 +62,6 @@ class BooxTouchHelperBridge : FastInkBridge {
         ) : Open
     }
 
-    private sealed interface EpdMode {
-        data object Normal : EpdMode
-        data object FastNavigation : EpdMode
-        data object FastWysiwyg : EpdMode
-    }
-
     private sealed interface SyncSchedule {
         data object Idle : SyncSchedule
         data class Pending(val dueUptimeMs: Long) : SyncSchedule
@@ -104,7 +95,7 @@ class BooxTouchHelperBridge : FastInkBridge {
     private var host: View? = null
     private var callbacks: FastInkBridge.Callbacks? = null
     @Volatile private var rawInkState: RawInkState = if (isBoox) RawInkState.Closed else RawInkState.Unavailable
-    private var epdMode: EpdMode = EpdMode.Normal
+    private val epd = BooxEpdController { available }
     private var syncSchedule: SyncSchedule = SyncSchedule.Idle
     private var env = HostEnv()
     @Volatile private var hasPendingRawInk = false
@@ -161,15 +152,10 @@ class BooxTouchHelperBridge : FastInkBridge {
     override fun onResumed(resumed: Boolean) {
         env = env.copy(resumed = resumed)
         if (!resumed) {
-            exitFastWysiwyg()
-            exitFastNav(clear = false)
             closeHelper(flush = hasPendingRawInk)
-            // Always restore BOOX app-scope EPD state on pause so we never leak into other apps.
-            if (available) runCatching { EpdController.clearAppScopeUpdate(false) }
+            epd.onAppResumed(false, host)
         } else {
-            // Official BOOX app-scope BSR balanced-fast mode so UI chrome, popovers, and sliders
-            // feel as snappy as BOOX Notes instead of defaulting to ~300 ms Regal.
-            if (available) runCatching { EpdController.setAppScopeRefreshMode(UpdateOption.FAST_QUALITY) }
+            epd.onAppResumed(true, host)
             scheduleSync()
         }
     }
@@ -177,7 +163,7 @@ class BooxTouchHelperBridge : FastInkBridge {
     override fun onWindowFocus(hasFocus: Boolean) {
         env = env.copy(focused = hasFocus)
         if (!hasFocus) {
-            exitFastWysiwyg()
+            epd.exitFastWysiwyg(host)
             closeHelper(flush = hasPendingRawInk)
         } else {
             scheduleSync()
@@ -187,7 +173,7 @@ class BooxTouchHelperBridge : FastInkBridge {
     override fun onOverlayVisible(visible: Boolean) {
         env = env.copy(overlayVisible = visible)
         if (visible) {
-            exitFastWysiwyg()
+            epd.exitFastWysiwyg(host)
             cancelDeferredSync()
             closeHelper(flush = hasPendingRawInk)
         } else {
@@ -227,7 +213,7 @@ class BooxTouchHelperBridge : FastInkBridge {
     override fun onExternalSceneEdit(bounds: WorldBounds?) {
         if (activeHelper != null) {
             closeHelper(flush = false)
-            scheduleSync()
+            scheduleSync(delayMs = 240L)
         }
         callbacks?.onRequestRepaint(bounds)
     }
@@ -236,30 +222,19 @@ class BooxTouchHelperBridge : FastInkBridge {
         env = env.copy(navigating = active)
         if (!available) return
         if (active) {
-            exitFastWysiwyg()
+            epd.exitFastWysiwyg(host)
             cancelDeferredSync()
             // Flush pending raw strokes into the GPU View BEFORE releasing TouchHelper so
             // freshly drawn strokes NEVER vanish when starting a pan or zoom!
             if (activeHelper != null) closeHelper(flush = hasPendingRawInk)
-            if (epdMode !is EpdMode.FastNavigation) {
-                epdMode = EpdMode.FastNavigation
-                // Official BOOX EpdDeviceManager animation lifecycle (device-tuned BSR/A2).
-                runCatching { EpdDeviceManager.enterAnimationUpdate(true) }
-            }
-        } else if (epdMode is EpdMode.FastNavigation) {
+            epd.enterFastNav()
+        } else if (epd.exitFastNav(clear = false)) {
             // Exit animation mode WITHOUT triggering an extra premature clear so ONLY the single
             // post-swap handwritingRepaint settles the final frame (no double-flash on lift).
             // Defer reopening BOOX raw-drawing lock (~240 ms, matching overlay dismiss) so
             // SwapBuffers + handwritingRepaint finish cleanly before ### EBAS 1 locks the EPD.
-            exitFastNav(clear = false)
             scheduleSync(delayMs = 240L)
         }
-    }
-
-    private fun exitFastNav(clear: Boolean) {
-        if (epdMode !is EpdMode.FastNavigation) return
-        epdMode = EpdMode.Normal
-        runCatching { EpdDeviceManager.exitAnimationUpdate(clear) }
     }
 
     override fun onNavigationFrame(target: View) {
@@ -269,83 +244,18 @@ class BooxTouchHelperBridge : FastInkBridge {
     }
 
     override fun onWysiwygContactChanged(active: Boolean, target: View) {
-        if (!available || epdMode is EpdMode.FastNavigation) return
-        // Do NOT enter global EpdDeviceManager.enterAnimationUpdate(true) for WYSIWYG tools like
-        // Marker: global animation mode washes out Kaleido 3 colors during drag and causes a dark
-        // color jump on pen lift. Instead, onWysiwygFramePosted drives tight regional
-        // ANIMATION_QUALITY refreshes for Marker/White and ANIMATION_X for full-screen wireframes.
-        epdMode = if (active) EpdMode.FastWysiwyg else EpdMode.Normal
+        epd.onWysiwygContactChanged(active)
     }
 
-    private fun exitFastWysiwyg(target: View? = host) {
-        if (epdMode !is EpdMode.FastWysiwyg) return
-        epdMode = EpdMode.Normal
-        if (target != null) runCatching { EpdDeviceManager.resetUpdateMode(target) }
-    }
-
-    override fun onWysiwygFramePosted(host: View, damage: Rect?, activeContact: Boolean, clearGhosting: Boolean) {
+    override fun onWysiwygFramePosted(host: View, signal: FastInkBridge.FrameSignal) {
         hasPendingRawInk = false
         pendingRawWorldBounds = null
-        if (!available || epdMode is EpdMode.FastNavigation) return
-        if (clearGhosting) {
-            // Post AFTER HWUI SwapBuffers so BOOX's official handwritingRepaint clears all
-            // residual animation ghosting on the freshly swapped GPU frame.
-            host.postOnAnimation {
-                runCatching {
-                    EpdController.handwritingRepaint(host, Rect(0, 0, host.width, host.height))
-                }
-            }
-            return
-        }
-        if (damage == null || damage.isEmpty) {
-            // Full-viewport interactive wireframe guides (Shape, Lasso, Ruler, Symmetry, Selection)
-            // use fast ANIMATION_X during active drag, then settle cleanly via clearGhosting.
-            if (activeContact) {
-                runCatching { EpdController.invalidate(host, UpdateMode.ANIMATION_X) }
-            }
-            return
-        }
-        val r = Rect(damage)
-        if (activeContact) {
-            // Paced ~30 Hz regional ANIMATION_QUALITY BSR update while actively dragging Marker /
-            // White so Kaleido 3 color saturation matches the settled stroke with zero dark jump.
-            runCatching {
-                EpdController.refreshScreenRegion(host, r.left, r.top, r.right, r.bottom, UpdateMode.ANIMATION_QUALITY)
-            }
-        } else {
-            // Post AFTER SwapBuffers so the final committed stroke settles cleanly in its region.
-            host.postOnAnimation {
-                runCatching { EpdController.handwritingRepaint(host, r) }
-            }
-        }
+        epd.onFramePosted(host, signal)
     }
 
-    override fun settleRegion(host: View, rect: Rect?) {
-        if (!available || epdMode is EpdMode.FastNavigation) return
-        val r = rect?.let { Rect(it) } ?: Rect(0, 0, host.width, host.height)
-        if (r.isEmpty) return
-        host.postOnAnimation {
-            if (epdMode !is EpdMode.FastNavigation) {
-                runCatching { EpdController.handwritingRepaint(host, r) }
-            }
-        }
-    }
-
-    override fun configureFastUiChrome(view: View) {
-        if (!available) return
-        // Switch chrome bars (left rail, top bar, selection pill, overlays) off slow ~300 ms Regal
-        // onto fast crisp BSR ANIMATION_QUALITY (~45 ms) so every button tap responds immediately.
-        runCatching { EpdController.setViewDefaultUpdateMode(view, UpdateMode.ANIMATION_QUALITY) }
-    }
-
-    override fun pulseUiView(view: View) {
-        if (!available) return
-        // Trigger EPD refresh AFTER Android draws the new state without queuing a second redundant
-        // RenderThread SwapBuffers frame or blocking Choreographer with synchronous TouchHelper IPC.
-        view.postOnAnimation {
-            runCatching { EpdController.invalidate(view, UpdateMode.ANIMATION_QUALITY) }
-        }
-    }
+    override fun settleRegion(host: View, rect: Rect?) = epd.settleRegion(host, rect)
+    override fun configureFastUiChrome(view: View) = epd.configureFastUiChrome(view)
+    override fun pulseUiView(view: View) = epd.pulseUiView(view)
 
     override fun fullRefresh(host: View) {
         if (!available) {
@@ -354,8 +264,7 @@ class BooxTouchHelperBridge : FastInkBridge {
         }
         closeHelper(flush = false)
         callbacks?.onRequestRepaint(null)
-        runCatching { EpdController.applyGCOnce() }
-        runCatching { EpdController.invalidate(host, UpdateMode.GC) }
+        epd.fullRefresh(host)
         scheduleSync()
     }
 
@@ -413,9 +322,7 @@ class BooxTouchHelperBridge : FastInkBridge {
     }
 
     override fun release() {
-        exitFastWysiwyg()
-        exitFastNav(clear = false)
-        if (available) runCatching { EpdController.clearAppScopeUpdate(false) }
+        epd.release(host)
         cancelDeferredSync()
         closeHelper(flush = false)
         host = null

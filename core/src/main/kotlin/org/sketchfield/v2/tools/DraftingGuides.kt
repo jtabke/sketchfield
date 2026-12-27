@@ -212,6 +212,14 @@ class SymmetryGuide {
     var locked: Boolean = false
     val active: Boolean get() = mode != Mode.OFF
 
+    fun copy(): SymmetryGuide = SymmetryGuide().also {
+        it.mode = mode
+        it.axisX = axisX
+        it.axisY = axisY
+        it.angleRad = angleRad
+        it.locked = locked
+    }
+
     /** Unit direction vector of the "horizontal" symmetry axis in world space. */
     fun horizDirX(): Double = cos(angleRad)
     fun horizDirY(): Double = sin(angleRad)

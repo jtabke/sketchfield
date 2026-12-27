@@ -34,9 +34,15 @@ data class NotebookMeta(
  * plus an index table in `no_backup/v2-notebooks/index.db`.
  */
 class SqliteNotebookStore(context: Context) {
+    private data class SavedObjectEntry(val zOrder: Int, val ref: CanvasObject)
+
     private sealed interface SceneDbState {
         data object Closed : SceneDbState
-        data class Open(val notebookId: String, val db: SQLiteDatabase) : SceneDbState
+        class Open(
+            val notebookId: String,
+            val db: SQLiteDatabase,
+            var trackedSavedObjects: HashMap<Long, SavedObjectEntry>? = null,
+        ) : SceneDbState
     }
 
     private val rootDir = File(context.noBackupFilesDir, "v2-notebooks").apply { mkdirs() }
@@ -266,12 +272,17 @@ class SqliteNotebookStore(context: Context) {
                 }
             }
         }
-        return SceneDocument(
+        val doc = SceneDocument(
             initialLayers = layers.ifEmpty { listOf(Layer(1L, "Layer 1")) },
             initialObjects = objects,
             initialRevision = rev,
             initialNextId = nextId,
         )
+        (sceneDbState as? SceneDbState.Open)?.takeIf { it.notebookId == id }?.trackedSavedObjects =
+            HashMap<Long, SavedObjectEntry>(objects.size * 2).apply {
+                objects.forEachIndexed { idx, obj -> put(obj.id, SavedObjectEntry(idx, obj)) }
+            }
+        return doc
     }
 
     fun saveSnapshot(id: String, snap: SceneDocument.Snapshot) {
@@ -279,6 +290,9 @@ class SqliteNotebookStore(context: Context) {
             val file = sceneFile(id)
             file.parentFile?.mkdirs()
             val db = acquireSceneDb(id, file)
+            val openState = sceneDbState as? SceneDbState.Open
+            val prevSaved = openState?.takeIf { it.notebookId == id }?.trackedSavedObjects
+            val nextSaved = HashMap<Long, SavedObjectEntry>(snap.objects.size * 2)
             db.beginTransactionNonExclusive()
             try {
                 db.execSQL("DELETE FROM meta")
@@ -296,42 +310,39 @@ class SqliteNotebookStore(context: Context) {
                         put("opacity", l.opacity)
                     })
                 }
-                db.execSQL("DELETE FROM objects")
-                snap.objects.forEachIndexed { idx, obj ->
-                    when (obj) {
-                        is StrokeObject -> db.insertOrThrow("objects", null, ContentValues(7).apply {
-                            put("id", obj.id); put("z_order", idx); put("layer_id", obj.layerId)
-                            put("kind", KIND_STROKE); put("brush", obj.brush.wire)
-                            put("color", obj.color.wire); put("width_scale", obj.widthScale)
-                            put("payload", obj.samples.encode())
-                        })
-                        is TextObject -> db.insertOrThrow("objects", null, ContentValues(8).apply {
-                            put("id", obj.id); put("z_order", idx); put("layer_id", obj.layerId)
-                            put("kind", KIND_TEXT); put("color", obj.color.wire)
-                            put("x", obj.x); put("y", obj.y); put("font_size", obj.fontSize)
-                            put("text_body", obj.text)
-                        })
-                        is FillObject -> {
-                            val lb = obj.localBounds
-                            val maskBytes = obj.mask.encode()
-                            val payload = ByteBuffer.allocate(40 + maskBytes.size).apply {
-                                putDouble(lb.left)
-                                putDouble(lb.top)
-                                putDouble(lb.right)
-                                putDouble(lb.bottom)
-                                putDouble(obj.angleRad)
-                                put(maskBytes)
-                            }.array()
-                            db.insertOrThrow("objects", null, ContentValues(6).apply {
-                                put("id", obj.id); put("z_order", idx); put("layer_id", obj.layerId)
-                                put("kind", KIND_FILL); put("color", obj.color.wire)
-                                put("payload", payload)
-                            })
+                if (prevSaved == null) {
+                    db.execSQL("DELETE FROM objects")
+                    snap.objects.forEachIndexed { idx, obj ->
+                        insertObjectRow(db, idx, obj, replace = false)
+                        nextSaved[obj.id] = SavedObjectEntry(idx, obj)
+                    }
+                } else {
+                    val liveIds = HashSet<Long>(snap.objects.size * 2)
+                    snap.objects.forEachIndexed { idx, obj ->
+                        liveIds.add(obj.id)
+                        nextSaved[obj.id] = SavedObjectEntry(idx, obj)
+                        val prev = prevSaved[obj.id]
+                        when {
+                            prev != null && prev.ref === obj && prev.zOrder == idx -> Unit
+                            prev != null && prev.ref === obj -> {
+                                db.update(
+                                    "objects",
+                                    ContentValues(1).apply { put("z_order", idx) },
+                                    "id = ?",
+                                    arrayOf(obj.id.toString()),
+                                )
+                            }
+                            else -> insertObjectRow(db, idx, obj, replace = true)
                         }
-                        else -> Unit
+                    }
+                    for (oldId in prevSaved.keys) {
+                        if (oldId !in liveIds) {
+                            db.delete("objects", "id = ?", arrayOf(oldId.toString()))
+                        }
                     }
                 }
                 db.setTransactionSuccessful()
+                openState?.takeIf { it.notebookId == id }?.trackedSavedObjects = nextSaved
             } finally {
                 db.endTransaction()
             }
@@ -341,6 +352,46 @@ class SqliteNotebookStore(context: Context) {
                     put("stroke_count", snap.objects.size)
                 }, "id = ?", arrayOf(id))
             }
+        }
+    }
+
+    private fun insertObjectRow(db: SQLiteDatabase, zOrder: Int, obj: CanvasObject, replace: Boolean) {
+        val values = when (obj) {
+            is StrokeObject -> ContentValues(8).apply {
+                put("id", obj.id); put("z_order", zOrder); put("layer_id", obj.layerId)
+                put("kind", KIND_STROKE); put("brush", obj.brush.wire)
+                put("color", obj.color.wire); put("width_scale", obj.widthScale)
+                put("payload", obj.samples.encode())
+            }
+            is TextObject -> ContentValues(9).apply {
+                put("id", obj.id); put("z_order", zOrder); put("layer_id", obj.layerId)
+                put("kind", KIND_TEXT); put("color", obj.color.wire)
+                put("x", obj.x); put("y", obj.y); put("font_size", obj.fontSize)
+                put("text_body", obj.text)
+            }
+            is FillObject -> {
+                val lb = obj.localBounds
+                val maskBytes = obj.mask.encode()
+                val payload = ByteBuffer.allocate(40 + maskBytes.size).apply {
+                    putDouble(lb.left)
+                    putDouble(lb.top)
+                    putDouble(lb.right)
+                    putDouble(lb.bottom)
+                    putDouble(obj.angleRad)
+                    put(maskBytes)
+                }.array()
+                ContentValues(6).apply {
+                    put("id", obj.id); put("z_order", zOrder); put("layer_id", obj.layerId)
+                    put("kind", KIND_FILL); put("color", obj.color.wire)
+                    put("payload", payload)
+                }
+            }
+            else -> return
+        }
+        if (replace) {
+            db.insertWithOnConflict("objects", null, values, SQLiteDatabase.CONFLICT_REPLACE)
+        } else {
+            db.insertOrThrow("objects", null, values)
         }
     }
 

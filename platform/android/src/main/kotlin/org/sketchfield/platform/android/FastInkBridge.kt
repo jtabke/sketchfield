@@ -16,6 +16,15 @@ import org.sketchfield.v2.tools.ToolState
  * Generic builds supply a zero-dependency no-op bridge; BOOX builds supply [BooxTouchHelperBridge].
  */
 interface FastInkBridge {
+    /** Typed post-draw EPD refresh signal emitted by [SketchCanvasView.onDraw]. */
+    sealed interface FrameSignal {
+        data object Idle : FrameSignal
+        data class InteractiveRegion(val rect: Rect) : FrameSignal
+        data object InteractiveFullScreen : FrameSignal
+        data class CommitRegion(val rect: Rect) : FrameSignal
+        data object SettleFullScreen : FrameSignal
+    }
+
     val available: Boolean
     val rawActive: Boolean
 
@@ -30,7 +39,7 @@ interface FastInkBridge {
     fun onNavigationChanged(active: Boolean, target: View)
     fun onNavigationFrame(target: View)
     fun onWysiwygContactChanged(active: Boolean, target: View)
-    fun onWysiwygFramePosted(host: View, damage: Rect?, activeContact: Boolean, clearGhosting: Boolean = false)
+    fun onWysiwygFramePosted(host: View, signal: FrameSignal)
     fun settleRegion(host: View, rect: Rect?)
     fun configureFastUiChrome(view: View)
     fun pulseUiView(view: View)
@@ -60,7 +69,7 @@ class NoOpFastInkBridge : FastInkBridge {
     override fun onNavigationChanged(active: Boolean, target: View) = Unit
     override fun onNavigationFrame(target: View) = Unit
     override fun onWysiwygContactChanged(active: Boolean, target: View) = Unit
-    override fun onWysiwygFramePosted(host: View, damage: Rect?, activeContact: Boolean, clearGhosting: Boolean) = Unit
+    override fun onWysiwygFramePosted(host: View, signal: FastInkBridge.FrameSignal) = Unit
     override fun settleRegion(host: View, rect: Rect?) = Unit
     override fun configureFastUiChrome(view: View) = Unit
     override fun pulseUiView(view: View) = Unit

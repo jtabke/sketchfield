@@ -10,6 +10,7 @@ PKG="org.sketchfield.prototype.editor"
 ACT="org.sketchfield.app.StudioActivity"
 BUILD=false
 MAX_P90_MS=28
+MAX_STRESS_FRAMES=160
 
 for arg in "$@"; do
   case "$arg" in
@@ -82,9 +83,9 @@ if [[ -n "$CRASHES" ]]; then
 fi
 
 GFX=$(adb shell dumpsys gfxinfo "$PKG" framestats)
-python3 - "$GFX" "$MAX_P90_MS" <<'PY'
+python3 - "$GFX" "$MAX_P90_MS" "$MAX_STRESS_FRAMES" <<'PY'
 import re, sys
-gfx, max_p90 = sys.argv[1], float(sys.argv[2])
+gfx, max_p90, max_frames = sys.argv[1], float(sys.argv[2]), int(sys.argv[3])
 def grab(pat, default="n/a"):
     m = re.search(pat, gfx)
     return m.group(1) if m else default
@@ -117,6 +118,9 @@ for line in gfx.splitlines():
         pass
 
 total = grab(r"Total frames rendered:\s*(\d+)")
+if total.isdigit() and int(total) > max_frames:
+    print(f"FAIL: Total frames ({total}) exceeds paced ceiling {max_frames} (possible recursive onDraw invalidation)", file=sys.stderr)
+    sys.exit(1)
 if ui_ms:
     ui_ms.sort()
     n = len(ui_ms)

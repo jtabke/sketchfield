@@ -240,8 +240,9 @@ class EraserTool : CanvasTool {
     private fun sweep(sweeping: State.Sweeping, wx: Double, wy: Double, document: SceneDocument): WorldBounds? {
         val activeLayerId = document.activeLayerId
         val r = sweeping.worldRadius
+        val probe = WorldBounds(wx - r, wy - r, wx + r, wy + r)
         var damage: WorldBounds? = null
-        for (obj in document.objects) {
+        for (obj in document.queryBounds(probe)) {
             if (obj.layerId != activeLayerId || obj.id in sweeping.markedIds) continue
             val hit = when (obj) {
                 is StrokeObject -> obj.hitTest(wx, wy, r)

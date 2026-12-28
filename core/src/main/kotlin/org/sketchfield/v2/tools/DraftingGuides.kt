@@ -321,7 +321,8 @@ object LassoSelector {
         }
         if (isTap) {
             val p = polygon.first()
-            for (obj in document.objects.asReversed()) {
+            val probe = WorldBounds(p.x - tapTolerance, p.y - tapTolerance, p.x + tapTolerance, p.y + tapTolerance)
+            for (obj in document.queryBounds(probe).asReversed()) {
                 if (obj.layerId != activeId) continue
                 val hit = when (obj) {
                     is StrokeObject -> obj.hitTest(p.x, p.y, tapTolerance)
@@ -342,8 +343,8 @@ object LassoSelector {
             if (pt.y < minY) minY = pt.y; if (pt.y > maxY) maxY = pt.y
         }
         val polyBounds = WorldBounds(minX, minY, maxX, maxY)
-        for (obj in document.objects) {
-            if (obj.layerId != activeId || !obj.bounds.intersects(polyBounds)) continue
+        for (obj in document.queryBounds(polyBounds)) {
+            if (obj.layerId != activeId) continue
             val inside = when (obj) {
                 is StrokeObject -> {
                     val s = obj.samples

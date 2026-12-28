@@ -256,12 +256,30 @@ class SceneDocument(
         }
     }
 
-    private data class UndoFrame(
-        val layers: List<Layer>,
-        val activeLayerId: Long,
-        val objects: List<CanvasObject>,
-        val damage: WorldBounds?,
-    )
+    private data class IndexedObject(val index: Int, val obj: CanvasObject)
+
+    /** Reversible O(k) delta commands replacing full-list undo snapshots. */
+    private sealed interface UndoDelta {
+        val damage: WorldBounds?
+
+        class RemoveTail(val count: Int, override val damage: WorldBounds?) : UndoDelta
+        class AppendTail(val items: List<CanvasObject>, override val damage: WorldBounds?) : UndoDelta
+        class ReplaceAtIndices(val entries: List<IndexedObject>, override val damage: WorldBounds?) : UndoDelta
+        class RemoveRange(val startIndex: Int, val count: Int, override val damage: WorldBounds?) : UndoDelta
+        class InsertAtIndices(val entries: List<IndexedObject>, override val damage: WorldBounds?) : UndoDelta
+        class RemoveAtIndices(val indicesAsc: IntArray, override val damage: WorldBounds?) : UndoDelta
+        class LayerStateOnly(
+            val layers: List<Layer>,
+            val activeLayerId: Long,
+            override val damage: WorldBounds?,
+        ) : UndoDelta
+        class FullState(
+            val layers: List<Layer>,
+            val activeLayerId: Long,
+            val objects: List<CanvasObject>,
+            override val damage: WorldBounds?,
+        ) : UndoDelta
+    }
 
     var revision: Long = initialRevision
         private set
@@ -273,14 +291,17 @@ class SceneDocument(
         private set
 
     private var layerList: List<Layer> = initialLayers.ifEmpty { listOf(Layer(1L, "Layer 1")) }
-    private var objectList: List<CanvasObject> = initialObjects.toList()
+    private val mutableObjects = ArrayList<CanvasObject>(initialObjects)
+    private var cachedSnapshotObjects: List<CanvasObject>? = null
+    private val spatialIndex = SpatialIndex()
+
     var activeLayerId: Long = layerList.last().id
         private set
     var lastDamageBounds: WorldBounds? = null
         private set
 
-    private val undoStack = ArrayDeque<UndoFrame>()
-    private val redoStack = ArrayDeque<UndoFrame>()
+    private val undoStack = ArrayDeque<UndoDelta>()
+    private val redoStack = ArrayDeque<UndoDelta>()
 
     enum class LayerEditStatus {
         EDITABLE_RAW_INK_ELIGIBLE,
@@ -290,7 +311,7 @@ class SceneDocument(
     }
 
     val layers: List<Layer> get() = layerList
-    val objects: List<CanvasObject> get() = objectList
+    val objects: List<CanvasObject> get() = mutableObjects
     val activeLayer: Layer get() = layerList.firstOrNull { it.id == activeLayerId } ?: layerList.last()
     val activeLayerEditStatus: LayerEditStatus
         get() {
@@ -312,7 +333,15 @@ class SceneDocument(
     val topLayerIsActiveOpaque: Boolean
         get() = activeLayerEditStatus == LayerEditStatus.EDITABLE_RAW_INK_ELIGIBLE
 
-    fun snapshot(): Snapshot = Snapshot(revision, nextId, layerList, activeLayerId, objectList)
+    /** Immutable snapshot safe to hand to background threads (fill worker, SQLite autosave, thumbnails). */
+    fun snapshot(): Snapshot {
+        val snapObjs = cachedSnapshotObjects ?: ArrayList(mutableObjects).also { cachedSnapshotObjects = it }
+        return Snapshot(revision, nextId, layerList, activeLayerId, snapObjs)
+    }
+
+    /** Fast spatial query returning all objects whose bounds intersect [area] in ascending z-order. */
+    fun queryBounds(area: WorldBounds): List<CanvasObject> =
+        spatialIndex.query(revision, mutableObjects, area)
 
     fun selectLayer(layerId: Long): Boolean {
         if (layerList.none { it.id == layerId } || activeLayerId == layerId) return false
@@ -320,15 +349,22 @@ class SceneDocument(
         return true
     }
 
-    private fun pushUndo(damage: WorldBounds?) {
-        undoStack.addLast(UndoFrame(layerList, activeLayerId, objectList, damage))
+    private fun pushUndo(delta: UndoDelta) {
+        undoStack.addLast(delta)
         while (undoStack.size > MAX_UNDO) undoStack.removeFirst()
         redoStack.clear()
     }
 
-    private fun bump(damage: WorldBounds?) {
+    private fun bump(damage: WorldBounds?, appendedCount: Int = 0) {
+        val prevRev = revision
         revision++
         lastDamageBounds = damage
+        cachedSnapshotObjects = null
+        if (appendedCount > 0) {
+            spatialIndex.onAppended(prevRev, revision, mutableObjects, appendedCount)
+        } else {
+            spatialIndex.invalidate()
+        }
     }
 
     fun addStroke(
@@ -341,9 +377,9 @@ class SceneDocument(
         val target = layerList.firstOrNull { it.id == layerId } ?: return null
         if (!target.visible || target.locked) return null
         val stroke = StrokeObject(nextId++, layerId, brush, color, widthScale, samples)
-        pushUndo(stroke.bounds)
-        objectList = objectList + stroke
-        bump(stroke.bounds)
+        pushUndo(UndoDelta.RemoveTail(1, stroke.bounds))
+        mutableObjects.add(stroke)
+        bump(stroke.bounds, appendedCount = 1)
         return stroke
     }
 
@@ -358,9 +394,9 @@ class SceneDocument(
         if (!target.visible || target.locked || batches.isEmpty()) return emptyList()
         val created = batches.map { StrokeObject(nextId++, layerId, brush, color, widthScale, it) }
         val damage = created.fold(created.first().bounds) { acc, s -> acc.union(s.bounds) }
-        pushUndo(damage)
-        objectList = objectList + created
-        bump(damage)
+        pushUndo(UndoDelta.RemoveTail(created.size, damage))
+        mutableObjects.addAll(created)
+        bump(damage, appendedCount = created.size)
         return created
     }
 
@@ -368,9 +404,9 @@ class SceneDocument(
         val target = layerList.firstOrNull { it.id == layerId } ?: return null
         if (!target.visible || target.locked) return null
         val item = FillObject(nextId++, layerId, bounds, color, mask)
-        pushUndo(item.bounds)
-        objectList = insertFillsBehindLayerStrokes(objectList, listOf(item), layerId)
-        bump(item.bounds)
+        val insertIdx = insertFillsBehindLayerStrokes(listOf(item), layerId)
+        pushUndo(UndoDelta.RemoveRange(insertIdx, 1, item.bounds))
+        bump(item.bounds, appendedCount = if (insertIdx == mutableObjects.size - 1) 1 else 0)
         return item
     }
 
@@ -383,9 +419,9 @@ class SceneDocument(
         if (!target.visible || target.locked || items.isEmpty()) return emptyList()
         val created = items.map { (b, m) -> FillObject(nextId++, layerId, b, color, m) }
         val damage = created.fold(created.first().bounds) { acc, f -> acc.union(f.bounds) }
-        pushUndo(damage)
-        objectList = insertFillsBehindLayerStrokes(objectList, created, layerId)
-        bump(damage)
+        val insertIdx = insertFillsBehindLayerStrokes(created, layerId)
+        pushUndo(UndoDelta.RemoveRange(insertIdx, created.size, damage))
+        bump(damage, appendedCount = if (insertIdx == mutableObjects.size - created.size) created.size else 0)
         return created
     }
 
@@ -393,18 +429,16 @@ class SceneDocument(
      * Place new fills after existing fills on [layerId] but before strokes/text on [layerId] so
      * anti-halo fill bleeds tuck cleanly behind enclosing outlines while nested fills layer properly.
      */
-    private fun insertFillsBehindLayerStrokes(
-        current: List<CanvasObject>,
-        fills: List<FillObject>,
-        layerId: Long,
-    ): List<CanvasObject> {
-        val firstNonFillOnLayer = current.indexOfFirst { it.layerId == layerId && it !is FillObject }
-        if (firstNonFillOnLayer < 0) return current + fills
-        val out = ArrayList<CanvasObject>(current.size + fills.size)
-        out.addAll(current.subList(0, firstNonFillOnLayer))
-        out.addAll(fills)
-        out.addAll(current.subList(firstNonFillOnLayer, current.size))
-        return out
+    private fun insertFillsBehindLayerStrokes(fills: List<FillObject>, layerId: Long): Int {
+        val firstNonFillOnLayer = mutableObjects.indexOfFirst { it.layerId == layerId && it !is FillObject }
+        return if (firstNonFillOnLayer < 0) {
+            val idx = mutableObjects.size
+            mutableObjects.addAll(fills)
+            idx
+        } else {
+            mutableObjects.addAll(firstNonFillOnLayer, fills)
+            firstNonFillOnLayer
+        }
     }
 
     fun addText(x: Double, y: Double, text: String, fontSize: Float, color: PaletteColor, layerId: Long = activeLayerId): TextObject? {
@@ -412,9 +446,9 @@ class SceneDocument(
         val clean = text.trim()
         if (!target.visible || target.locked || clean.isEmpty()) return null
         val item = TextObject(nextId++, layerId, x, y, fontSize.coerceIn(10f, 120f), color, clean)
-        pushUndo(item.bounds)
-        objectList = objectList + item
-        bump(item.bounds)
+        pushUndo(UndoDelta.RemoveTail(1, item.bounds))
+        mutableObjects.add(item)
+        bump(item.bounds, appendedCount = 1)
         return item
     }
 
@@ -422,18 +456,18 @@ class SceneDocument(
         if (ids.isEmpty()) return false
         val locked = layerList.filter { it.locked }.mapTo(hashSetOf()) { it.id }
         var damage: WorldBounds? = null
-        var changed = false
-        val next = objectList.map { obj ->
+        val previous = ArrayList<IndexedObject>()
+        for (i in mutableObjects.indices) {
+            val obj = mutableObjects[i]
             if (obj.id in ids && obj.layerId !in locked) {
-                changed = true
                 val moved = obj.transformed(dx, dy, pivotX, pivotY, scale, angleRad)
+                previous.add(IndexedObject(i, obj))
+                mutableObjects[i] = moved
                 damage = (damage?.union(obj.bounds) ?: obj.bounds).union(moved.bounds)
-                moved
-            } else obj
+            }
         }
-        if (!changed) return false
-        pushUndo(damage)
-        objectList = next
+        if (previous.isEmpty()) return false
+        pushUndo(UndoDelta.ReplaceAtIndices(previous, damage))
         bump(damage)
         return true
     }
@@ -442,20 +476,25 @@ class SceneDocument(
         if (ids.isEmpty()) return false
         val locked = layerList.filter { it.locked }.mapTo(hashSetOf()) { it.id }
         var damage: WorldBounds? = null
-        var changed = false
-        val next = objectList.map { obj ->
+        val previous = ArrayList<IndexedObject>()
+        for (i in mutableObjects.indices) {
+            val obj = mutableObjects[i]
             if (obj.id in ids && obj.layerId !in locked) {
-                when (obj) {
-                    is StrokeObject -> { changed = true; damage = damage?.union(obj.bounds) ?: obj.bounds; obj.withColor(color) }
-                    is FillObject -> { changed = true; damage = damage?.union(obj.bounds) ?: obj.bounds; obj.withColor(color) }
-                    is TextObject -> { changed = true; damage = damage?.union(obj.bounds) ?: obj.bounds; obj.copy(color = color) }
-                    else -> obj
+                val updated: CanvasObject? = when (obj) {
+                    is StrokeObject -> obj.withColor(color)
+                    is FillObject -> obj.withColor(color)
+                    is TextObject -> obj.copy(color = color)
+                    else -> null
                 }
-            } else obj
+                if (updated != null) {
+                    previous.add(IndexedObject(i, obj))
+                    mutableObjects[i] = updated
+                    damage = damage?.union(obj.bounds) ?: obj.bounds
+                }
+            }
         }
-        if (!changed) return false
-        pushUndo(damage)
-        objectList = next
+        if (previous.isEmpty()) return false
+        pushUndo(UndoDelta.ReplaceAtIndices(previous, damage))
         bump(damage)
         return true
     }
@@ -465,7 +504,7 @@ class SceneDocument(
         val locked = layerList.filter { it.locked }.mapTo(hashSetOf()) { it.id }
         val clones = ArrayList<CanvasObject>()
         var damage: WorldBounds? = null
-        for (obj in objectList) {
+        for (obj in mutableObjects) {
             if (obj.id in ids && obj.layerId !in locked) {
                 val copy = obj.translated(dx, dy).withId(nextId++)
                 clones.add(copy)
@@ -473,22 +512,23 @@ class SceneDocument(
             }
         }
         if (clones.isEmpty()) return emptySet()
-        pushUndo(damage)
-        objectList = objectList + clones
-        bump(damage)
+        pushUndo(UndoDelta.RemoveTail(clones.size, damage))
+        mutableObjects.addAll(clones)
+        bump(damage, appendedCount = clones.size)
         return clones.mapTo(linkedSetOf()) { it.id }
     }
 
     fun reorderObjects(ids: Set<Long>, toFront: Boolean): Boolean {
         if (ids.isEmpty()) return false
-        val picked = objectList.filter { it.id in ids }
+        val picked = mutableObjects.filter { it.id in ids }
         if (picked.isEmpty()) return false
-        val rest = objectList.filter { it.id !in ids }
+        val rest = mutableObjects.filter { it.id !in ids }
         val reordered = if (toFront) rest + picked else picked + rest
-        if (reordered == objectList) return false
+        if (reordered == mutableObjects) return false
         val damage = picked.fold(picked.first().bounds) { acc, o -> acc.union(o.bounds) }
-        pushUndo(damage)
-        objectList = reordered
+        pushUndo(UndoDelta.FullState(layerList, activeLayerId, ArrayList(mutableObjects), damage))
+        mutableObjects.clear()
+        mutableObjects.addAll(reordered)
         bump(damage)
         return true
     }
@@ -497,17 +537,19 @@ class SceneDocument(
         if (ids.isEmpty()) return false
         val lockedLayers = layerList.filter { it.locked }.mapTo(hashSetOf()) { it.id }
         var damage: WorldBounds? = null
-        val kept = ArrayList<CanvasObject>(objectList.size)
-        for (obj in objectList) {
+        val removed = ArrayList<IndexedObject>()
+        for (i in mutableObjects.indices) {
+            val obj = mutableObjects[i]
             if (obj.id in ids && obj.layerId !in lockedLayers) {
+                removed.add(IndexedObject(i, obj))
                 damage = damage?.union(obj.bounds) ?: obj.bounds
-            } else {
-                kept.add(obj)
             }
         }
-        if (kept.size == objectList.size) return false
-        pushUndo(damage)
-        objectList = kept
+        if (removed.isEmpty()) return false
+        for (k in removed.lastIndex downTo 0) {
+            mutableObjects.removeAt(removed[k].index)
+        }
+        pushUndo(UndoDelta.InsertAtIndices(removed, damage))
         bump(damage)
         return true
     }
@@ -516,17 +558,19 @@ class SceneDocument(
         val target = layerList.firstOrNull { it.id == layerId } ?: return false
         if (target.locked) return false
         var damage: WorldBounds? = null
-        val kept = ArrayList<CanvasObject>(objectList.size)
-        for (obj in objectList) {
+        val removed = ArrayList<IndexedObject>()
+        for (i in mutableObjects.indices) {
+            val obj = mutableObjects[i]
             if (obj.layerId == layerId) {
+                removed.add(IndexedObject(i, obj))
                 damage = damage?.union(obj.bounds) ?: obj.bounds
-            } else {
-                kept.add(obj)
             }
         }
-        if (kept.size == objectList.size) return false
-        pushUndo(damage)
-        objectList = kept
+        if (removed.isEmpty()) return false
+        for (k in removed.lastIndex downTo 0) {
+            mutableObjects.removeAt(removed[k].index)
+        }
+        pushUndo(UndoDelta.InsertAtIndices(removed, damage))
         bump(damage)
         return true
     }
@@ -535,7 +579,7 @@ class SceneDocument(
         if (layerList.size >= Layer.LIMIT) return null
         val clean = Layer.sanitizeName(name) ?: return null
         val created = Layer(nextId++, clean)
-        pushUndo(null)
+        pushUndo(UndoDelta.LayerStateOnly(layerList, activeLayerId, null))
         layerList = layerList + created
         activeLayerId = created.id
         bump(null)
@@ -546,7 +590,7 @@ class SceneDocument(
         val clean = Layer.sanitizeName(name) ?: return false
         val idx = layerList.indexOfFirst { it.id == layerId }
         if (idx < 0 || layerList[idx].name == clean) return false
-        pushUndo(null)
+        pushUndo(UndoDelta.LayerStateOnly(layerList, activeLayerId, null))
         layerList = layerList.toMutableList().apply { this[idx] = this[idx].copy(name = clean) }
         bump(null)
         return true
@@ -556,7 +600,7 @@ class SceneDocument(
         val idx = layerList.indexOfFirst { it.id == layerId }
         if (idx < 0 || layerList[idx].visible == visible) return false
         val damage = boundsOfLayer(layerId)
-        pushUndo(damage)
+        pushUndo(UndoDelta.LayerStateOnly(layerList, activeLayerId, damage))
         layerList = layerList.toMutableList().apply { this[idx] = this[idx].copy(visible = visible) }
         bump(damage)
         return true
@@ -565,7 +609,7 @@ class SceneDocument(
     fun setLayerLocked(layerId: Long, locked: Boolean): Boolean {
         val idx = layerList.indexOfFirst { it.id == layerId }
         if (idx < 0 || layerList[idx].locked == locked) return false
-        pushUndo(null)
+        pushUndo(UndoDelta.LayerStateOnly(layerList, activeLayerId, null))
         layerList = layerList.toMutableList().apply { this[idx] = this[idx].copy(locked = locked) }
         bump(null)
         return true
@@ -576,7 +620,7 @@ class SceneDocument(
         val idx = layerList.indexOfFirst { it.id == layerId }
         if (idx < 0 || layerList[idx].locked || kotlin.math.abs(layerList[idx].opacity - clamped) < 0.005f) return false
         val damage = boundsOfLayer(layerId)
-        pushUndo(damage)
+        pushUndo(UndoDelta.LayerStateOnly(layerList, activeLayerId, damage))
         layerList = layerList.toMutableList().apply { this[idx] = this[idx].copy(opacity = clamped) }
         bump(damage)
         return true
@@ -589,13 +633,13 @@ class SceneDocument(
         val src = layerList[idx]
         val copyName = Layer.sanitizeName("${src.name} copy") ?: "Layer ${layerList.size + 1}"
         val created = Layer(nextId++, copyName, visible = src.visible, locked = false, opacity = src.opacity)
-        val clones = objectList.filter { it.layerId == layerId }.map { it.withLayer(created.id).withId(nextId++) }
+        val clones = mutableObjects.filter { it.layerId == layerId }.map { it.withLayer(created.id).withId(nextId++) }
         val damage = boundsOfLayer(layerId)
-        pushUndo(damage)
+        pushUndo(UndoDelta.FullState(layerList, activeLayerId, ArrayList(mutableObjects), damage))
         layerList = layerList.toMutableList().apply { add(idx + 1, created) }
-        objectList = objectList + clones
+        mutableObjects.addAll(clones)
         activeLayerId = created.id
-        bump(damage)
+        bump(damage, appendedCount = clones.size)
         return created
     }
 
@@ -606,8 +650,12 @@ class SceneDocument(
         val below = layerList[idx - 1]
         if (top.locked || below.locked) return false
         val damage = boundsOfLayer(layerId)
-        pushUndo(damage)
-        objectList = objectList.map { if (it.layerId == layerId) it.withLayer(below.id) else it }
+        pushUndo(UndoDelta.FullState(layerList, activeLayerId, ArrayList(mutableObjects), damage))
+        for (i in mutableObjects.indices) {
+            if (mutableObjects[i].layerId == layerId) {
+                mutableObjects[i] = mutableObjects[i].withLayer(below.id)
+            }
+        }
         layerList = layerList.toMutableList().apply { removeAt(idx) }
         if (activeLayerId == layerId) activeLayerId = below.id
         bump(damage)
@@ -619,7 +667,7 @@ class SceneDocument(
         val target = idx + delta
         if (idx < 0 || target !in layerList.indices || target == idx) return false
         val damage = boundsOfLayer(layerId)
-        pushUndo(damage)
+        pushUndo(UndoDelta.LayerStateOnly(layerList, activeLayerId, damage))
         val next = layerList.toMutableList()
         val moved = next.removeAt(idx)
         next.add(target, moved)
@@ -633,49 +681,108 @@ class SceneDocument(
         val idx = layerList.indexOfFirst { it.id == layerId }
         if (idx < 0 || layerList[idx].locked) return false
         val damage = boundsOfLayer(layerId)
-        pushUndo(damage)
+        pushUndo(UndoDelta.FullState(layerList, activeLayerId, ArrayList(mutableObjects), damage))
         layerList = layerList.toMutableList().apply { removeAt(idx) }
-        objectList = objectList.filter { it.layerId != layerId }
+        mutableObjects.removeAll { it.layerId == layerId }
         if (activeLayerId == layerId) activeLayerId = layerList[minOf(idx, layerList.lastIndex)].id
         bump(damage)
         return true
     }
 
     fun undo(): Boolean {
-        val prev = undoStack.removeLastOrNull() ?: return false
-        redoStack.addLast(UndoFrame(layerList, activeLayerId, objectList, prev.damage))
-        layerList = prev.layers
-        activeLayerId = prev.activeLayerId
-        objectList = prev.objects
-        bump(prev.damage)
+        val delta = undoStack.removeLastOrNull() ?: return false
+        val inverse = applyDelta(delta)
+        redoStack.addLast(inverse)
+        bump(delta.damage)
         return true
     }
 
     fun redo(): Boolean {
-        val next = redoStack.removeLastOrNull() ?: return false
-        undoStack.addLast(UndoFrame(layerList, activeLayerId, objectList, next.damage))
-        layerList = next.layers
-        activeLayerId = next.activeLayerId
-        objectList = next.objects
-        bump(next.damage)
+        val delta = redoStack.removeLastOrNull() ?: return false
+        val inverse = applyDelta(delta)
+        undoStack.addLast(inverse)
+        bump(delta.damage)
         return true
+    }
+
+    private fun applyDelta(delta: UndoDelta): UndoDelta = when (delta) {
+        is UndoDelta.RemoveTail -> {
+            val start = (mutableObjects.size - delta.count).coerceAtLeast(0)
+            val removed = ArrayList<CanvasObject>(mutableObjects.size - start)
+            for (i in start until mutableObjects.size) removed.add(mutableObjects[i])
+            mutableObjects.subList(start, mutableObjects.size).clear()
+            UndoDelta.AppendTail(removed, delta.damage)
+        }
+        is UndoDelta.AppendTail -> {
+            mutableObjects.addAll(delta.items)
+            UndoDelta.RemoveTail(delta.items.size, delta.damage)
+        }
+        is UndoDelta.ReplaceAtIndices -> {
+            val inverse = ArrayList<IndexedObject>(delta.entries.size)
+            for (entry in delta.entries) {
+                inverse.add(IndexedObject(entry.index, mutableObjects[entry.index]))
+                mutableObjects[entry.index] = entry.obj
+            }
+            UndoDelta.ReplaceAtIndices(inverse, delta.damage)
+        }
+        is UndoDelta.RemoveRange -> {
+            val end = (delta.startIndex + delta.count).coerceAtMost(mutableObjects.size)
+            val removed = ArrayList<IndexedObject>(end - delta.startIndex)
+            for (i in delta.startIndex until end) removed.add(IndexedObject(i, mutableObjects[i]))
+            mutableObjects.subList(delta.startIndex, end).clear()
+            UndoDelta.InsertAtIndices(removed, delta.damage)
+        }
+        is UndoDelta.InsertAtIndices -> {
+            val indices = IntArray(delta.entries.size)
+            for (k in delta.entries.indices) {
+                val entry = delta.entries[k]
+                indices[k] = entry.index
+                mutableObjects.add(entry.index, entry.obj)
+            }
+            UndoDelta.RemoveAtIndices(indices, delta.damage)
+        }
+        is UndoDelta.RemoveAtIndices -> {
+            val removed = ArrayList<IndexedObject>(delta.indicesAsc.size)
+            for (idx in delta.indicesAsc) removed.add(IndexedObject(idx, mutableObjects[idx]))
+            for (k in delta.indicesAsc.lastIndex downTo 0) {
+                mutableObjects.removeAt(delta.indicesAsc[k])
+            }
+            UndoDelta.InsertAtIndices(removed, delta.damage)
+        }
+        is UndoDelta.LayerStateOnly -> {
+            val inv = UndoDelta.LayerStateOnly(layerList, activeLayerId, delta.damage)
+            layerList = delta.layers
+            activeLayerId = delta.activeLayerId
+            inv
+        }
+        is UndoDelta.FullState -> {
+            val inv = UndoDelta.FullState(layerList, activeLayerId, ArrayList(mutableObjects), delta.damage)
+            layerList = delta.layers
+            activeLayerId = delta.activeLayerId
+            mutableObjects.clear()
+            mutableObjects.addAll(delta.objects)
+            inv
+        }
     }
 
     fun queryVisible(area: WorldBounds): List<CanvasObject> {
         val visibleIds = layerList.filter { it.visible }.mapTo(hashSetOf()) { it.id }
-        val result = ArrayList<CanvasObject>()
+        val candidates = queryBounds(area)
+        if (layerList.size == 1) {
+            return if (layerList[0].visible) candidates else emptyList()
+        }
+        val byLayer = candidates.groupBy { it.layerId }
+        val result = ArrayList<CanvasObject>(candidates.size)
         for (layer in layerList) {
             if (layer.id !in visibleIds) continue
-            for (obj in objectList) {
-                if (obj.layerId == layer.id && obj.bounds.intersects(area)) result.add(obj)
-            }
+            byLayer[layer.id]?.let(result::addAll)
         }
         return result
     }
 
     fun boundsOfLayer(layerId: Long): WorldBounds? {
         var acc: WorldBounds? = null
-        for (obj in objectList) {
+        for (obj in mutableObjects) {
             if (obj.layerId == layerId) acc = acc?.union(obj.bounds) ?: obj.bounds
         }
         return acc

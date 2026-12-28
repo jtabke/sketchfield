@@ -279,6 +279,7 @@ class StrokeRenderer {
         canvas.drawColor(tone.bgArgb)
         drawPaperPattern(canvas, camera, viewW, viewH, tone, pattern)
         val vis = camera.visibleWorldBounds(viewW, viewH)
+        val visibleCandidates = doc.queryBounds(vis)
 
         if (doc.layers.size == 1) {
             val layer = doc.layers[0]
@@ -286,9 +287,9 @@ class StrokeRenderer {
             val alpha = (layer.opacity * 255f).roundToInt().coerceIn(0, 255)
             val saved = if (alpha < 255) canvas.saveLayerAlpha(0f, 0f, viewW.toFloat(), viewH.toFloat(), alpha) else -1
             try {
-                for (obj in doc.objects) {
+                for (obj in visibleCandidates) {
                     if (obj.id in hiddenIds) continue
-                    if (obj.bounds.intersects(vis)) drawCachedObject(canvas, obj, camera, tone)
+                    drawCachedObject(canvas, obj, camera, tone)
                 }
             } finally {
                 if (saved >= 0) canvas.restoreToCount(saved)
@@ -296,7 +297,7 @@ class StrokeRenderer {
             return
         }
 
-        val byLayer = doc.objects.groupBy { it.layerId }
+        val byLayer = visibleCandidates.groupBy { it.layerId }
         for (layer in doc.layers) {
             if (!layer.visible) continue
             val items = byLayer[layer.id] ?: continue
@@ -305,7 +306,7 @@ class StrokeRenderer {
             try {
                 for (obj in items) {
                     if (obj.id in hiddenIds) continue
-                    if (obj.bounds.intersects(vis)) drawCachedObject(canvas, obj, camera, tone)
+                    drawCachedObject(canvas, obj, camera, tone)
                 }
             } finally {
                 if (saved >= 0) canvas.restoreToCount(saved)

@@ -78,14 +78,13 @@ internal class NotebookSessionController(
         saveExecutor.execute {
             runCatching {
                 val bgRenderer = StrokeRenderer()
-                val bmp = SketchCanvasView.renderSnapshotBitmap(
+                val bmp = bgRenderer.renderSnapshotBitmap(
                     snap = snap,
                     camera = camSnap,
                     viewW = viewW,
                     viewH = viewH,
                     paperTone = paperTone,
                     paperPattern = paperPattern,
-                    strokeRenderer = bgRenderer,
                     maxDim = 360,
                 )
                 try {

@@ -10,6 +10,7 @@ import java.util.UUID
 import org.sketchfield.v2.document.CanvasObject
 import org.sketchfield.v2.document.FillObject
 import org.sketchfield.v2.document.Layer
+import org.sketchfield.v2.document.ObjectTableDiff
 import org.sketchfield.v2.document.SceneDocument
 import org.sketchfield.v2.document.StrokeObject
 import org.sketchfield.v2.document.TextObject
@@ -34,14 +35,12 @@ data class NotebookMeta(
  * plus an index table in `no_backup/v2-notebooks/index.db`.
  */
 class SqliteNotebookStore(context: Context) {
-    private data class SavedObjectEntry(val zOrder: Int, val ref: CanvasObject)
-
     private sealed interface SceneDbState {
         data object Closed : SceneDbState
         class Open(
             val notebookId: String,
             val db: SQLiteDatabase,
-            var trackedSavedObjects: HashMap<Long, SavedObjectEntry>? = null,
+            var trackedSavedObjects: HashMap<Long, ObjectTableDiff.Entry>? = null,
         ) : SceneDbState
     }
 
@@ -279,9 +278,7 @@ class SqliteNotebookStore(context: Context) {
             initialNextId = nextId,
         )
         (sceneDbState as? SceneDbState.Open)?.takeIf { it.notebookId == id }?.trackedSavedObjects =
-            HashMap<Long, SavedObjectEntry>(objects.size * 2).apply {
-                objects.forEachIndexed { idx, obj -> put(obj.id, SavedObjectEntry(idx, obj)) }
-            }
+            ObjectTableDiff.track(objects)
         return doc
     }
 
@@ -292,7 +289,7 @@ class SqliteNotebookStore(context: Context) {
             val db = acquireSceneDb(id, file)
             val openState = sceneDbState as? SceneDbState.Open
             val prevSaved = openState?.takeIf { it.notebookId == id }?.trackedSavedObjects
-            val nextSaved = HashMap<Long, SavedObjectEntry>(snap.objects.size * 2)
+            val nextSaved: HashMap<Long, ObjectTableDiff.Entry>
             db.beginTransactionNonExclusive()
             try {
                 db.execSQL("DELETE FROM meta")
@@ -314,32 +311,25 @@ class SqliteNotebookStore(context: Context) {
                     db.execSQL("DELETE FROM objects")
                     snap.objects.forEachIndexed { idx, obj ->
                         insertObjectRow(db, idx, obj, replace = false)
-                        nextSaved[obj.id] = SavedObjectEntry(idx, obj)
                     }
+                    nextSaved = ObjectTableDiff.track(snap.objects)
                 } else {
-                    val liveIds = HashSet<Long>(snap.objects.size * 2)
-                    snap.objects.forEachIndexed { idx, obj ->
-                        liveIds.add(obj.id)
-                        nextSaved[obj.id] = SavedObjectEntry(idx, obj)
-                        val prev = prevSaved[obj.id]
-                        when {
-                            prev != null && prev.ref === obj && prev.zOrder == idx -> Unit
-                            prev != null && prev.ref === obj -> {
-                                db.update(
-                                    "objects",
-                                    ContentValues(1).apply { put("z_order", idx) },
-                                    "id = ?",
-                                    arrayOf(obj.id.toString()),
-                                )
-                            }
-                            else -> insertObjectRow(db, idx, obj, replace = true)
-                        }
+                    val plan = ObjectTableDiff.compute(prevSaved, snap.objects)
+                    for (entry in plan.upserts) {
+                        insertObjectRow(db, entry.zOrder, entry.ref, replace = true)
                     }
-                    for (oldId in prevSaved.keys) {
-                        if (oldId !in liveIds) {
-                            db.delete("objects", "id = ?", arrayOf(oldId.toString()))
-                        }
+                    for ((objId, zOrder) in plan.reorders) {
+                        db.update(
+                            "objects",
+                            ContentValues(1).apply { put("z_order", zOrder) },
+                            "id = ?",
+                            arrayOf(objId.toString()),
+                        )
                     }
+                    for (oldId in plan.deletes) {
+                        db.delete("objects", "id = ?", arrayOf(oldId.toString()))
+                    }
+                    nextSaved = plan.nextTracked
                 }
                 db.setTransactionSuccessful()
                 openState?.takeIf { it.notebookId == id }?.trackedSavedObjects = nextSaved

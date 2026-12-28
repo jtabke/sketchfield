@@ -289,6 +289,39 @@ internal class SquigglePreviewDrawable(
     override fun getOpacity(): Int = PixelFormat.TRANSLUCENT
 }
 
+internal fun Context.einkSheetColumn(padH: Int = 14, padV: Int = 12): LinearLayout =
+    LinearLayout(this).apply {
+        orientation = LinearLayout.VERTICAL
+        setPadding(dp(padH), dp(padV), dp(padH), dp(padV))
+    }
+
+internal fun LinearLayout.addMenuRow(
+    title: String,
+    value: String,
+    active: Boolean,
+    heightDp: Int = 42,
+    bottomMarginDp: Int = 5,
+    onClick: () -> Unit,
+) {
+    addView(
+        context.menuRow(title, value, active, onClick),
+        LinearLayout.LayoutParams(-1, context.dp(heightDp)).apply { bottomMargin = context.dp(bottomMarginDp) },
+    )
+}
+
+internal fun LinearLayout.addChipOption(
+    label: String,
+    active: Boolean = false,
+    heightDp: Int = 40,
+    bottomMarginDp: Int = 5,
+    onClick: () -> Unit,
+) {
+    addView(
+        context.chipButton(label, onClick).apply { markActive(active) },
+        LinearLayout.LayoutParams(-1, context.dp(heightDp)).apply { bottomMargin = context.dp(bottomMarginDp) },
+    )
+}
+
 internal fun Activity.hideKeyboard() {
     val imm = getSystemService(Context.INPUT_METHOD_SERVICE) as? InputMethodManager ?: return
     val token = currentFocus?.windowToken ?: window.decorView.windowToken

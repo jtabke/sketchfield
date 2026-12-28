@@ -22,10 +22,7 @@ internal fun StudioActivity.showQuickFolderTreeOverlay() {
     val allNotebooks = store.listNotebooks()
     val folders = store.listFolders()
 
-    val box = LinearLayout(this).apply {
-        orientation = LinearLayout.VERTICAL
-        setPadding(dp(14), dp(12), dp(14), dp(12))
-    }
+    val box = einkSheetColumn()
 
     val header = LinearLayout(this).apply {
         orientation = LinearLayout.HORIZONTAL
@@ -169,10 +166,7 @@ internal fun StudioActivity.showQuickFolderTreeOverlay() {
 }
 
 internal fun StudioActivity.showQuickFolderActionsOverlay(folderPath: String) {
-    val box = LinearLayout(this).apply {
-        orientation = LinearLayout.VERTICAL
-        setPadding(dp(14), dp(12), dp(14), dp(12))
-    }
+    val box = einkSheetColumn()
     val header = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER_VERTICAL }
     header.addView(iconActionButton(R.drawable.ic_back, "Back") { showQuickFolderTreeOverlay() }, LinearLayout.LayoutParams(dp(36), dp(36)).apply { marginEnd = dp(6) })
     header.addView(sheetTitle(folderPath), LinearLayout.LayoutParams(0, -2, 1f))
@@ -201,10 +195,7 @@ internal fun StudioActivity.showQuickFolderActionsOverlay(folderPath: String) {
 
 internal fun StudioActivity.showMoveToFolderOverlay(meta: NotebookMeta, onMoved: () -> Unit) {
     val folders = store.listFolders()
-    val box = LinearLayout(this).apply {
-        orientation = LinearLayout.VERTICAL
-        setPadding(dp(14), dp(12), dp(14), dp(12))
-    }
+    val box = einkSheetColumn()
     box.addView(sheetTitle("Move “${meta.title}”"))
     box.addView(sectionHint("Choose destination folder"))
 
@@ -233,10 +224,7 @@ internal fun StudioActivity.showMoveToFolderOverlay(meta: NotebookMeta, onMoved:
 }
 
 internal fun StudioActivity.showDirectorySketchActionsOverlay(meta: NotebookMeta) {
-    val box = LinearLayout(this).apply {
-        orientation = LinearLayout.VERTICAL
-        setPadding(dp(14), dp(12), dp(14), dp(12))
-    }
+    val box = einkSheetColumn()
     box.addView(sheetTitle(meta.title))
     box.addView(sectionHint(if (meta.folder.isEmpty()) "Unfiled" else meta.folder))
 
@@ -281,10 +269,7 @@ internal fun StudioActivity.showDirectorySketchActionsOverlay(meta: NotebookMeta
 }
 
 internal fun StudioActivity.showDirectoryFolderActionsOverlay(folderPath: String) {
-    val box = LinearLayout(this).apply {
-        orientation = LinearLayout.VERTICAL
-        setPadding(dp(14), dp(12), dp(14), dp(12))
-    }
+    val box = einkSheetColumn()
     box.addView(sheetTitle(folderPath))
     fun item(label: String, onClick: () -> Unit) {
         box.addView(sheetActionButton(label, onClick = onClick), LinearLayout.LayoutParams(-1, dp(42)).apply { bottomMargin = dp(6) })

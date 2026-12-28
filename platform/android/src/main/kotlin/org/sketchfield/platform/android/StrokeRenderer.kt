@@ -6,14 +6,10 @@ import android.graphics.BlendMode
 import android.graphics.Canvas
 import android.graphics.Color
 import android.graphics.Paint
-import android.graphics.Path
-import android.graphics.Rect
 import android.graphics.RectF
 import android.graphics.Shader
 import java.nio.ByteBuffer
-import kotlin.math.abs
 import kotlin.math.floor
-import kotlin.math.hypot
 import kotlin.math.roundToInt
 import org.sketchfield.v2.canvas.Camera
 import org.sketchfield.v2.canvas.PaperPattern
@@ -67,17 +63,7 @@ class StrokeRenderer {
     private val markerFillPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
         style = Paint.Style.FILL
     }
-    private val path = Path()
-    private val clipRect = Rect()
-
-    // Reusable ribbon buffers (zero allocation per stroke).
-    private var ribX = FloatArray(128)
-    private var ribY = FloatArray(128)
-    private var ribR = FloatArray(128)
-    private var ribLx = FloatArray(128)
-    private var ribLy = FloatArray(128)
-    private var ribRx = FloatArray(128)
-    private var ribRy = FloatArray(128)
+    private val fillDstRect = RectF()
 
     private fun resolveArgb(color: PaletteColor, tone: PaperTone): Int =
         if (tone.invertBlackInk && color == PaletteColor.BLACK) 0xFFF2F2F2.toInt() else color.argb
@@ -332,9 +318,17 @@ class StrokeRenderer {
             drawObject(canvas, obj, camera, tone)
             return
         }
-        val cached = geometryCompiler.getOrCompile(obj)
+        drawCompiledStroke(canvas, geometryCompiler.getOrCompile(obj), obj.color, camera, tone)
+    }
 
-        val argb = resolveArgb(obj.color, tone)
+    private fun drawCompiledStroke(
+        canvas: Canvas,
+        cached: StrokeGeometryCompiler.CachedStroke,
+        color: PaletteColor,
+        camera: Camera,
+        tone: PaperTone,
+    ) {
+        val argb = resolveArgb(color, tone)
         val sx = camera.screenX(cached.originX, cached.originY)
         val sy = camera.screenY(cached.originX, cached.originY)
         val sc = camera.scale.toFloat()
@@ -358,7 +352,7 @@ class StrokeRenderer {
                     }
                 }
                 is StrokeGeometryCompiler.CachedStroke.MarkerPasses -> {
-                    val isWhite = obj.color == PaletteColor.WHITE
+                    val isWhite = color == PaletteColor.WHITE
                     val alpha = if (isWhite) StylusCalibration.WHITE_MARKER_ALPHA else StylusCalibration.MARKER_ALPHA
                     val mode = if (isWhite) BlendMode.SRC_OVER else BlendMode.MULTIPLY
                     markerStrokePaint.color = argb
@@ -401,8 +395,6 @@ class StrokeRenderer {
             canvas.restore()
         }
     }
-
-    private val fillDstRect = RectF()
 
     private fun drawFillObject(canvas: Canvas, obj: FillObject, camera: Camera, tone: PaperTone) {
         val bmp = fillBitmapCache.getOrDecode(obj)
@@ -464,226 +456,45 @@ class StrokeRenderer {
         widthScale: Float,
         camera: Camera,
         tone: PaperTone,
-        opaqueBoundary: Boolean = false,
     ) {
-        val n = samples.size
-        if (n == 0) return
-        val argb = resolveArgb(color, tone)
-        val hasClip = canvas.getClipBounds(clipRect)
-
-        // Constant-width strokes:
-        // - Copic Marker splits into overlapping MULTIPLY passes on direction reversals and
-        //   self-crossings so shading back and forth in one stroke darkens naturally like real
-        //   alcohol ink, with tight per-pass saveLayer bounds for fast GPU rendering.
-        // - Fineliner batches into a single crisp Path draw call.
-        if (!brush.pressureSensitive) {
-            val w = (brush.widthAt(0.5f, widthScale) * camera.scale).toFloat().coerceAtLeast(0.8f)
-            strokePaint.color = argb
-            strokePaint.strokeWidth = w
-            fillPaint.shader = null
-            fillPaint.alpha = 255
-            fillPaint.color = argb
-            if (brush == ProductBrush.MARKER && !opaqueBoundary) {
-                drawMarkerWithBuildup(canvas, samples, w, color, camera, hasClip)
-                return
-            }
-            val x0 = camera.screenX(samples.x(0), samples.y(0))
-            val y0 = camera.screenY(samples.x(0), samples.y(0))
-            if (n == 1) {
-                canvas.drawCircle(x0, y0, w * 0.5f, fillPaint)
-                return
-            }
-            path.rewind()
-            path.moveTo(x0, y0)
-            var lx = x0; var ly = y0
-            var moved = false
-            for (i in 1 until n) {
-                val sx = camera.screenX(samples.x(i), samples.y(i))
-                val sy = camera.screenY(samples.x(i), samples.y(i))
-                if (i < n - 1 && abs(sx - lx) < 0.5f && abs(sy - ly) < 0.5f) continue
-                path.lineTo(sx, sy)
-                lx = sx; ly = sy; moved = true
-            }
-            if (moved) canvas.drawPath(path, strokePaint)
-            else canvas.drawCircle(x0, y0, w * 0.5f, fillPaint)
-            return
-        }
-
-        // Variable-width strokes (Pencil with tilt shading, Contour Pen, Bold Brush) tessellate
-        // into closed filled tapered ribbons (zero per-segment drawLine overhead).
-        // When rasterizing flood-fill boundaries, Pencil renders as a solid opaque ribbon so
-        // paper-grain pores never leak at supersampled fill resolutions.
-        val isPencil = brush == ProductBrush.PENCIL && !opaqueBoundary
-        fillPaint.color = argb
-        fillPaint.shader = null
-        fillPaint.alpha = 255
-        var activeBand = -1
-
-        fun applyPencil(key: StrokeGeometryCompiler.PencilRunKey) {
-            fillPaint.alpha = key.alpha
-            if (key.band != activeBand) {
-                fillPaint.shader = pencilGrainShaders[key.band]
-                activeBand = key.band
-            }
-        }
-
-        try {
-            val p0 = samples.pressure(0); val t0 = samples.tiltRad(0)
-            var fx = camera.screenX(samples.x(0), samples.y(0))
-            var fy = camera.screenY(samples.x(0), samples.y(0))
-            var fw = (brush.widthAt(p0, widthScale, t0) * camera.scale).toFloat().coerceAtLeast(0.8f)
-            var runKey = if (isPencil) StrokeGeometryCompiler.PencilRunKey(StrokeGeometryCompiler.grainBand(p0), StrokeGeometryCompiler.quantizeAlpha(StylusCalibration.pencilAlpha(p0, t0))) else null
-            if (runKey != null) applyPencil(runKey)
-            canvas.drawCircle(fx, fy, fw * 0.5f, fillPaint)
-            if (n == 1) return
-
-            var ribN = 0
-            fun push(x: Float, y: Float, r: Float) {
-                if (ribN >= ribX.size) {
-                    val next = ribX.size * 2
-                    ribX = ribX.copyOf(next); ribY = ribY.copyOf(next); ribR = ribR.copyOf(next)
-                    ribLx = ribLx.copyOf(next); ribLy = ribLy.copyOf(next)
-                    ribRx = ribRx.copyOf(next); ribRy = ribRy.copyOf(next)
-                }
-                ribX[ribN] = x; ribY[ribN] = y; ribR[ribN] = r
-                ribN++
-            }
-
-            fun flush(endCap: Boolean) {
-                if (ribN < 2) { ribN = 0; return }
-                path.rewind()
-                StrokeGeometryCompiler.appendRibbonToPath(
-                    target = path,
-                    xs = ribX, ys = ribY, rs = ribR,
-                    lx = ribLx, ly = ribLy, rx = ribRx, ry = ribRy,
-                    ribN = ribN,
-                    addJointCaps = !isPencil,
-                )
-                canvas.drawPath(path, fillPaint)
-                if (endCap && !isPencil && ribR[ribN - 1] >= 1f) {
-                    canvas.drawCircle(ribX[ribN - 1], ribY[ribN - 1], ribR[ribN - 1], fillPaint)
-                }
-                ribN = 0
-            }
-
-            push(fx, fy, fw * 0.5f)
-            for (i in 1 until n) {
-                val sp = samples.pressure(i); val st = samples.tiltRad(i)
-                val tx = camera.screenX(samples.x(i), samples.y(i))
-                val ty = camera.screenY(samples.x(i), samples.y(i))
-                val tw = (brush.widthAt(sp, widthScale, st) * camera.scale).toFloat().coerceAtLeast(0.8f)
-                val nextKey = if (isPencil) StrokeGeometryCompiler.PencilRunKey(StrokeGeometryCompiler.grainBand(sp), StrokeGeometryCompiler.quantizeAlpha(StylusCalibration.pencilAlpha(sp, st))) else null
-                if (i < n - 1 && abs(tx - fx) < 0.5f && abs(ty - fy) < 0.5f &&
-                    abs(tw - fw) < 0.35f && nextKey == runKey) {
-                    continue
-                }
-                if (tx == fx && ty == fy) continue
-                if (nextKey != null && nextKey != runKey) {
-                    if (ribN >= 2) flush(endCap = false) else ribN = 0
-                    runKey = nextKey
-                    applyPencil(nextKey)
-                    push(fx, fy, fw * 0.5f)
-                }
-                push(tx, ty, tw * 0.5f)
-                fx = tx; fy = ty; fw = tw
-            }
-            flush(endCap = true)
-        } finally {
-            if (isPencil) {
-                fillPaint.shader = null
-                fillPaint.alpha = 255
-            }
-        }
+        if (samples.size == 0) return
+        val compiled = geometryCompiler.compile(samples, brush, widthScale)
+        drawCompiledStroke(canvas, compiled, color, camera, tone)
     }
 
-    /**
-     * Renders a Copic alcohol-marker wash with authentic back-and-forth buildup inside a single
-     * continuous stroke. Smooth forward sweeps stay uniform (zero vertex dots); direction
-     * reversals (> 102 deg) and self-crossings split cleanly into stacked MULTIPLY passes so
-     * shading back and forth over the same area darkens smoothly in real time.
-     */
-    private fun drawMarkerWithBuildup(
-        canvas: Canvas,
-        samples: PackedSamples,
-        w: Float,
-        color: PaletteColor,
+    /** Render an immutable [SceneDocument.Snapshot] into a crisp standalone ARGB_8888 Bitmap for export or thumbnails. */
+    fun renderSnapshotBitmap(
+        snap: SceneDocument.Snapshot,
         camera: Camera,
-        hasClip: Boolean,
-    ) {
-        val n = samples.size
-        val isWhite = color == PaletteColor.WHITE
-        val alpha = if (isWhite) StylusCalibration.WHITE_MARKER_ALPHA else StylusCalibration.MARKER_ALPHA
-        val mode = if (isWhite) BlendMode.SRC_OVER else BlendMode.MULTIPLY
-        markerStrokePaint.color = strokePaint.color
-        markerStrokePaint.alpha = alpha
-        markerStrokePaint.blendMode = mode
-        markerStrokePaint.strokeWidth = w
-        markerFillPaint.color = fillPaint.color
-        markerFillPaint.alpha = alpha
-        markerFillPaint.blendMode = mode
-        val pad = w * 0.5f + 2f
-
-        // Project screen-space polyline into reusable buffers (ribX, ribY, ribR=cumulative arc).
-        var m = 0
-        fun ensureCap(need: Int) {
-            if (need <= ribX.size) return
-            var next = ribX.size
-            while (next < need) next *= 2
-            ribX = ribX.copyOf(next); ribY = ribY.copyOf(next); ribR = ribR.copyOf(next)
-            ribLx = ribLx.copyOf(next); ribLy = ribLy.copyOf(next)
-            ribRx = ribRx.copyOf(next); ribRy = ribRy.copyOf(next)
-        }
-        val x0 = camera.screenX(samples.x(0), samples.y(0))
-        val y0 = camera.screenY(samples.x(0), samples.y(0))
-        ensureCap(1)
-        ribX[0] = x0; ribY[0] = y0; ribR[0] = 0f; m = 1
-        for (i in 1 until n) {
-            val sx = camera.screenX(samples.x(i), samples.y(i))
-            val sy = camera.screenY(samples.x(i), samples.y(i))
-            val d = hypot((sx - ribX[m - 1]).toDouble(), (sy - ribY[m - 1]).toDouble()).toFloat()
-            if (i < n - 1 && d < 1.0f) continue
-            ensureCap(m + 1)
-            ribX[m] = sx; ribY[m] = sy; ribR[m] = ribR[m - 1] + d
-            m++
-        }
-
-        fun flushPass(startIdx: Int, endIdx: Int) {
-            var minX = Float.POSITIVE_INFINITY; var minY = Float.POSITIVE_INFINITY
-            var maxX = Float.NEGATIVE_INFINITY; var maxY = Float.NEGATIVE_INFINITY
-            for (k in startIdx..endIdx) {
-                val px = ribX[k]; val py = ribY[k]
-                if (px < minX) minX = px; if (px > maxX) maxX = px
-                if (py < minY) minY = py; if (py > maxY) maxY = py
-            }
-            var l = minX - pad; var t = minY - pad; var r = maxX + pad; var b = maxY + pad
-            if (hasClip) {
-                if (l < clipRect.left) l = clipRect.left.toFloat()
-                if (t < clipRect.top) t = clipRect.top.toFloat()
-                if (r > clipRect.right) r = clipRect.right.toFloat()
-                if (b > clipRect.bottom) b = clipRect.bottom.toFloat()
-                if (l >= r || t >= b) return
-            }
-            if (endIdx <= startIdx) {
-                canvas.drawCircle(ribX[startIdx], ribY[startIdx], w * 0.5f, markerFillPaint)
-            } else {
-                path.rewind()
-                path.moveTo(ribX[startIdx], ribY[startIdx])
-                for (k in startIdx + 1..endIdx) path.lineTo(ribX[k], ribY[k])
-                canvas.drawPath(path, markerStrokePaint)
+        viewW: Int,
+        viewH: Int,
+        paperTone: PaperTone,
+        paperPattern: PaperPattern,
+        maxDim: Int = 2400,
+    ): Bitmap {
+        val b = snap.totalBounds()?.expand(28.0)
+            ?: camera.visibleWorldBounds(viewW.coerceAtLeast(800), viewH.coerceAtLeast(600))
+        val scale = minOf(maxDim / b.width.coerceAtLeast(1.0), maxDim / b.height.coerceAtLeast(1.0), 2.5).coerceAtLeast(0.05)
+        val outW = (b.width * scale).roundToInt().coerceIn(80, maxDim)
+        val outH = (b.height * scale).roundToInt().coerceIn(80, maxDim)
+        val bmp = Bitmap.createBitmap(outW, outH, Bitmap.Config.ARGB_8888)
+        val c = Canvas(bmp)
+        val expCam = Camera(left = b.left, top = b.top, scale = scale)
+        c.drawColor(paperTone.bgArgb)
+        drawPaperPattern(c, expCam, outW, outH, paperTone, paperPattern)
+        val byLayer = snap.objects.groupBy { it.layerId }
+        for (layer in snap.layers) {
+            if (!layer.visible) continue
+            val items = byLayer[layer.id] ?: continue
+            val alpha = (layer.opacity * 255f).roundToInt().coerceIn(0, 255)
+            val saved = if (alpha < 255) c.saveLayerAlpha(0f, 0f, outW.toFloat(), outH.toFloat(), alpha) else -1
+            try {
+                for (obj in items) drawObject(c, obj, expCam, paperTone)
+            } finally {
+                if (saved >= 0) c.restoreToCount(saved)
             }
         }
-
-        StrokeGeometryCompiler.splitMarkerPasses(
-            xs = ribX,
-            ys = ribY,
-            arcs = ribR,
-            m = m,
-            w = w,
-            minTurnFloor = 6f,
-            minCrossFloor = 24f,
-            minSeg = 0.5f,
-            emitPass = ::flushPass,
-        )
+        return bmp
     }
 
     private companion object {

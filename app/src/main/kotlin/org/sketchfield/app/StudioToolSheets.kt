@@ -155,10 +155,7 @@ internal fun StudioActivity.showBrushTuneOverlay() {
 }
 
 internal fun StudioActivity.showShapePickerOverlay() {
-    val box = LinearLayout(this).apply {
-        orientation = LinearLayout.VERTICAL
-        setPadding(dp(14), dp(12), dp(14), dp(12))
-    }
+    val box = einkSheetColumn()
     box.addView(sheetTitle("Shape Tool"))
     for (kind in ShapeKind.entries) {
         val row = sheetActionButton(kind.label, active = canvasView.shapeKind == kind) {
@@ -185,10 +182,7 @@ internal fun StudioActivity.showShapePickerOverlay() {
 }
 
 internal fun StudioActivity.showRecolorSelectionOverlay() {
-    val box = LinearLayout(this).apply {
-        orientation = LinearLayout.VERTICAL
-        setPadding(dp(14), dp(12), dp(14), dp(12))
-    }
+    val box = einkSheetColumn()
     box.addView(sheetTitle("Recolor Selection"))
     for (group in listOf(PaletteColor.grayscaleRow, PaletteColor.coolRow, PaletteColor.warmRow, PaletteColor.earthRow)) {
         val row = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }

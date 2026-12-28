@@ -105,8 +105,43 @@ internal class StrokeGeometryCompiler {
         ) {
             existing
         } else {
-            compileStrokeGeometry(obj, flow = 1.0f).also { strokeCache[obj.id] = it }
+            compile(obj.samples, obj.brush, obj.widthScale, flow = 1.0f).also { strokeCache[obj.id] = it }
         }
+    }
+
+    fun compile(
+        samples: PackedSamples,
+        brush: ProductBrush,
+        widthScale: Float,
+        flow: Float = 1.0f,
+    ): CachedStroke {
+        val ox = samples.x(0); val oy = samples.y(0)
+        val n = samples.size
+
+        if (!brush.pressureSensitive) {
+            val w = brush.widthAt(0.5f, widthScale).coerceAtLeast(0.02f)
+            if (brush == ProductBrush.MARKER) {
+                return compileMarkerPasses(ox, oy, widthScale, flow, samples, w)
+            }
+            if (n == 1) return CachedStroke.ConstantPath(ox, oy, widthScale, flow, w, null, w * 0.5f)
+            val p = Path()
+            p.moveTo(0f, 0f)
+            var lx = 0f; var ly = 0f; var moved = false
+            val minStep = minOf(0.4f, w * 0.2f).coerceAtLeast(0.01f)
+            for (i in 1 until n) {
+                val x = (samples.x(i) - ox).toFloat()
+                val y = (samples.y(i) - oy).toFloat()
+                if (i < n - 1 && abs(x - lx) < minStep && abs(y - ly) < minStep) continue
+                p.lineTo(x, y)
+                lx = x; ly = y; moved = true
+            }
+            return CachedStroke.ConstantPath(ox, oy, widthScale, flow, w, if (moved) p else null, w * 0.5f)
+        }
+
+        if (brush == ProductBrush.PENCIL) {
+            return compilePencilRuns(ox, oy, widthScale, flow, samples)
+        }
+        return compileOpaqueRibbon(ox, oy, widthScale, flow, brush, samples)
     }
 
     private fun ensureCap(need: Int) {
@@ -116,38 +151,6 @@ internal class StrokeGeometryCompiler {
         ribX = ribX.copyOf(next); ribY = ribY.copyOf(next); ribR = ribR.copyOf(next)
         ribLx = ribLx.copyOf(next); ribLy = ribLy.copyOf(next)
         ribRx = ribRx.copyOf(next); ribRy = ribRy.copyOf(next)
-    }
-
-    private fun compileStrokeGeometry(obj: StrokeObject, flow: Float): CachedStroke {
-        val s = obj.samples
-        val ox = s.x(0); val oy = s.y(0)
-        val n = s.size
-        val brush = obj.brush
-
-        if (!brush.pressureSensitive) {
-            val w = brush.widthAt(0.5f, obj.widthScale).coerceAtLeast(0.02f)
-            if (brush == ProductBrush.MARKER) {
-                return compileMarkerPasses(ox, oy, obj.widthScale, flow, s, w)
-            }
-            if (n == 1) return CachedStroke.ConstantPath(ox, oy, obj.widthScale, flow, w, null, w * 0.5f)
-            val p = Path()
-            p.moveTo(0f, 0f)
-            var lx = 0f; var ly = 0f; var moved = false
-            val minStep = minOf(0.4f, w * 0.2f).coerceAtLeast(0.01f)
-            for (i in 1 until n) {
-                val x = (s.x(i) - ox).toFloat()
-                val y = (s.y(i) - oy).toFloat()
-                if (i < n - 1 && abs(x - lx) < minStep && abs(y - ly) < minStep) continue
-                p.lineTo(x, y)
-                lx = x; ly = y; moved = true
-            }
-            return CachedStroke.ConstantPath(ox, oy, obj.widthScale, flow, w, if (moved) p else null, w * 0.5f)
-        }
-
-        if (brush == ProductBrush.PENCIL) {
-            return compilePencilRuns(ox, oy, obj.widthScale, flow, s)
-        }
-        return compileOpaqueRibbon(ox, oy, obj.widthScale, flow, brush, s)
     }
 
     private fun compileMarkerPasses(

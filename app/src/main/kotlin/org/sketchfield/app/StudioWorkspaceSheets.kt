@@ -19,31 +19,25 @@ import org.sketchfield.v2.tools.SymmetryGuide
  */
 
 internal fun StudioActivity.showOverflowOverlay() {
-    val box = LinearLayout(this).apply {
-        orientation = LinearLayout.VERTICAL
-        setPadding(dp(14), dp(12), dp(14), dp(12))
-    }
+    val box = einkSheetColumn()
     box.addView(sheetTitle("Guides, Paper & Export"))
 
     box.addView(sectionHint("Drafting guides"))
-    box.addView(menuRow("Hold-to-Snap Shapes", if (canvasView.shapeRecognition) "On" else "Off", canvasView.shapeRecognition) {
+    box.addMenuRow("Hold-to-Snap Shapes", if (canvasView.shapeRecognition) "On" else "Off", canvasView.shapeRecognition) {
         canvasView.shapeRecognition = !canvasView.shapeRecognition
         prefs.edit().putBoolean("shape_recognition", canvasView.shapeRecognition).apply()
         showOverflowOverlay()
-    }, LinearLayout.LayoutParams(-1, dp(42)).apply { bottomMargin = dp(5) })
-
-    box.addView(menuRow("Floating Ruler", if (canvasView.ruler.visible) "Active" else "Off", canvasView.ruler.visible) {
+    }
+    box.addMenuRow("Floating Ruler", if (canvasView.ruler.visible) "Active" else "Off", canvasView.ruler.visible) {
         canvasView.toggleRuler()
         overlayHost.dismiss()
-    }, LinearLayout.LayoutParams(-1, dp(42)).apply { bottomMargin = dp(5) })
-
-    box.addView(menuRow("Symmetry Mirror", canvasView.symmetry.mode.label, canvasView.symmetry.active) {
+    }
+    box.addMenuRow("Symmetry Mirror", canvasView.symmetry.mode.label, canvasView.symmetry.active) {
         showSymmetryOverlay()
-    }, LinearLayout.LayoutParams(-1, dp(42)).apply { bottomMargin = dp(5) })
-
-    box.addView(menuRow("Paper Tone & Grid", "${canvasView.toolState.paperTone.label} · ${canvasView.paperPattern.label}", false) {
+    }
+    box.addMenuRow("Paper Tone & Grid", "${canvasView.toolState.paperTone.label} · ${canvasView.paperPattern.label}", false, bottomMarginDp = 8) {
         showPaperOverlay()
-    }, LinearLayout.LayoutParams(-1, dp(42)).apply { bottomMargin = dp(8) })
+    }
 
     box.addView(sectionHint("Export"))
     val expRow = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
@@ -58,59 +52,51 @@ internal fun StudioActivity.showOverflowOverlay() {
     box.addView(expRow, LinearLayout.LayoutParams(-1, -2).apply { bottomMargin = dp(8) })
 
     box.addView(sectionHint("Workspace"))
-    box.addView(menuRow("Canvas Rotation", if (canvasView.rotationLocked) "Locked" else "Two-finger spin", !canvasView.rotationLocked) {
+    box.addMenuRow("Canvas Rotation", if (canvasView.rotationLocked) "Locked" else "Two-finger spin", !canvasView.rotationLocked) {
         canvasView.rotationLocked = !canvasView.rotationLocked
         prefs.edit().putBoolean("rotation_locked", canvasView.rotationLocked).apply()
         showOverflowOverlay()
-    }, LinearLayout.LayoutParams(-1, dp(42)).apply { bottomMargin = dp(5) })
-
-    box.addView(menuRow("Stylus & Pressure", "${canvasView.toolState.pressureFeel.label}${if (stylusProfile.isDefault) "" else " · Custom"}", !stylusProfile.isDefault) {
+    }
+    box.addMenuRow("Stylus & Pressure", "${canvasView.toolState.pressureFeel.label}${if (stylusProfile.isDefault) "" else " · Custom"}", !stylusProfile.isDefault) {
         showPenCalibrationOverlay()
-    }, LinearLayout.LayoutParams(-1, dp(42)).apply { bottomMargin = dp(5) })
-
-    box.addView(menuRow("Tool Rail Side", if (railOnRight) "Right" else "Left", false) {
+    }
+    box.addMenuRow("Tool Rail Side", if (railOnRight) "Right" else "Left", false, bottomMarginDp = 0) {
         toggleRailSide()
         overlayHost.dismiss()
-    }, LinearLayout.LayoutParams(-1, dp(42)))
+    }
 
     overlayHost.showCard(box, gravity = Gravity.END or Gravity.TOP, maxWidthDp = 320, marginTopDp = 54, marginEndDp = 10)
 }
 
 internal fun StudioActivity.showSymmetryOverlay() {
-    val box = LinearLayout(this).apply {
-        orientation = LinearLayout.VERTICAL
-        setPadding(dp(14), dp(12), dp(14), dp(12))
-    }
+    val box = einkSheetColumn()
     box.addView(sheetTitle("Symmetry Mirror"))
     for (m in SymmetryGuide.Mode.entries) {
-        box.addView(chipButton(m.label) {
+        box.addChipOption(m.label, active = canvasView.symmetry.mode == m, heightDp = 42, bottomMarginDp = 6) {
             canvasView.setSymmetryMode(m)
             overlayHost.dismiss()
-        }.apply { markActive(canvasView.symmetry.mode == m) }, LinearLayout.LayoutParams(-1, dp(42)).apply { bottomMargin = dp(6) })
+        }
     }
     if (canvasView.symmetry.active) {
         box.addView(einkDivider(), LinearLayout.LayoutParams(-1, dp(1.5f).coerceAtLeast(2)).apply {
             topMargin = dp(4); bottomMargin = dp(8)
         })
-        box.addView(menuRow("Lock axis", if (canvasView.symmetry.locked) "Locked" else "Movable", canvasView.symmetry.locked) {
+        box.addMenuRow("Lock axis", if (canvasView.symmetry.locked) "Locked" else "Movable", canvasView.symmetry.locked, heightDp = 40, bottomMarginDp = 6) {
             canvasView.symmetry.locked = !canvasView.symmetry.locked
             canvasView.requestRedraw(null)
             showSymmetryOverlay()
-        }, LinearLayout.LayoutParams(-1, dp(40)).apply { bottomMargin = dp(6) })
-        box.addView(chipButton("Recenter in view") {
+        }
+        box.addChipOption("Recenter in view", bottomMarginDp = 0) {
             canvasView.recenterSymmetry()
             overlayHost.dismiss()
-        }, LinearLayout.LayoutParams(-1, dp(40)))
+        }
     }
     overlayHost.showCard(box, gravity = Gravity.END or Gravity.TOP, maxWidthDp = 260, marginTopDp = 54, marginEndDp = 10)
 }
 
 internal fun StudioActivity.showLayersOverlay() {
     val doc = canvasView.document
-    val box = LinearLayout(this).apply {
-        orientation = LinearLayout.VERTICAL
-        setPadding(dp(14), dp(12), dp(14), dp(12))
-    }
+    val box = einkSheetColumn()
 
     val header = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER_VERTICAL }
     header.addView(sheetTitle("Layers"), LinearLayout.LayoutParams(0, -2, 1f))
@@ -177,10 +163,7 @@ internal fun StudioActivity.showLayerActionsOverlay(layer: Layer) {
     val idx = doc.layers.indexOfFirst { it.id == layer.id }
     if (idx < 0) return
 
-    val box = LinearLayout(this).apply {
-        orientation = LinearLayout.VERTICAL
-        setPadding(dp(14), dp(12), dp(14), dp(12))
-    }
+    val box = einkSheetColumn()
     val header = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER_VERTICAL }
     header.addView(iconActionButton(R.drawable.ic_back, "Back") { showLayersOverlay() }, LinearLayout.LayoutParams(dp(38), dp(38)).apply { marginEnd = dp(6) })
     header.addView(sheetTitle(layer.name), LinearLayout.LayoutParams(0, -2, 1f))
@@ -206,28 +189,25 @@ internal fun StudioActivity.showLayerActionsOverlay(layer: Layer) {
 }
 
 internal fun StudioActivity.showPaperOverlay() {
-    val box = LinearLayout(this).apply {
-        orientation = LinearLayout.VERTICAL
-        setPadding(dp(14), dp(12), dp(14), dp(12))
-    }
+    val box = einkSheetColumn()
     box.addView(sheetTitle("Paper Tone & Drafting Grid"))
     box.addView(sectionHint("Surface tone"))
     val curTone = canvasView.toolState.paperTone
     for (tone in PaperTone.entries) {
-        box.addView(chipButton(tone.label) {
+        box.addChipOption(tone.label, active = tone == curTone) {
             prefs.edit().putInt("paper_tone", tone.wire).apply()
             canvasView.toolState = canvasView.toolState.copy(paperTone = tone)
             overlayHost.dismiss()
-        }.apply { markActive(tone == curTone) }, LinearLayout.LayoutParams(-1, dp(40)).apply { bottomMargin = dp(5) })
+        }
     }
     box.addView(sectionHint("Drafting pattern"))
     val curPat = canvasView.paperPattern
     for (pat in PaperPattern.entries) {
-        box.addView(chipButton(pat.label) {
+        box.addChipOption(pat.label, active = pat == curPat) {
             prefs.edit().putInt("paper_pattern", pat.wire).apply()
             canvasView.paperPattern = pat
             overlayHost.dismiss()
-        }.apply { markActive(pat == curPat) }, LinearLayout.LayoutParams(-1, dp(40)).apply { bottomMargin = dp(5) })
+        }
     }
     overlayHost.showCard(box, gravity = Gravity.END or Gravity.TOP, maxWidthDp = 280, marginTopDp = 54, marginEndDp = 10)
 }

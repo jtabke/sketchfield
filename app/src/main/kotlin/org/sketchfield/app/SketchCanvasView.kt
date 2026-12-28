@@ -361,16 +361,15 @@ class SketchCanvasView(
         fastInk.onToolStateChanged(toolState, camera, document, forceBypass = mustBypassRawInk())
     }
 
-    /** Render the current document (or a detached snapshot) into a crisp standalone Bitmap for PNG export or thumbnails. */
+    /** Render the current document into a crisp standalone Bitmap for PNG export or thumbnails. */
     fun renderExportBitmap(maxDim: Int = 2400): Bitmap =
-        renderSnapshotBitmap(
+        renderer.renderSnapshotBitmap(
             snap = document.snapshot(),
             camera = camera,
             viewW = width,
             viewH = height,
             paperTone = toolState.paperTone,
             paperPattern = paperPattern,
-            strokeRenderer = renderer,
             maxDim = maxDim,
         )
 
@@ -692,13 +691,16 @@ class SketchCanvasView(
         renderPipeline.scheduleInteractiveRedraw(bounds, camera, width, height)
     }
 
-    private fun sampleFrom(
-        e: MotionEvent,
-        pointerIdx: Int,
-        rulerState: StylusGesture.FreehandDraw? = null,
+    private fun buildInputPoint(
+        rawSx: Double,
+        rawSy: Double,
+        timeMs: Long,
+        rawPressure: Float,
+        rawTilt: Float,
+        rulerState: StylusGesture.FreehandDraw?,
     ): InputPoint {
-        var sx = e.getX(pointerIdx).toDouble()
-        var sy = e.getY(pointerIdx).toDouble()
+        var sx = rawSx
+        var sy = rawSy
         if (rulerState != null && ruler.visible) {
             val proj = ruler.projectStylus(sx, sy, rulerState.rulerLockedEdge, 26.0 * resources.displayMetrics.density)
             if (proj != null) {
@@ -706,30 +708,41 @@ class SketchCanvasView(
                 sx = proj.sx; sy = proj.sy
             }
         }
-        val rawP = e.getPressure(pointerIdx).coerceIn(0f, 1f)
-        val tilt = e.getAxisValue(MotionEvent.AXIS_TILT, pointerIdx).coerceIn(0f, 1.57f)
-        return InputPoint(camera.worldX(sx, sy), camera.worldY(sx, sy), e.eventTime, toolState.pressureFeel.calibrate(rawP, toolState.stylusProfile), tilt)
+        return InputPoint(
+            camera.worldX(sx, sy),
+            camera.worldY(sx, sy),
+            timeMs,
+            toolState.pressureFeel.calibrate(rawPressure.coerceIn(0f, 1f), toolState.stylusProfile),
+            rawTilt.coerceIn(0f, 1.57f),
+        )
     }
+
+    private fun sampleFrom(
+        e: MotionEvent,
+        pointerIdx: Int,
+        rulerState: StylusGesture.FreehandDraw? = null,
+    ): InputPoint = buildInputPoint(
+        e.getX(pointerIdx).toDouble(),
+        e.getY(pointerIdx).toDouble(),
+        e.eventTime,
+        e.getPressure(pointerIdx),
+        e.getAxisValue(MotionEvent.AXIS_TILT, pointerIdx),
+        rulerState,
+    )
 
     private fun sampleFromHistory(
         e: MotionEvent,
         pointerIdx: Int,
         histIdx: Int,
         rulerState: StylusGesture.FreehandDraw? = null,
-    ): InputPoint {
-        var sx = e.getHistoricalX(pointerIdx, histIdx).toDouble()
-        var sy = e.getHistoricalY(pointerIdx, histIdx).toDouble()
-        if (rulerState != null && ruler.visible) {
-            val proj = ruler.projectStylus(sx, sy, rulerState.rulerLockedEdge, 26.0 * resources.displayMetrics.density)
-            if (proj != null) {
-                if (rulerState.rulerLockedEdge == 0) rulerState.rulerLockedEdge = proj.edgeSign
-                sx = proj.sx; sy = proj.sy
-            }
-        }
-        val rawP = e.getHistoricalPressure(pointerIdx, histIdx).coerceIn(0f, 1f)
-        val tilt = e.getHistoricalAxisValue(MotionEvent.AXIS_TILT, pointerIdx, histIdx).coerceIn(0f, 1.57f)
-        return InputPoint(camera.worldX(sx, sy), camera.worldY(sx, sy), e.getHistoricalEventTime(histIdx), toolState.pressureFeel.calibrate(rawP, toolState.stylusProfile), tilt)
-    }
+    ): InputPoint = buildInputPoint(
+        e.getHistoricalX(pointerIdx, histIdx).toDouble(),
+        e.getHistoricalY(pointerIdx, histIdx).toDouble(),
+        e.getHistoricalEventTime(histIdx),
+        e.getHistoricalPressure(pointerIdx, histIdx),
+        e.getHistoricalAxisValue(MotionEvent.AXIS_TILT, pointerIdx, histIdx),
+        rulerState,
+    )
 
     fun requestRedraw(bounds: WorldBounds?) {
         renderPipeline.requestRedraw(bounds, camera, width, height)
@@ -907,42 +920,4 @@ class SketchCanvasView(
         }
     }
 
-    companion object {
-
-        /** Thread-safe snapshot renderer for background thumbnail generation & PNG export. */
-        fun renderSnapshotBitmap(
-            snap: SceneDocument.Snapshot,
-            camera: Camera,
-            viewW: Int,
-            viewH: Int,
-            paperTone: org.sketchfield.v2.canvas.PaperTone,
-            paperPattern: PaperPattern,
-            strokeRenderer: StrokeRenderer,
-            maxDim: Int = 2400,
-        ): Bitmap {
-            val b = snap.totalBounds()?.expand(28.0)
-                ?: camera.visibleWorldBounds(viewW.coerceAtLeast(800), viewH.coerceAtLeast(600))
-            val scale = minOf(maxDim / b.width.coerceAtLeast(1.0), maxDim / b.height.coerceAtLeast(1.0), 2.5).coerceAtLeast(0.05)
-            val outW = (b.width * scale).roundToInt().coerceIn(80, maxDim)
-            val outH = (b.height * scale).roundToInt().coerceIn(80, maxDim)
-            val bmp = Bitmap.createBitmap(outW, outH, Bitmap.Config.ARGB_8888)
-            val c = Canvas(bmp)
-            val expCam = Camera(left = b.left, top = b.top, scale = scale)
-            c.drawColor(paperTone.bgArgb)
-            strokeRenderer.drawPaperPattern(c, expCam, outW, outH, paperTone, paperPattern)
-            val byLayer = snap.objects.groupBy { it.layerId }
-            for (layer in snap.layers) {
-                if (!layer.visible) continue
-                val items = byLayer[layer.id] ?: continue
-                val alpha = (layer.opacity * 255f).roundToInt().coerceIn(0, 255)
-                val saved = if (alpha < 255) c.saveLayerAlpha(0f, 0f, outW.toFloat(), outH.toFloat(), alpha) else -1
-                try {
-                    for (obj in items) strokeRenderer.drawObject(c, obj, expCam, paperTone)
-                } finally {
-                    if (saved >= 0) c.restoreToCount(saved)
-                }
-            }
-            return bmp
-        }
-    }
 }

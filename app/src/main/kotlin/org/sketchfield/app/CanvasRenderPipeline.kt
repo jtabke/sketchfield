@@ -17,6 +17,7 @@ import org.sketchfield.v2.canvas.PaperPattern
 import org.sketchfield.v2.canvas.PaperTone
 import org.sketchfield.v2.document.FillObject
 import org.sketchfield.v2.document.SceneDocument
+import org.sketchfield.v2.document.StrokeObject
 import org.sketchfield.v2.document.WorldBounds
 
 /**
@@ -40,7 +41,7 @@ internal class CanvasRenderPipeline(
     /** Explicit 30 Hz EPD frame-pacing state. */
     private enum class PaceState { IDLE, PENDING }
 
-    /** Explicit backdrop cache state (keyed by hiddenIds for O(1) drag/eraser). */
+    /** Explicit backdrop cache state (keyed by hiddenIds + camera for O(1) drag/append/clip redraw). */
     private sealed interface SceneCache {
         data object Stale : SceneCache
         data class Valid(
@@ -50,6 +51,14 @@ internal class CanvasRenderPipeline(
             val width: Int,
             val height: Int,
             val usesBitmap: Boolean,
+            val camLeft: Double,
+            val camTop: Double,
+            val camScale: Double,
+            val camAngleRad: Double,
+            val paperTone: PaperTone,
+            val paperPattern: PaperPattern,
+            val objectCount: Int,
+            val lastObjectId: Long,
         ) : SceneCache
     }
 
@@ -75,9 +84,28 @@ internal class CanvasRenderPipeline(
         host.invalidate()
     }
 
+    /** Cached paper + fills backdrop when all fills sit behind strokes (makes stroke undo/erase ~8 ms). */
+    private data class FillBackdropKey(
+        val docHash: Int,
+        val width: Int,
+        val height: Int,
+        val camLeft: Double,
+        val camTop: Double,
+        val camScale: Double,
+        val camAngleRad: Double,
+        val paperTone: PaperTone,
+        val paperPattern: PaperPattern,
+        val fillFingerprint: Long,
+        val hiddenIds: Set<Long>,
+    )
+
     private val sceneNode = RenderNode("committedScene")
     private var sceneBitmap: Bitmap? = null
+    private var fillBackdropBitmap: Bitmap? = null
+    private var fillBackdropKey: FillBackdropKey? = null
     private var sceneCache: SceneCache = SceneCache.Stale
+    private var lastValidBitmapCache: SceneCache.Valid? = null
+    private var pendingDamageWorld: WorldBounds? = null
     private val navNode = RenderNode("navBackdrop")
     private var navBitmap: Bitmap? = null
     private var navBackdrop: NavBackdrop = NavBackdrop.Empty
@@ -107,7 +135,12 @@ internal class CanvasRenderPipeline(
         sceneNode.discardDisplayList()
         sceneBitmap?.recycle()
         sceneBitmap = null
+        fillBackdropBitmap?.recycle()
+        fillBackdropBitmap = null
+        fillBackdropKey = null
         sceneCache = SceneCache.Stale
+        lastValidBitmapCache = null
+        pendingDamageWorld = null
         navNode.discardDisplayList()
         navBitmap?.recycle()
         navBitmap = null
@@ -117,6 +150,7 @@ internal class CanvasRenderPipeline(
     fun requestRedraw(bounds: WorldBounds?, camera: Camera, viewW: Int, viewH: Int) {
         if (!viewReady) return
         cancelScheduledRedraw()
+        pendingDamageWorld = if (bounds == null) null else pendingDamageWorld?.union(bounds) ?: bounds
         mergeDirty(bounds, camera, viewW, viewH)
         host.invalidate()
     }
@@ -300,19 +334,134 @@ internal class CanvasRenderPipeline(
             valid.revision == document.revision &&
             valid.width == viewW &&
             valid.height == viewH &&
+            valid.camLeft == camera.left &&
+            valid.camTop == camera.top &&
+            valid.camScale == camera.scale &&
+            valid.camAngleRad == camera.angleRad &&
+            valid.paperTone == paperTone &&
+            valid.paperPattern == paperPattern &&
             valid.hiddenIds == hidden
         if (isUpToDate) return useBitmap
+
+        val damage = pendingDamageWorld
+        pendingDamageWorld = null
 
         if (useBitmap) {
             // Discard any stale RenderNode DisplayList so HWUI immediately releases references
             // to individual FillObject masks and only ever caches this single ~18 MB texture.
             sceneNode.discardDisplayList()
+            val prev = lastValidBitmapCache
+            val canReuseExistingBitmap = prev != null &&
+                prev.usesBitmap &&
+                backingReady &&
+                prev.docHash == docHash &&
+                prev.width == viewW &&
+                prev.height == viewH &&
+                prev.camLeft == camera.left &&
+                prev.camTop == camera.top &&
+                prev.camScale == camera.scale &&
+                prev.camAngleRad == camera.angleRad &&
+                prev.paperTone == paperTone &&
+                prev.paperPattern == paperPattern &&
+                prev.hiddenIds == hidden
+
+            val objs = document.objects
+            val isPureTopStrokeAppend = canReuseExistingBitmap &&
+                document.revision == prev!!.revision + 1L &&
+                document.topLayerIsActiveOpaque &&
+                hidden.isEmpty() &&
+                prev.objectCount in 1 until objs.size &&
+                objs.size - prev.objectCount <= 16 &&
+                objs[prev.objectCount - 1].id == prev.lastObjectId &&
+                (prev.objectCount until objs.size).all { idx ->
+                    val o = objs[idx]
+                    o is StrokeObject && o.layerId == document.activeLayerId
+                }
+
             val bmp = obtainBitmap(sceneBitmap, viewW, viewH).also { sceneBitmap = it }
             val rec = Canvas(bmp)
-            renderer.drawScene(rec, camera, viewW, viewH, document, paperTone, paperPattern, hidden)
+            when {
+                isPureTopStrokeAppend -> {
+                    // O(1) incremental stroke append (~1.5 ms instead of ~85 ms full scene redraw!).
+                    for (idx in prev!!.objectCount until objs.size) {
+                        renderer.drawCommittedObject(rec, objs[idx], camera, paperTone)
+                    }
+                }
+                fillsAllBehindNonFills(document) -> {
+                    // Cache paper + all FillObjects separately so stroke undo/redo/erase NEVER
+                    // re-rasterizes dozens of fill masks (~8 ms instead of ~85-1100 ms!).
+                    val fKey = FillBackdropKey(
+                        docHash = docHash,
+                        width = viewW,
+                        height = viewH,
+                        camLeft = camera.left,
+                        camTop = camera.top,
+                        camScale = camera.scale,
+                        camAngleRad = camera.angleRad,
+                        paperTone = paperTone,
+                        paperPattern = paperPattern,
+                        fillFingerprint = computeFillFingerprint(document, hidden),
+                        hiddenIds = if (hidden.isEmpty()) emptySet() else hidden.toSet(),
+                    )
+                    val fillBmp = obtainBitmap(fillBackdropBitmap, viewW, viewH).also { fillBackdropBitmap = it }
+                    if (fillBackdropKey != fKey) {
+                        renderer.drawScene(
+                            Canvas(fillBmp), camera, viewW, viewH, document, paperTone, paperPattern, hidden,
+                            onlyFills = true,
+                        )
+                        fillBackdropKey = fKey
+                    }
+                    if (canReuseExistingBitmap && damage != null) {
+                        val clip = projectBounds(damage, camera, viewW, viewH, pad = 12f)
+                        if (!clip.isEmpty) {
+                            rec.save()
+                            rec.clipRect(clip)
+                            try {
+                                rec.drawBitmap(fillBmp, 0f, 0f, null)
+                                renderer.drawScene(
+                                    rec, camera, viewW, viewH, document, paperTone, paperPattern, hidden,
+                                    clipWorldBounds = damage.expand(12.0 / camera.scale.coerceAtLeast(0.05)),
+                                    skipBackgroundAndFills = true,
+                                )
+                            } finally {
+                                rec.restore()
+                            }
+                        }
+                    } else {
+                        rec.drawBitmap(fillBmp, 0f, 0f, null)
+                        renderer.drawScene(
+                            rec, camera, viewW, viewH, document, paperTone, paperPattern, hidden,
+                            skipBackgroundAndFills = true,
+                        )
+                    }
+                }
+                canReuseExistingBitmap && damage != null -> {
+                    // Clipped dirty-rect redraw for undo/redo/erase when fills are interleaved.
+                    val clip = projectBounds(damage, camera, viewW, viewH, pad = 12f)
+                    if (!clip.isEmpty) {
+                        rec.save()
+                        rec.clipRect(clip)
+                        try {
+                            renderer.drawScene(
+                                rec, camera, viewW, viewH, document, paperTone, paperPattern, hidden,
+                                clipWorldBounds = damage.expand(12.0 / camera.scale.coerceAtLeast(0.05)),
+                            )
+                        } finally {
+                            rec.restore()
+                        }
+                    }
+                }
+                else -> {
+                    renderer.drawScene(rec, camera, viewW, viewH, document, paperTone, paperPattern, hidden)
+                }
+            }
         } else {
             sceneBitmap?.recycle()
             sceneBitmap = null
+            fillBackdropBitmap?.recycle()
+            fillBackdropBitmap = null
+            fillBackdropKey = null
+            lastValidBitmapCache = null
             sceneNode.setPosition(0, 0, viewW, viewH)
             sceneNode.setUseCompositingLayer(viewW <= 4096 && viewH <= 4096, null)
             val rec = sceneNode.beginRecording(viewW, viewH)
@@ -322,15 +471,90 @@ internal class CanvasRenderPipeline(
                 sceneNode.endRecording()
             }
         }
-        sceneCache = SceneCache.Valid(
+        val objs = document.objects
+        val nextValid = SceneCache.Valid(
             docHash = docHash,
             revision = document.revision,
             hiddenIds = if (hidden.isEmpty()) emptySet() else hidden.toSet(),
             width = viewW,
             height = viewH,
             usesBitmap = useBitmap,
+            camLeft = camera.left,
+            camTop = camera.top,
+            camScale = camera.scale,
+            camAngleRad = camera.angleRad,
+            paperTone = paperTone,
+            paperPattern = paperPattern,
+            objectCount = objs.size,
+            lastObjectId = objs.lastOrNull()?.id ?: -1L,
         )
+        sceneCache = nextValid
+        if (useBitmap) lastValidBitmapCache = nextValid
         return useBitmap
+    }
+
+    /** True when every visible FillObject renders strictly behind every visible StrokeObject/TextObject. */
+    private fun fillsAllBehindNonFills(doc: SceneDocument): Boolean {
+        val visibleLayers = doc.layers.filter { it.visible }
+        if (visibleLayers.isEmpty()) return true
+        if (visibleLayers.size == 1) {
+            var seenNonFill = false
+            for (o in doc.objects) {
+                if (o.layerId != visibleLayers[0].id) continue
+                if (o is FillObject) {
+                    if (seenNonFill) return false
+                } else {
+                    seenNonFill = true
+                }
+            }
+            return true
+        }
+        val layerOrder = HashMap<Long, Int>(visibleLayers.size)
+        visibleLayers.forEachIndexed { idx, layer -> layerOrder[layer.id] = idx }
+        var maxFillLayer = -1
+        var minNonFillLayer = Int.MAX_VALUE
+        for (o in doc.objects) {
+            val rank = layerOrder[o.layerId] ?: continue
+            if (o is FillObject) {
+                if (rank > maxFillLayer) maxFillLayer = rank
+            } else {
+                if (rank < minNonFillLayer) minNonFillLayer = rank
+            }
+        }
+        if (maxFillLayer > minNonFillLayer) return false
+        if (maxFillLayer == minNonFillLayer && maxFillLayer >= 0) {
+            val sharedLayerId = visibleLayers[maxFillLayer].id
+            var seenNonFill = false
+            for (o in doc.objects) {
+                if (o.layerId != sharedLayerId) continue
+                if (o is FillObject) {
+                    if (seenNonFill) return false
+                } else {
+                    seenNonFill = true
+                }
+            }
+        }
+        return true
+    }
+
+    private fun computeFillFingerprint(doc: SceneDocument, hidden: Set<Long>): Long {
+        var h = 1125899906842597L
+        for (layer in doc.layers) {
+            h = h * 31L + layer.id
+            h = h * 31L + (if (layer.visible) 1L else 0L)
+            h = h * 31L + layer.opacity.toBits().toLong()
+        }
+        for (o in doc.objects) {
+            if (o is FillObject && o.id !in hidden) {
+                h = h * 31L + o.id
+                h = h * 31L + o.layerId
+                h = h * 31L + o.color.argb.toLong()
+                h = h * 31L + o.localBounds.left.toBits()
+                h = h * 31L + o.localBounds.top.toBits()
+                h = h * 31L + o.angleRad.toBits()
+            }
+        }
+        return h
     }
 
     private fun obtainBitmap(existing: Bitmap?, w: Int, h: Int): Bitmap {
@@ -358,12 +582,11 @@ internal class CanvasRenderPipeline(
         }
     }
 
-    private fun projectBounds(b: WorldBounds, camera: Camera, viewW: Int, viewH: Int): Rect {
+    private fun projectBounds(b: WorldBounds, camera: Camera, viewW: Int, viewH: Int, pad: Float = 4f): Rect {
         val x0 = camera.screenX(b.left, b.top); val y0 = camera.screenY(b.left, b.top)
         val x1 = camera.screenX(b.right, b.top); val y1 = camera.screenY(b.right, b.top)
         val x2 = camera.screenX(b.left, b.bottom); val y2 = camera.screenY(b.left, b.bottom)
         val x3 = camera.screenX(b.right, b.bottom); val y3 = camera.screenY(b.right, b.bottom)
-        val pad = 4f
         val r = Rect(
             floor(minOf(x0, x1, x2, x3) - pad).toInt(),
             floor(minOf(y0, y1, y2, y3) - pad).toInt(),

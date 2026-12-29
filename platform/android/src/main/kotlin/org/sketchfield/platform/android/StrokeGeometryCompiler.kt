@@ -114,6 +114,7 @@ internal class StrokeGeometryCompiler {
         brush: ProductBrush,
         widthScale: Float,
         flow: Float = 1.0f,
+        fastLivePreview: Boolean = false,
     ): CachedStroke {
         val ox = samples.x(0); val oy = samples.y(0)
         val n = samples.size
@@ -138,7 +139,7 @@ internal class StrokeGeometryCompiler {
             return CachedStroke.ConstantPath(ox, oy, widthScale, flow, w, if (moved) p else null, w * 0.5f)
         }
 
-        if (brush == ProductBrush.PENCIL) {
+        if (brush == ProductBrush.PENCIL && !fastLivePreview) {
             return compilePencilRuns(ox, oy, widthScale, flow, samples)
         }
         return compileOpaqueRibbon(ox, oy, widthScale, flow, brush, samples)

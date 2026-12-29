@@ -828,18 +828,20 @@ class SketchCanvasView(
         // 2. Live Freehand (or live hold-snapped shape preview while pen is still down!)
         when (val snap = stylusController.liveSnapPreview) {
             is LiveSnapPreview.Visible -> {
-                drawWithSymmetryMirrors(canvas) {
-                    renderer.drawStroke(canvas, snap.samples, snap.brush, snap.color, snap.widthScale, camera, toolState.paperTone)
-                }
+                renderer.drawStroke(
+                    canvas, snap.samples, snap.brush, snap.color, snap.widthScale, camera, toolState.paperTone,
+                    fastLivePreview = true,
+                ) { drawPrimary -> drawWithSymmetryMirrors(canvas, drawPrimary) }
             }
             LiveSnapPreview.None -> if (stylusController.freehandTool.active) {
                 val fh = stylusController.freehandTool
                 val pts = fh.draftPoints
                 if (pts.isNotEmpty()) {
                     val packed = PackedSamples.from(pts)
-                    drawWithSymmetryMirrors(canvas) {
-                        renderer.drawStroke(canvas, packed, fh.draftBrush, fh.draftColor, fh.draftWidthScale, camera, toolState.paperTone)
-                    }
+                    renderer.drawStroke(
+                        canvas, packed, fh.draftBrush, fh.draftColor, fh.draftWidthScale, camera, toolState.paperTone,
+                        fastLivePreview = true,
+                    ) { drawPrimary -> drawWithSymmetryMirrors(canvas, drawPrimary) }
                 }
             }
         }
@@ -852,9 +854,10 @@ class SketchCanvasView(
             if (pts.size >= 2) {
                 val worldScale = ProductBrush.worldScaleForZoom(toolState.widthScale, camera.scale)
                 val packed = PackedSamples.from(pts)
-                drawWithSymmetryMirrors(canvas) {
-                    renderer.drawStroke(canvas, packed, toolState.brush, toolState.color, worldScale, camera, toolState.paperTone)
-                }
+                renderer.drawStroke(
+                    canvas, packed, toolState.brush, toolState.color, worldScale, camera, toolState.paperTone,
+                    fastLivePreview = true,
+                ) { drawPrimary -> drawWithSymmetryMirrors(canvas, drawPrimary) }
                 val dx = sEnd.x - sStart.x; val dy = sEnd.y - sStart.y
                 val len = hypot(dx, dy)
                 if (len > 12.0) {

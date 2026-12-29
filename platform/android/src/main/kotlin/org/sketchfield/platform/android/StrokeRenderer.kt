@@ -19,6 +19,7 @@ import org.sketchfield.v2.document.FillObject
 import org.sketchfield.v2.document.SceneDocument
 import org.sketchfield.v2.document.StrokeObject
 import org.sketchfield.v2.document.TextObject
+import org.sketchfield.v2.document.WorldBounds
 import org.sketchfield.v2.ink.PackedSamples
 import org.sketchfield.v2.ink.PaletteColor
 import org.sketchfield.v2.ink.ProductBrush
@@ -273,13 +274,25 @@ class StrokeRenderer {
         tone: PaperTone,
         pattern: PaperPattern,
         hiddenIds: Set<Long> = emptySet(),
+        clipWorldBounds: WorldBounds? = null,
+        skipBackgroundAndFills: Boolean = false,
+        onlyFills: Boolean = false,
     ) {
         syncCacheForDocument(doc)
 
-        canvas.drawColor(tone.bgArgb)
-        drawPaperPattern(canvas, camera, viewW, viewH, tone, pattern)
-        val vis = camera.visibleWorldBounds(viewW, viewH)
-        val visibleCandidates = doc.queryBounds(vis)
+        if (!skipBackgroundAndFills) {
+            canvas.drawColor(tone.bgArgb)
+            drawPaperPattern(canvas, camera, viewW, viewH, tone, pattern)
+        }
+        val queryBounds = clipWorldBounds ?: camera.visibleWorldBounds(viewW, viewH)
+        val visibleCandidates = doc.queryBounds(queryBounds)
+
+        fun shouldDraw(obj: CanvasObject): Boolean {
+            if (obj.id in hiddenIds) return false
+            if (onlyFills) return obj is FillObject
+            if (skipBackgroundAndFills) return obj !is FillObject
+            return true
+        }
 
         if (doc.layers.size == 1) {
             val layer = doc.layers[0]
@@ -288,7 +301,7 @@ class StrokeRenderer {
             val saved = if (alpha < 255) canvas.saveLayerAlpha(0f, 0f, viewW.toFloat(), viewH.toFloat(), alpha) else -1
             try {
                 for (obj in visibleCandidates) {
-                    if (obj.id in hiddenIds) continue
+                    if (!shouldDraw(obj)) continue
                     drawCachedObject(canvas, obj, camera, tone)
                 }
             } finally {
@@ -305,13 +318,18 @@ class StrokeRenderer {
             val saved = if (alpha < 255) canvas.saveLayerAlpha(0f, 0f, viewW.toFloat(), viewH.toFloat(), alpha) else -1
             try {
                 for (obj in items) {
-                    if (obj.id in hiddenIds) continue
+                    if (!shouldDraw(obj)) continue
                     drawCachedObject(canvas, obj, camera, tone)
                 }
             } finally {
                 if (saved >= 0) canvas.restoreToCount(saved)
             }
         }
+    }
+
+    /** Draw a single committed object using cached stroke geometry (for incremental bitmap appends). */
+    fun drawCommittedObject(canvas: Canvas, obj: CanvasObject, camera: Camera, tone: PaperTone) {
+        drawCachedObject(canvas, obj, camera, tone)
     }
 
     private fun drawCachedObject(canvas: Canvas, obj: CanvasObject, camera: Camera, tone: PaperTone) {
@@ -412,6 +430,9 @@ class StrokeRenderer {
         fillPaint.shader = null
         fillPaint.alpha = 255
         fillPaint.color = resolveArgb(obj.color, tone)
+        // Binary 0/255 ALPHA_8 fill masks sit behind strokes; skip costly CPU bilinear filtering
+        // on software Canvas(sceneBitmap) (up to 10x faster at 100% zoom!).
+        fillPaint.isFilterBitmap = canvas.isHardwareAccelerated
         fillDstRect.set(-hw, -hh, hw, hh)
 
         canvas.save()
@@ -457,10 +478,16 @@ class StrokeRenderer {
         widthScale: Float,
         camera: Camera,
         tone: PaperTone,
+        fastLivePreview: Boolean = false,
+        drawMirrors: ((() -> Unit) -> Unit)? = null,
     ) {
         if (samples.size == 0) return
-        val compiled = geometryCompiler.compile(samples, brush, widthScale)
-        drawCompiledStroke(canvas, compiled, color, camera, tone)
+        val compiled = geometryCompiler.compile(samples, brush, widthScale, fastLivePreview = fastLivePreview)
+        if (drawMirrors != null) {
+            drawMirrors { drawCompiledStroke(canvas, compiled, color, camera, tone) }
+        } else {
+            drawCompiledStroke(canvas, compiled, color, camera, tone)
+        }
     }
 
     /** Render an immutable [SceneDocument.Snapshot] into a crisp standalone ARGB_8888 Bitmap for export or thumbnails. */

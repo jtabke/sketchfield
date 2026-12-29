@@ -170,6 +170,13 @@ internal class CanvasRenderPipeline(
 
     fun scheduleInteractiveRedraw(bounds: WorldBounds?, camera: Camera, viewW: Int, viewH: Int) {
         if (!viewReady) return
+        if (bounds != null) {
+            pendingWorldDamage = when (val cur = pendingWorldDamage) {
+                PendingWorldDamage.Full -> PendingWorldDamage.Full
+                is PendingWorldDamage.Partial -> PendingWorldDamage.Partial(cur.bounds.union(bounds))
+                PendingWorldDamage.Clean -> PendingWorldDamage.Partial(bounds)
+            }
+        }
         mergeDirty(bounds, camera, viewW, viewH)
         // Unified 30 Hz (32 ms) E Ink frame pacing across ALL continuous canvas gestures so
         // frames never pile up behind BOOX's physical EPD refresh controller.
@@ -418,11 +425,40 @@ internal class CanvasRenderPipeline(
                         hiddenIds = if (hidden.isEmpty()) emptySet() else hidden.toSet(),
                     )
                     val fillBmp = obtainBitmap(fillBackdropBitmap, viewW, viewH).also { fillBackdropBitmap = it }
-                    if (fillBackdropKey != fKey) {
-                        renderer.drawScene(
-                            Canvas(fillBmp), camera, viewW, viewH, document, paperTone, paperPattern, hidden,
-                            onlyBackdropBeforeTopStrokes = true,
-                        )
+                    val prevFillKey = fillBackdropKey
+                    if (prevFillKey != fKey) {
+                        val sameBackdropViewport = prevFillKey != null &&
+                            prevFillKey.docHash == fKey.docHash &&
+                            prevFillKey.width == fKey.width &&
+                            prevFillKey.height == fKey.height &&
+                            prevFillKey.camLeft == fKey.camLeft &&
+                            prevFillKey.camTop == fKey.camTop &&
+                            prevFillKey.camScale == fKey.camScale &&
+                            prevFillKey.camAngleRad == fKey.camAngleRad &&
+                            prevFillKey.paperTone == fKey.paperTone &&
+                            prevFillKey.paperPattern == fKey.paperPattern
+                        val fillCanvas = Canvas(fillBmp)
+                        if (sameBackdropViewport && damage != null) {
+                            val clip = projectBounds(damage, camera, viewW, viewH, pad = 12f)
+                            if (!clip.isEmpty) {
+                                fillCanvas.save()
+                                fillCanvas.clipRect(clip)
+                                try {
+                                    renderer.drawScene(
+                                        fillCanvas, camera, viewW, viewH, document, paperTone, paperPattern, hidden,
+                                        clipWorldBounds = damage.expand(12.0 / camera.scale.coerceAtLeast(0.05)),
+                                        onlyBackdropBeforeTopStrokes = true,
+                                    )
+                                } finally {
+                                    fillCanvas.restore()
+                                }
+                            }
+                        } else {
+                            renderer.drawScene(
+                                fillCanvas, camera, viewW, viewH, document, paperTone, paperPattern, hidden,
+                                onlyBackdropBeforeTopStrokes = true,
+                            )
+                        }
                         fillBackdropKey = fKey
                     }
                     if (canReuseExistingBitmap && damage != null) {

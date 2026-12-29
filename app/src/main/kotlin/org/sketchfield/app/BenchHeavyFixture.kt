@@ -89,6 +89,30 @@ internal object BenchHeavyFixture {
             }
         }
         doc.selectLayer(layer2)
+        // Add 4 closed square loops (one per quadrant near the origin) so 4-way Fill tests
+        // deterministically enclose and flood-fill 4 regions at both fit-zoom and 100% zoom.
+        for (qx in listOf(-1.0, 1.0)) {
+            for (qy in listOf(-1.0, 1.0)) {
+                val bx = qx * 260.0
+                val by = qy * 260.0
+                val h = 140.0
+                val corners = listOf(
+                    bx - h to by - h,
+                    bx + h to by - h,
+                    bx + h to by + h,
+                    bx - h to by + h,
+                    bx - h to by - h,
+                )
+                val pts = corners.mapIndexed { idx, (x, y) -> InputPoint(x, y, idx * 10L, 0.7f, 0f) }
+                doc.addStroke(
+                    brush = ProductBrush.FINELINER,
+                    color = PaletteColor.BLACK,
+                    widthScale = 2.0f,
+                    samples = PackedSamples.from(pts),
+                    layerId = layer2,
+                )
+            }
+        }
         return doc
     }
 }

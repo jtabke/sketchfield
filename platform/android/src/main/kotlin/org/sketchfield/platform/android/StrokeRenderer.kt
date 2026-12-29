@@ -359,6 +359,7 @@ class StrokeRenderer {
         color: PaletteColor,
         camera: Camera,
         tone: PaperTone,
+        fastLivePreview: Boolean = false,
     ) {
         val argb = resolveArgb(color, tone)
         val sx = camera.screenX(cached.originX, cached.originY)
@@ -386,7 +387,10 @@ class StrokeRenderer {
                 is StrokeGeometryCompiler.CachedStroke.MarkerPasses -> {
                     val isWhite = color == PaletteColor.WHITE
                     val alpha = if (isWhite) StylusCalibration.WHITE_MARKER_ALPHA else StylusCalibration.MARKER_ALPHA
-                    val mode = if (isWhite) BlendMode.SRC_OVER else BlendMode.MULTIPLY
+                    // BlendMode.MULTIPLY forces full-screen GPU framebuffer readback per mirror pass
+                    // (~54 ms on Adreno in 4-way symmetry); use SRC_OVER during live preview and true
+                    // MULTIPLY when committed to the backdrop!
+                    val mode = if (isWhite || fastLivePreview) BlendMode.SRC_OVER else BlendMode.MULTIPLY
                     markerStrokePaint.color = argb
                     markerStrokePaint.alpha = alpha
                     markerStrokePaint.blendMode = mode
@@ -497,9 +501,9 @@ class StrokeRenderer {
         if (samples.size == 0) return
         val compiled = geometryCompiler.compile(samples, brush, widthScale, fastLivePreview = fastLivePreview)
         if (drawMirrors != null) {
-            drawMirrors { drawCompiledStroke(canvas, compiled, color, camera, tone) }
+            drawMirrors { drawCompiledStroke(canvas, compiled, color, camera, tone, fastLivePreview = fastLivePreview) }
         } else {
-            drawCompiledStroke(canvas, compiled, color, camera, tone)
+            drawCompiledStroke(canvas, compiled, color, camera, tone, fastLivePreview = fastLivePreview)
         }
     }
 

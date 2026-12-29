@@ -355,7 +355,7 @@ class StylusToolController {
         }
         return StylusEffect(
             interactiveRedraw = dmg != null,
-            interactiveBounds = if (symmetry.active) null else dmg,
+            interactiveBounds = dmg,
         )
     }
 

@@ -4,6 +4,7 @@ import android.app.Activity
 import android.content.Context
 import android.content.Intent
 import android.content.SharedPreferences
+import android.content.pm.ApplicationInfo
 import android.graphics.Bitmap
 import android.graphics.Color
 import android.graphics.Rect
@@ -35,6 +36,7 @@ import org.sketchfield.v2.ink.PaletteColor
 import org.sketchfield.v2.ink.PressureFeel
 import org.sketchfield.v2.ink.ProductBrush
 import org.sketchfield.v2.ink.StylusProfile
+import org.sketchfield.v2.tools.SymmetryGuide
 import org.sketchfield.v2.tools.ToolState
 
 /**
@@ -235,7 +237,12 @@ class StudioActivity : Activity() {
         syncChromeInsets()
 
         applyInitialState()
-        openLastOrCreateNotebook()
+        val isDebuggable = (applicationInfo.flags and ApplicationInfo.FLAG_DEBUGGABLE) != 0
+        if (isDebuggable && intent.getBooleanExtra(EXTRA_BENCH_HEAVY, false)) {
+            openBenchHeavyFixture()
+        } else {
+            openLastOrCreateNotebook()
+        }
     }
 
     private fun assembleWorkspace() {
@@ -875,6 +882,21 @@ class StudioActivity : Activity() {
         }.onFailure { Toast.makeText(this, "SVG export failed", Toast.LENGTH_SHORT).show() }
     }
 
+    private fun openBenchHeavyFixture() {
+        currentNotebook = null
+        titleButton.text = "[Bench Heavy]"
+        folderSubLabel.visibility = View.GONE
+        canvasView.document = BenchHeavyFixture.buildDocument()
+        canvasView.toolState = canvasView.toolState.copy(brush = ProductBrush.PENCIL, color = PaletteColor.BLACK, eraserMode = false)
+        canvasView.setSymmetryMode(SymmetryGuide.Mode.QUADRANT)
+        canvasView.fitToContent()
+        canvasView.post {
+            canvasView.fitToContent()
+            canvasView.recenterSymmetry()
+        }
+        syncHeaderButtons()
+    }
+
     private fun openLastOrCreateNotebook() {
         val list = store.listNotebooks()
         val lastId = prefs.getString("last_notebook_id", null)
@@ -905,5 +927,6 @@ class StudioActivity : Activity() {
     companion object {
         internal const val REQ_EXPORT_PNG = 101
         internal const val REQ_EXPORT_SVG = 102
+        internal const val EXTRA_BENCH_HEAVY = "sketchfield.bench_heavy"
     }
 }

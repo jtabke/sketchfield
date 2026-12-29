@@ -346,7 +346,8 @@ class SketchCanvasView(
 
     fun resetZoomAndRotation() {
         if (width <= 0 || height <= 0) return
-        val cx = width * 0.5; val cy = height * 0.5
+        val cx = chromeInsets.left + (width - chromeInsets.left - chromeInsets.right) * 0.5
+        val cy = chromeInsets.top + (height - chromeInsets.top - chromeInsets.bottom) * 0.5
         val wx = camera.worldX(cx, cy); val wy = camera.worldY(cx, cy)
         camera.scale = 1.0; camera.angleRad = 0.0
         camera.left = wx - cx; camera.top = wy - cy

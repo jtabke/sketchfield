@@ -84,8 +84,15 @@ internal class CanvasRenderPipeline(
         host.invalidate()
     }
 
-    /** Cached paper + fills backdrop when all fills sit behind strokes (makes stroke undo/erase ~8 ms). */
-    private data class FillBackdropKey(
+    /** Explicit pending world-space damage for clipped bitmap redraws (Full can never downgrade). */
+    private sealed interface PendingWorldDamage {
+        data object Clean : PendingWorldDamage
+        data class Partial(val bounds: WorldBounds) : PendingWorldDamage
+        data object Full : PendingWorldDamage
+    }
+
+    /** Cached paper + lower layers + top-layer fills backdrop (makes multi-layer stroke undo ~15 ms). */
+    private data class LowerBackdropKey(
         val docHash: Int,
         val width: Int,
         val height: Int,
@@ -95,17 +102,17 @@ internal class CanvasRenderPipeline(
         val camAngleRad: Double,
         val paperTone: PaperTone,
         val paperPattern: PaperPattern,
-        val fillFingerprint: Long,
+        val backdropFingerprint: Long,
         val hiddenIds: Set<Long>,
     )
 
     private val sceneNode = RenderNode("committedScene")
     private var sceneBitmap: Bitmap? = null
     private var fillBackdropBitmap: Bitmap? = null
-    private var fillBackdropKey: FillBackdropKey? = null
+    private var fillBackdropKey: LowerBackdropKey? = null
     private var sceneCache: SceneCache = SceneCache.Stale
     private var lastValidBitmapCache: SceneCache.Valid? = null
-    private var pendingDamageWorld: WorldBounds? = null
+    private var pendingWorldDamage: PendingWorldDamage = PendingWorldDamage.Clean
     private val navNode = RenderNode("navBackdrop")
     private var navBitmap: Bitmap? = null
     private var navBackdrop: NavBackdrop = NavBackdrop.Empty
@@ -140,7 +147,7 @@ internal class CanvasRenderPipeline(
         fillBackdropKey = null
         sceneCache = SceneCache.Stale
         lastValidBitmapCache = null
-        pendingDamageWorld = null
+        pendingWorldDamage = PendingWorldDamage.Clean
         navNode.discardDisplayList()
         navBitmap?.recycle()
         navBitmap = null
@@ -150,7 +157,13 @@ internal class CanvasRenderPipeline(
     fun requestRedraw(bounds: WorldBounds?, camera: Camera, viewW: Int, viewH: Int) {
         if (!viewReady) return
         cancelScheduledRedraw()
-        pendingDamageWorld = if (bounds == null) null else pendingDamageWorld?.union(bounds) ?: bounds
+        pendingWorldDamage = when {
+            bounds == null -> PendingWorldDamage.Full
+            pendingWorldDamage is PendingWorldDamage.Full -> PendingWorldDamage.Full
+            pendingWorldDamage is PendingWorldDamage.Partial ->
+                PendingWorldDamage.Partial((pendingWorldDamage as PendingWorldDamage.Partial).bounds.union(bounds))
+            else -> PendingWorldDamage.Partial(bounds)
+        }
         mergeDirty(bounds, camera, viewW, viewH)
         host.invalidate()
     }
@@ -343,8 +356,8 @@ internal class CanvasRenderPipeline(
             valid.hiddenIds == hidden
         if (isUpToDate) return useBitmap
 
-        val damage = pendingDamageWorld
-        pendingDamageWorld = null
+        val damage = (pendingWorldDamage as? PendingWorldDamage.Partial)?.bounds
+        pendingWorldDamage = PendingWorldDamage.Clean
 
         if (useBitmap) {
             // Discard any stale RenderNode DisplayList so HWUI immediately releases references
@@ -387,10 +400,11 @@ internal class CanvasRenderPipeline(
                         renderer.drawCommittedObject(rec, objs[idx], camera, paperTone)
                     }
                 }
-                fillsAllBehindNonFills(document) -> {
-                    // Cache paper + all FillObjects separately so stroke undo/redo/erase NEVER
-                    // re-rasterizes dozens of fill masks (~8 ms instead of ~85-1100 ms!).
-                    val fKey = FillBackdropKey(
+                topLayerFillsBehindTopNonFills(document) -> {
+                    // Cache paper + all lower layers + top-layer FillObjects separately so stroke
+                    // undo/redo/erase on ANY multi-layer sketch NEVER re-rasterizes lower layers
+                    // or fill masks (~15 ms instead of ~225-1100 ms!).
+                    val fKey = LowerBackdropKey(
                         docHash = docHash,
                         width = viewW,
                         height = viewH,
@@ -400,14 +414,14 @@ internal class CanvasRenderPipeline(
                         camAngleRad = camera.angleRad,
                         paperTone = paperTone,
                         paperPattern = paperPattern,
-                        fillFingerprint = computeFillFingerprint(document, hidden),
+                        backdropFingerprint = computeLowerBackdropFingerprint(document, hidden),
                         hiddenIds = if (hidden.isEmpty()) emptySet() else hidden.toSet(),
                     )
                     val fillBmp = obtainBitmap(fillBackdropBitmap, viewW, viewH).also { fillBackdropBitmap = it }
                     if (fillBackdropKey != fKey) {
                         renderer.drawScene(
                             Canvas(fillBmp), camera, viewW, viewH, document, paperTone, paperPattern, hidden,
-                            onlyFills = true,
+                            onlyBackdropBeforeTopStrokes = true,
                         )
                         fillBackdropKey = fKey
                     }
@@ -421,7 +435,7 @@ internal class CanvasRenderPipeline(
                                 renderer.drawScene(
                                     rec, camera, viewW, viewH, document, paperTone, paperPattern, hidden,
                                     clipWorldBounds = damage.expand(12.0 / camera.scale.coerceAtLeast(0.05)),
-                                    skipBackgroundAndFills = true,
+                                    onlyTopLayerNonFills = true,
                                 )
                             } finally {
                                 rec.restore()
@@ -431,7 +445,7 @@ internal class CanvasRenderPipeline(
                         rec.drawBitmap(fillBmp, 0f, 0f, null)
                         renderer.drawScene(
                             rec, camera, viewW, viewH, document, paperTone, paperPattern, hidden,
-                            skipBackgroundAndFills = true,
+                            onlyTopLayerNonFills = true,
                         )
                     }
                 }
@@ -493,51 +507,28 @@ internal class CanvasRenderPipeline(
         return useBitmap
     }
 
-    /** True when every visible FillObject renders strictly behind every visible StrokeObject/TextObject. */
-    private fun fillsAllBehindNonFills(doc: SceneDocument): Boolean {
-        val visibleLayers = doc.layers.filter { it.visible }
-        if (visibleLayers.isEmpty()) return true
-        if (visibleLayers.size == 1) {
-            var seenNonFill = false
-            for (o in doc.objects) {
-                if (o.layerId != visibleLayers[0].id) continue
-                if (o is FillObject) {
-                    if (seenNonFill) return false
-                } else {
-                    seenNonFill = true
-                }
-            }
-            return true
-        }
-        val layerOrder = HashMap<Long, Int>(visibleLayers.size)
-        visibleLayers.forEachIndexed { idx, layer -> layerOrder[layer.id] = idx }
-        var maxFillLayer = -1
-        var minNonFillLayer = Int.MAX_VALUE
+    /**
+     * True when the top visible layer is opaque and every [FillObject] on that layer appears
+     * before every non-fill object on that layer, so all lower layers + top-layer fills can be
+     * cached as a single immutable backdrop bitmap during top-layer stroke edits/undo/erase.
+     */
+    private fun topLayerFillsBehindTopNonFills(doc: SceneDocument): Boolean {
+        val topVisible = doc.layers.lastOrNull { it.visible } ?: return true
+        if (topVisible.opacity < 0.999f) return false
+        var seenTopNonFill = false
         for (o in doc.objects) {
-            val rank = layerOrder[o.layerId] ?: continue
+            if (o.layerId != topVisible.id) continue
             if (o is FillObject) {
-                if (rank > maxFillLayer) maxFillLayer = rank
+                if (seenTopNonFill) return false
             } else {
-                if (rank < minNonFillLayer) minNonFillLayer = rank
-            }
-        }
-        if (maxFillLayer > minNonFillLayer) return false
-        if (maxFillLayer == minNonFillLayer && maxFillLayer >= 0) {
-            val sharedLayerId = visibleLayers[maxFillLayer].id
-            var seenNonFill = false
-            for (o in doc.objects) {
-                if (o.layerId != sharedLayerId) continue
-                if (o is FillObject) {
-                    if (seenNonFill) return false
-                } else {
-                    seenNonFill = true
-                }
+                seenTopNonFill = true
             }
         }
         return true
     }
 
-    private fun computeFillFingerprint(doc: SceneDocument, hidden: Set<Long>): Long {
+    private fun computeLowerBackdropFingerprint(doc: SceneDocument, hidden: Set<Long>): Long {
+        val topVisibleId = doc.layers.lastOrNull { it.visible }?.id
         var h = 1125899906842597L
         for (layer in doc.layers) {
             h = h * 31L + layer.id
@@ -545,13 +536,20 @@ internal class CanvasRenderPipeline(
             h = h * 31L + layer.opacity.toBits().toLong()
         }
         for (o in doc.objects) {
-            if (o is FillObject && o.id !in hidden) {
-                h = h * 31L + o.id
-                h = h * 31L + o.layerId
+            if (o.id in hidden) continue
+            val inBackdrop = o.layerId != topVisibleId || o is FillObject
+            if (!inBackdrop) continue
+            h = h * 31L + o.id
+            h = h * 31L + o.layerId
+            h = h * 31L + o.bounds.left.toBits()
+            h = h * 31L + o.bounds.top.toBits()
+            h = h * 31L + o.bounds.right.toBits()
+            h = h * 31L + o.bounds.bottom.toBits()
+            if (o is FillObject) {
                 h = h * 31L + o.color.argb.toLong()
-                h = h * 31L + o.localBounds.left.toBits()
-                h = h * 31L + o.localBounds.top.toBits()
                 h = h * 31L + o.angleRad.toBits()
+            } else if (o is StrokeObject) {
+                h = h * 31L + o.color.argb.toLong()
             }
         }
         return h

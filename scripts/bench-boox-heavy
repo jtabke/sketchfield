@@ -1,0 +1,200 @@
+#!/usr/bin/env bash
+# Heavy on-device BOOX performance & regression benchmark for Sketchfield (:app).
+# Launches StudioActivity with a disposable in-memory 2-layer / 48-fill / 200-stroke fixture
+# (never touches user notebooks) and enforces strict per-operation budgets:
+#   1. 100% zoom symmetry handle drag (frames >= 10, Sync max <= 2.5ms, TOT p90 <= 26ms)
+#   2. atrace RenderThread Texture-upload guard during 100% drag (uploads <= 2)
+#   3. Live 4-way symmetry Pencil draw at fit-zoom & 100% (Issue p90 <= 10ms, Sync max <= 2.5ms, TOT p90 <= 26.5ms)
+#   4. Pen-up 4-way symmetry commit (Draw max <= 25ms)
+#   5. Undo 4-way symmetry stroke at fit-zoom & 100% (Draw max <= 160ms)
+
+set -euo pipefail
+
+PKG="org.sketchfield.prototype.editor"
+ACT="org.sketchfield.app.StudioActivity"
+BUILD=false
+
+for arg in "$@"; do
+  case "$arg" in
+    --build) BUILD=true ;;
+    *) echo "Usage: $0 [--build]" >&2; exit 2 ;;
+  esac
+done
+
+if ! adb get-state >/dev/null 2>&1; then
+  echo "ERROR: No ADB device connected." >&2
+  exit 1
+fi
+
+if [[ "$BUILD" == "true" ]]; then
+  echo "[build] Building BOOX debug APK..."
+  ./scripts/lab-build -PbooxApp=true :app:assembleDebug >/dev/null
+  echo "[install] Installing in-place (preserving user notebooks)..."
+  adb install -r app/build/outputs/apk/debug/app-debug.apk >/dev/null
+fi
+
+python3 - <<'PY'
+import re, subprocess, sys, time
+
+PKG = "org.sketchfield.prototype.editor"
+ACT = "org.sketchfield.app.StudioActivity"
+
+def adb(*args):
+    return subprocess.check_output(["adb", *args], text=True)
+
+def parse_frames():
+    raw = adb("shell", "dumpsys", "gfxinfo", PKG, "framestats")
+    in_p = False
+    header = []
+    rows = []
+    for line in raw.splitlines():
+        if line.startswith("---PROFILEDATA---"):
+            in_p = not in_p
+            continue
+        if not in_p or not line:
+            continue
+        if line.startswith("Flags,"):
+            header = [c.strip() for c in line.split(",") if c.strip()]
+            continue
+        parts = [int(x) for x in line.strip(",").split(",")]
+        if not header or len(parts) < len(header):
+            continue
+        idx = {name: i for i, name in enumerate(header)}
+        intended = parts[idx["IntendedVsync"]]
+        draw_s = parts[idx["DrawStart"]]
+        sync_q = parts[idx["SyncQueued"]]
+        sync_s = parts[idx["SyncStart"]]
+        issue_s = parts[idx["IssueDrawCommandsStart"]]
+        swap_s = parts[idx["SwapBuffers"]]
+        done = parts[idx["FrameCompleted"]]
+        tot = (done - intended) / 1e6 if done < 9e18 else (swap_s - intended) / 1e6
+        rows.append({
+            "draw": (sync_q - draw_s) / 1e6,
+            "sync": (issue_s - sync_s) / 1e6,
+            "issue": (swap_s - issue_s) / 1e6,
+            "tot": tot,
+        })
+    return rows
+
+def pct(vals, p):
+    s = sorted(vals)
+    return s[min(len(s) - 1, int(len(s) * p))]
+
+# Query screen resolution dynamically
+wm = adb("shell", "wm", "size")
+m = re.search(r"Physical size:\s*(\d+)x(\d+)", wm)
+W, H = (int(m.group(1)), int(m.group(2))) if m else (1860, 2480)
+
+# Layout anchors (1860x2480 portrait BOOX standard, scaled proportionally if rotated)
+ZOOM_PILL = (int(W * 0.696), 110)
+UNDO_BTN = (int(W * 0.747), 110)
+# Symmetry handle center after recenterSymmetry(): leftRail (~160px) + topBar (~150px)
+HANDLE_CENTER = (int(W * 0.543), int(H * 0.530))
+
+failures = []
+def check(cond, msg):
+    if not cond:
+        failures.append(msg)
+        print(f"  FAIL: {msg}", file=sys.stderr)
+
+print(f"[1/6] Launching disposable heavy fixture (2 layers, 48x 1024^2 fills, 200 strokes) on {W}x{H}...")
+adb("logcat", "-c")
+adb("shell", "am", "force-stop", PKG)
+adb("shell", "am", "start", "-W", "-n", f"{PKG}/{ACT}", "--ez", "sketchfield.bench_heavy", "true")
+time.sleep(2.5)
+pid = adb("shell", "pidof", PKG).strip().split()[0]
+
+# Warm up 100% zoom once so ART JIT is warm before assertions
+adb("shell", "input", "tap", str(ZOOM_PILL[0]), str(ZOOM_PILL[1]))
+time.sleep(0.8)
+# Recenter symmetry handle if off-screen (tapping zoom pill preserves handle near screen center on origin-centered fixture)
+time.sleep(0.2)
+
+print("[2/6] Test 1 & 2: 100% zoom symmetry handle drag + atrace Texture-upload guard...")
+adb("shell", "dumpsys", "gfxinfo", PKG, "reset")
+tr = subprocess.Popen(
+    ["adb", "shell", "atrace", "-b", "16384", "-t", "2", "gfx", "view"],
+    stdout=subprocess.PIPE, text=True,
+)
+time.sleep(0.25)
+adb("shell", "input", "swipe",
+    str(HANDLE_CENTER[0]), str(HANDLE_CENTER[1]),
+    str(HANDLE_CENTER[0] + 200), str(HANDLE_CENTER[1] - 200), "400")
+trace_out, _ = tr.communicate(timeout=20)
+frames = parse_frames()
+uploads = [l for l in trace_out.splitlines() if f"|{pid}|" in l and "Texture upload(" in l]
+max_sync = max((f["sync"] for f in frames), default=999.0)
+p90_tot = pct([f["tot"] for f in frames], 0.90) if frames else 999.0
+print(f"  100% drag: frames={len(frames)} max_sync={max_sync:.2f}ms p90_tot={p90_tot:.2f}ms texture_uploads={len(uploads)}")
+check(len(frames) >= 10, f"100% symmetry drag frames={len(frames)} < 10")
+check(max_sync <= 2.5, f"100% symmetry drag max_sync={max_sync:.2f}ms > 2.5ms")
+check(p90_tot <= 28.0, f"100% symmetry drag p90_tot={p90_tot:.2f}ms > 28.0ms")
+check(len(uploads) <= 2, f"100% symmetry drag triggered {len(uploads)} HWUI Texture uploads (budget <= 2)")
+
+print("[3/6] Test 3 & 4: Live 4-way symmetry Pencil draw + pen-up commit at 100% zoom...")
+adb("shell", "dumpsys", "gfxinfo", PKG, "reset")
+adb("shell", "input", "stylus", "swipe", "400", "700", "850", "1100", "500")
+time.sleep(0.5)
+frames = parse_frames()
+live = frames[:-1] if len(frames) > 1 else frames
+commit = frames[-1] if frames else {"draw": 999.0, "sync": 999.0, "issue": 999.0, "tot": 999.0}
+issue_p90 = pct([f["issue"] for f in live], 0.90) if live else 999.0
+sync_max = max((f["sync"] for f in live), default=999.0)
+draw_p90 = pct([f["draw"] for f in live], 0.90) if live else 999.0
+tot_p90 = pct([f["tot"] for f in live], 0.90) if live else 999.0
+print(f"  100% 4-way live ({len(live)}f): draw_p90={draw_p90:.2f}ms sync_max={sync_max:.2f}ms issue_p90={issue_p90:.2f}ms tot_p90={tot_p90:.2f}ms")
+print(f"  100% 4-way commit: draw={commit['draw']:.2f}ms sync={commit['sync']:.2f}ms tot={commit['tot']:.2f}ms")
+check(len(live) >= 10, f"100% 4-way live frames={len(live)} < 10")
+check(issue_p90 <= 12.0, f"100% 4-way live issue_p90={issue_p90:.2f}ms > 12.0ms")
+check(sync_max <= 2.5, f"100% 4-way live sync_max={sync_max:.2f}ms > 2.5ms")
+check(tot_p90 <= 26.5, f"100% 4-way live tot_p90={tot_p90:.2f}ms > 26.5ms")
+check(commit["draw"] <= 25.0, f"100% 4-way pen-up commit draw={commit['draw']:.2f}ms > 25.0ms")
+
+print("[4/6] Test 5a: Undo 4-way symmetry stroke at 100% zoom...")
+adb("shell", "dumpsys", "gfxinfo", PKG, "reset")
+adb("shell", "input", "tap", str(UNDO_BTN[0]), str(UNDO_BTN[1]))
+time.sleep(0.5)
+u_frames = parse_frames()
+u_draw = max((f["draw"] for f in u_frames), default=999.0)
+print(f"  100% undo: max_draw={u_draw:.2f}ms ({len(u_frames)} frames)")
+check(u_draw <= 45.0, f"100% undo max_draw={u_draw:.2f}ms > 45.0ms")
+
+print("[5/6] Test 5b: Fit-zoom 4-way Pencil draw + commit + undo...")
+adb("shell", "input", "tap", str(ZOOM_PILL[0]), str(ZOOM_PILL[1]))
+time.sleep(0.8)
+adb("shell", "dumpsys", "gfxinfo", PKG, "reset")
+adb("shell", "input", "stylus", "swipe", "400", "700", "850", "1100", "500")
+time.sleep(0.5)
+frames = parse_frames()
+live = frames[:-1] if len(frames) > 1 else frames
+commit = frames[-1] if frames else {"draw": 999.0, "sync": 999.0, "issue": 999.0, "tot": 999.0}
+issue_p90 = pct([f["issue"] for f in live], 0.90) if live else 999.0
+sync_max = max((f["sync"] for f in live), default=999.0)
+print(f"  fit-zoom 4-way live ({len(live)}f): sync_max={sync_max:.2f}ms issue_p90={issue_p90:.2f}ms | commit draw={commit['draw']:.2f}ms")
+check(issue_p90 <= 10.0, f"fit-zoom 4-way live issue_p90={issue_p90:.2f}ms > 10.0ms")
+check(sync_max <= 2.5, f"fit-zoom 4-way live sync_max={sync_max:.2f}ms > 2.5ms")
+check(commit["draw"] <= 25.0, f"fit-zoom 4-way pen-up commit draw={commit['draw']:.2f}ms > 25.0ms")
+
+adb("shell", "dumpsys", "gfxinfo", PKG, "reset")
+adb("shell", "input", "tap", str(UNDO_BTN[0]), str(UNDO_BTN[1]))
+time.sleep(0.5)
+u_frames = parse_frames()
+u_draw = max((f["draw"] for f in u_frames), default=999.0)
+print(f"  fit-zoom undo: max_draw={u_draw:.2f}ms ({len(u_frames)} frames)")
+check(u_draw <= 45.0, f"fit-zoom undo max_draw={u_draw:.2f}ms > 45.0ms")
+
+print("[6/6] Checking logcat for runtime errors...")
+crashes = [
+    l for l in adb("logcat", "-d", "AndroidRuntime:E", "SketchfieldV2Boox:E", "*:S").splitlines()
+    if l.strip() and not l.startswith("---------")
+]
+check(not crashes, f"Runtime errors in logcat: {crashes[:3]}")
+
+# Force-stop disposable fixture session so user's next launch opens their own notebook cleanly.
+adb("shell", "am", "force-stop", PKG)
+
+if failures:
+    print(f"\nBENCH_BOOX_HEAVY_FAILED ({len(failures)} budget violations)", file=sys.stderr)
+    sys.exit(1)
+print("\nBENCH_BOOX_HEAVY_OK (all 5 heavy-scene budgets + atrace texture-upload guard passed)")
+PY

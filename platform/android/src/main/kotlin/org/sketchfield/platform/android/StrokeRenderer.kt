@@ -265,6 +265,13 @@ class StrokeRenderer {
      * world-space cached vector geometry. Zero CPU tile bitmaps, zero octaves, zero disappearing
      * strokes at any zoom or rotation!
      */
+    /**
+     * Draw the committed scene (or a z-order slice of it for cached multi-layer backdrops).
+     * - [onlyBackdropBeforeTopStrokes]: draws paper + grid + all visible layers below the top
+     *   visible layer + all [FillObject]s on the top visible layer.
+     * - [onlyTopLayerNonFills]: skips paper/grid and draws only non-fill objects on the top
+     *   visible layer (composited on top of a cached [onlyBackdropBeforeTopStrokes] bitmap).
+     */
     fun drawScene(
         canvas: Canvas,
         camera: Camera,
@@ -275,22 +282,27 @@ class StrokeRenderer {
         pattern: PaperPattern,
         hiddenIds: Set<Long> = emptySet(),
         clipWorldBounds: WorldBounds? = null,
-        skipBackgroundAndFills: Boolean = false,
-        onlyFills: Boolean = false,
+        onlyTopLayerNonFills: Boolean = false,
+        onlyBackdropBeforeTopStrokes: Boolean = false,
     ) {
         syncCacheForDocument(doc)
 
-        if (!skipBackgroundAndFills) {
+        if (!onlyTopLayerNonFills) {
             canvas.drawColor(tone.bgArgb)
             drawPaperPattern(canvas, camera, viewW, viewH, tone, pattern)
         }
         val queryBounds = clipWorldBounds ?: camera.visibleWorldBounds(viewW, viewH)
         val visibleCandidates = doc.queryBounds(queryBounds)
+        val topVisibleLayerId = doc.layers.lastOrNull { it.visible }?.id
 
-        fun shouldDraw(obj: CanvasObject): Boolean {
+        fun shouldDraw(layerId: Long, obj: CanvasObject): Boolean {
             if (obj.id in hiddenIds) return false
-            if (onlyFills) return obj is FillObject
-            if (skipBackgroundAndFills) return obj !is FillObject
+            if (onlyBackdropBeforeTopStrokes) {
+                return layerId != topVisibleLayerId || obj is FillObject
+            }
+            if (onlyTopLayerNonFills) {
+                return layerId == topVisibleLayerId && obj !is FillObject
+            }
             return true
         }
 
@@ -301,7 +313,7 @@ class StrokeRenderer {
             val saved = if (alpha < 255) canvas.saveLayerAlpha(0f, 0f, viewW.toFloat(), viewH.toFloat(), alpha) else -1
             try {
                 for (obj in visibleCandidates) {
-                    if (!shouldDraw(obj)) continue
+                    if (!shouldDraw(layer.id, obj)) continue
                     drawCachedObject(canvas, obj, camera, tone)
                 }
             } finally {
@@ -313,12 +325,13 @@ class StrokeRenderer {
         val byLayer = visibleCandidates.groupBy { it.layerId }
         for (layer in doc.layers) {
             if (!layer.visible) continue
+            if (onlyTopLayerNonFills && layer.id != topVisibleLayerId) continue
             val items = byLayer[layer.id] ?: continue
             val alpha = (layer.opacity * 255f).roundToInt().coerceIn(0, 255)
             val saved = if (alpha < 255) canvas.saveLayerAlpha(0f, 0f, viewW.toFloat(), viewH.toFloat(), alpha) else -1
             try {
                 for (obj in items) {
-                    if (!shouldDraw(obj)) continue
+                    if (!shouldDraw(layer.id, obj)) continue
                     drawCachedObject(canvas, obj, camera, tone)
                 }
             } finally {

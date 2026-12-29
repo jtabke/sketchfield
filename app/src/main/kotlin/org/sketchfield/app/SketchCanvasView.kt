@@ -242,9 +242,7 @@ class SketchCanvasView(
         }
         ruler.visible = !ruler.visible
         applyGestureEffect(gestureEngine.cancelRuler())
-        renderPipeline.requestAntiGhostSettle()
-        syncFastInk()
-        requestRedraw(null)
+        commitGuideChange(syncInk = true)
     }
 
     fun setSymmetryMode(next: SymmetryGuide.Mode) {
@@ -254,16 +252,13 @@ class SketchCanvasView(
         symmetry.mode = next
         if (next == SymmetryGuide.Mode.OFF) symmetry.locked = false
         applyGestureEffect(gestureEngine.cancelSymmetry())
-        renderPipeline.requestAntiGhostSettle()
-        syncFastInk()
-        requestRedraw(null)
+        commitGuideChange(syncInk = true)
     }
 
     fun recenterSymmetry() {
         if (!symmetry.active || width <= 0 || height <= 0) return
         recenterSymmetryInternal()
-        renderPipeline.requestAntiGhostSettle()
-        requestRedraw(null)
+        commitGuideChange(syncInk = false)
     }
 
     private fun recenterSymmetryInternal() {
@@ -323,11 +318,38 @@ class SketchCanvasView(
         )
     }
 
-    fun notifyExternalEdit(damage: WorldBounds? = document.lastDamageBounds) {
-        renderPipeline.invalidateScene()
-        fastInk.onExternalSceneEdit(damage)
+    /** Single choke point for document mutations (keeps backdrop cache, BOOX raw-ink, and listeners in sync). */
+    private fun commitDocumentChange(
+        damage: WorldBounds?,
+        clearNavBackdrop: Boolean = false,
+        antiGhostSettle: Boolean = false,
+        notifyFastInkExternal: Boolean = false,
+    ) {
+        renderPipeline.invalidateScene(clearNavBackdrop = clearNavBackdrop)
+        if (antiGhostSettle) renderPipeline.requestAntiGhostSettle()
+        if (notifyFastInkExternal) fastInk.onExternalSceneEdit(damage)
         requestRedraw(damage)
         onDocumentMutated?.invoke()
+    }
+
+    /** Single choke point for camera jumps (fit-to-content, reset zoom/rotation). */
+    private fun commitCameraChange(antiGhostSettle: Boolean = true) {
+        renderPipeline.invalidateScene()
+        onCameraChanged?.invoke()
+        if (antiGhostSettle) renderPipeline.requestAntiGhostSettle()
+        fastInk.onExternalSceneEdit(null)
+        requestRedraw(null)
+    }
+
+    /** Single choke point for drafting-guide visibility/position changes (ruler, symmetry). */
+    private fun commitGuideChange(syncInk: Boolean = true) {
+        renderPipeline.requestAntiGhostSettle()
+        if (syncInk) syncFastInk()
+        requestRedraw(null)
+    }
+
+    fun notifyExternalEdit(damage: WorldBounds? = document.lastDamageBounds) {
+        commitDocumentChange(damage = damage, notifyFastInkExternal = true)
     }
 
     fun fitToContent() {
@@ -337,11 +359,7 @@ class SketchCanvasView(
         } else {
             camera.left = 0.0; camera.top = 0.0; camera.scale = 1.0; camera.angleRad = 0.0
         }
-        renderPipeline.invalidateScene()
-        onCameraChanged?.invoke()
-        renderPipeline.requestAntiGhostSettle()
-        fastInk.onExternalSceneEdit(null)
-        requestRedraw(null)
+        commitCameraChange(antiGhostSettle = true)
     }
 
     fun resetZoomAndRotation() {
@@ -351,11 +369,7 @@ class SketchCanvasView(
         val wx = camera.worldX(cx, cy); val wy = camera.worldY(cx, cy)
         camera.scale = 1.0; camera.angleRad = 0.0
         camera.left = wx - cx; camera.top = wy - cy
-        renderPipeline.invalidateScene()
-        onCameraChanged?.invoke()
-        renderPipeline.requestAntiGhostSettle()
-        fastInk.onExternalSceneEdit(null)
-        requestRedraw(null)
+        commitCameraChange(antiGhostSettle = true)
     }
 
     fun syncFastInk() {
@@ -911,10 +925,11 @@ class SketchCanvasView(
                     is CanvasFillRunner.Outcome.Filled -> {
                         val added = document.addFillBatch(outcome.regions, fillColor)
                         if (added.isNotEmpty()) {
-                            renderPipeline.invalidateScene(clearNavBackdrop = true)
-                            renderPipeline.requestAntiGhostSettle()
-                            requestRedraw(document.lastDamageBounds)
-                            onDocumentMutated?.invoke()
+                            commitDocumentChange(
+                                damage = document.lastDamageBounds,
+                                clearNavBackdrop = true,
+                                antiGhostSettle = true,
+                            )
                         }
                     }
                     CanvasFillRunner.Outcome.Unenclosed -> onFillUnenclosed?.invoke()

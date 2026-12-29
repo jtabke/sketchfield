@@ -50,7 +50,8 @@ class AppArchitectureInvariantsTest(unittest.TestCase):
         self.assertIn("sessionController", studio)
         self.assertIn("pulseUiView(leftRail)", studio)
         self.assertIn("configureFastUiChrome(leftRail)", studio)
-        self.assertIn("shouldDelayChildPressedState(): Boolean = false", studio)
+        chrome = self._read("app/src/main/kotlin/org/sketchfield/app/StudioChromeBuilder.kt")
+        self.assertIn("shouldDelayChildPressedState(): Boolean = false", chrome)
 
     def test_sqlite_store_reuses_open_scene_handle(self) -> None:
         src = self._read("platform/android/src/main/kotlin/org/sketchfield/platform/android/SqliteNotebookStore.kt")
@@ -147,9 +148,11 @@ class AppArchitectureInvariantsTest(unittest.TestCase):
         self.assertIn("MAX_FILL_CACHE_BYTES", fill_cache)
 
         # Scene/nav backdrops flatten FillObject scenes into a single Bitmap texture (preventing
-        # HWUI GrResourceCache per-fill texture thrashing), cache hiddenIds during drag/eraser,
-        # use incremental SQLite saves, and generate thumbnails off the UI thread.
-        self.assertIn("val hiddenIds: Set<Long>", pipeline)
+        # HWUI GrResourceCache per-fill texture thrashing), delegate invalidation planning to
+        # pure-Kotlin BackdropCachePlanner, use incremental SQLite saves, and generate thumbnails off UI thread.
+        planner = self._read("core/src/main/kotlin/org/sketchfield/v2/canvas/BackdropCachePlanner.kt")
+        self.assertIn("val hiddenIds: Set<Long>", planner)
+        self.assertIn("BackdropCachePlanner", pipeline)
         self.assertIn("sceneBitmap", pipeline)
         self.assertIn("navBitmap", pipeline)
         self.assertIn("sceneNode.discardDisplayList()", pipeline)

@@ -42,6 +42,12 @@ ACT = "org.sketchfield.app.StudioActivity"
 def adb(*args):
     return subprocess.check_output(["adb", *args], text=True)
 
+def bench_cmd(cmd, arg=None):
+    args = ["shell", "am", "broadcast", "-a", "org.sketchfield.BENCH_CMD", "-p", PKG, "--es", "cmd", cmd]
+    if arg is not None:
+        args += ["--es", "arg", arg]
+    adb(*args)
+
 def parse_frames():
     raw = adb("shell", "dumpsys", "gfxinfo", PKG, "framestats")
     in_p = False
@@ -85,17 +91,8 @@ wm = adb("shell", "wm", "size")
 m = re.search(r"Physical size:\s*(\d+)x(\d+)", wm)
 W, H = (int(m.group(1)), int(m.group(2))) if m else (1860, 2480)
 
-# Layout anchors (1860x2480 portrait BOOX standard, scaled proportionally if rotated)
-RAIL_X = int(W * 0.02 + 28)
-MARKER_BTN = (RAIL_X, 510)
-BRUSH_BTN = (RAIL_X, 605)
-ERASER_BTN = (RAIL_X, 675)
-LASSO_BTN = (RAIL_X, 755)
-FILL_BTN = (RAIL_X, 995)
-PENCIL_BTN = (RAIL_X, 225)
-ZOOM_PILL = (int(W * 0.696), 110)
-UNDO_BTN = (int(W * 0.747), 110)
-# Symmetry handle center after recenterSymmetry(): leftRail (~160px) + topBar (~150px)
+# Canvas-relative anchors (zero hardcoded rail/toolbar pixel coordinates!)
+# Symmetry handle center after recenterSymmetry(): leftRail (~8.6% W) + topBar (~6% H)
 HANDLE_CENTER = (int(W * 0.543), int(H * 0.530))
 
 failures = []
@@ -112,10 +109,10 @@ time.sleep(2.5)
 pid = adb("shell", "pidof", PKG).strip().split()[0]
 
 # Warm up 100% zoom once so ART JIT is warm before assertions
-adb("shell", "input", "tap", str(ZOOM_PILL[0]), str(ZOOM_PILL[1]))
+bench_cmd("zoom_100")
 time.sleep(0.8)
-# Recenter symmetry handle if off-screen (tapping zoom pill preserves handle near screen center on origin-centered fixture)
-time.sleep(0.2)
+bench_cmd("recenter_symmetry")
+time.sleep(0.3)
 
 print("[2/10] Test 1 & 2: 100% zoom symmetry handle drag + atrace Texture-upload guard...")
 adb("shell", "dumpsys", "gfxinfo", PKG, "reset")
@@ -159,7 +156,7 @@ check(commit["draw"] <= 25.0, f"100% 4-way pen-up commit draw={commit['draw']:.2
 
 print("[4/10] Test 5a: Undo 4-way symmetry stroke at 100% zoom...")
 adb("shell", "dumpsys", "gfxinfo", PKG, "reset")
-adb("shell", "input", "tap", str(UNDO_BTN[0]), str(UNDO_BTN[1]))
+bench_cmd("undo")
 time.sleep(0.5)
 u_frames = parse_frames()
 u_draw = max((f["draw"] for f in u_frames), default=999.0)
@@ -167,7 +164,7 @@ print(f"  100% undo: max_draw={u_draw:.2f}ms ({len(u_frames)} frames)")
 check(u_draw <= 75.0, f"100% undo max_draw={u_draw:.2f}ms > 75.0ms")
 
 print("[5/10] Test 5b: Fit-zoom 4-way Pencil draw + commit + undo...")
-adb("shell", "input", "tap", str(ZOOM_PILL[0]), str(ZOOM_PILL[1]))
+bench_cmd("zoom_fit")
 time.sleep(0.8)
 adb("shell", "dumpsys", "gfxinfo", PKG, "reset")
 adb("shell", "input", "stylus", "swipe", "400", "700", "850", "1100", "500")
@@ -183,7 +180,7 @@ check(sync_max <= 2.5, f"fit-zoom 4-way live sync_max={sync_max:.2f}ms > 2.5ms")
 check(commit["draw"] <= 25.0, f"fit-zoom 4-way pen-up commit draw={commit['draw']:.2f}ms > 25.0ms")
 
 adb("shell", "dumpsys", "gfxinfo", PKG, "reset")
-adb("shell", "input", "tap", str(UNDO_BTN[0]), str(UNDO_BTN[1]))
+bench_cmd("undo")
 time.sleep(0.5)
 u_frames = parse_frames()
 u_draw = max((f["draw"] for f in u_frames), default=999.0)
@@ -191,10 +188,10 @@ print(f"  fit-zoom undo: max_draw={u_draw:.2f}ms ({len(u_frames)} frames)")
 check(u_draw <= 75.0, f"fit-zoom undo max_draw={u_draw:.2f}ms > 75.0ms")
 
 print("[6/10] Test 6: 4-way symmetry Marker & Brush live draw at 100% zoom...")
-adb("shell", "input", "tap", str(ZOOM_PILL[0]), str(ZOOM_PILL[1])) # -> 100%
+bench_cmd("zoom_100")
 time.sleep(0.8)
-for name, btn in [("Marker", MARKER_BTN), ("Brush", BRUSH_BTN)]:
-    adb("shell", "input", "tap", str(btn[0]), str(btn[1]))
+for name, arg in [("Marker", "marker"), ("Brush", "brush")]:
+    bench_cmd("brush", arg)
     time.sleep(0.3)
     adb("shell", "dumpsys", "gfxinfo", PKG, "reset")
     adb("shell", "input", "stylus", "swipe", "420", "720", "860", "1080", "450")
@@ -213,7 +210,7 @@ for name, btn in [("Marker", MARKER_BTN), ("Brush", BRUSH_BTN)]:
     check(commit["draw"] <= 25.0, f"100% 4-way {name} commit draw={commit['draw']:.2f}ms > 25.0ms")
 
 print("[7/10] Test 7: 4-way symmetry Eraser sweep + Undo on heavy 2-layer filled scene...")
-adb("shell", "input", "tap", str(ERASER_BTN[0]), str(ERASER_BTN[1]))
+bench_cmd("mode", "eraser")
 time.sleep(0.3)
 adb("shell", "dumpsys", "gfxinfo", PKG, "reset")
 adb("shell", "input", "stylus", "swipe", "420", "720", "860", "1080", "450")
@@ -226,7 +223,7 @@ print(f"  100% 4-way Eraser ({len(frames)}f): draw_max={draw_max:.2f}ms sync_max
 check(sync_max <= 10.0, f"100% 4-way Eraser sync_max={sync_max:.2f}ms > 10.0ms")
 check(draw_max <= 380.0, f"100% 4-way Eraser draw_max={draw_max:.2f}ms > 380.0ms")
 adb("shell", "dumpsys", "gfxinfo", PKG, "reset")
-adb("shell", "input", "tap", str(UNDO_BTN[0]), str(UNDO_BTN[1]))
+bench_cmd("undo")
 time.sleep(0.5)
 u_frames = parse_frames()
 u_draw = max((f["draw"] for f in u_frames), default=999.0)
@@ -234,7 +231,7 @@ print(f"  100% Eraser undo: max_draw={u_draw:.2f}ms ({len(u_frames)} frames)")
 check(u_draw <= 400.0, f"100% Eraser undo max_draw={u_draw:.2f}ms > 400.0ms")
 
 print("[8/10] Test 8: Lasso selection + drag on heavy 2-layer filled scene...")
-adb("shell", "input", "tap", str(LASSO_BTN[0]), str(LASSO_BTN[1]))
+bench_cmd("mode", "lasso")
 time.sleep(0.3)
 adb("shell", "dumpsys", "gfxinfo", PKG, "reset")
 adb("shell", "input", "stylus", "swipe", "380", "680", "900", "1120", "400")
@@ -247,7 +244,7 @@ check(sync_max <= 2.5, f"100% Lasso sync_max={sync_max:.2f}ms > 2.5ms")
 check(tot_p90 <= 28.0, f"100% Lasso tot_p90={tot_p90:.2f}ms > 28.0ms")
 
 print("[9/10] Test 9: Async 4-way symmetry Flood Fill + Undo at 100% zoom...")
-adb("shell", "input", "tap", str(FILL_BTN[0]), str(FILL_BTN[1]))
+bench_cmd("mode", "fill")
 time.sleep(0.3)
 adb("shell", "dumpsys", "gfxinfo", PKG, "reset")
 # Tap inside the enclosed top-left quadrant loop at (HANDLE_CENTER - 260, HANDLE_CENTER - 260)
@@ -258,7 +255,7 @@ sync_max = max((f["sync"] for f in frames), default=0.0)
 print(f"  100% 4-way Fill: frames={len(frames)} sync_max={sync_max:.2f}ms")
 check(sync_max <= 15.0, f"100% 4-way Fill sync_max={sync_max:.2f}ms > 15.0ms")
 adb("shell", "dumpsys", "gfxinfo", PKG, "reset")
-adb("shell", "input", "tap", str(UNDO_BTN[0]), str(UNDO_BTN[1]))
+bench_cmd("undo")
 time.sleep(0.6)
 u_frames = parse_frames()
 u_draw = max((f["draw"] for f in u_frames), default=0.0)

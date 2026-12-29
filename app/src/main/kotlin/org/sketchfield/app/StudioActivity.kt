@@ -1,30 +1,27 @@
 package org.sketchfield.app
 
 import android.app.Activity
+import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
+import android.content.IntentFilter
 import android.content.SharedPreferences
 import android.content.pm.ApplicationInfo
 import android.graphics.Bitmap
 import android.graphics.Color
 import android.graphics.Rect
-import android.graphics.Typeface
 import android.graphics.drawable.Drawable
 import android.net.Uri
+import android.os.Build
 import android.os.Bundle
-import android.text.TextUtils
 import android.view.Gravity
 import android.view.View
 import android.widget.FrameLayout
 import android.widget.ImageButton
-import android.widget.ImageView
 import android.widget.LinearLayout
-import android.widget.ScrollView
 import android.widget.TextView
 import android.widget.Toast
-import java.io.FileOutputStream
 import java.io.OutputStreamWriter
-import kotlin.math.PI
 import kotlin.math.abs
 import kotlin.math.roundToInt
 import org.sketchfield.platform.android.NotebookMeta
@@ -51,6 +48,7 @@ class StudioActivity : Activity() {
     internal lateinit var directoryView: DirectoryView
     internal lateinit var overlayHost: OverlayHost
     private lateinit var sessionController: NotebookSessionController
+    private var benchReceiver: BroadcastReceiver? = null
 
     private lateinit var topBar: LinearLayout
     private lateinit var topDivider: View
@@ -150,19 +148,34 @@ class StudioActivity : Activity() {
             },
         )
 
-        selectionBar = buildSelectionBar()
+        val chrome = StudioChromeBuilder.build(this)
+        topBar = chrome.topBar.apply { isClickable = true }
+        leftRail = chrome.leftRail.apply { isClickable = true }
+        selectionBar = chrome.selectionBar
+        titleButton = chrome.titleButton
+        folderSubLabel = chrome.folderSubLabel
+        zoomHudPill = chrome.zoomHudPill
+        undoBtn = chrome.undoBtn
+        redoBtn = chrome.redoBtn
+        layersBadge = chrome.layersBadge
+        brushButtons = chrome.brushButtons
+        eraserBtn = chrome.eraserBtn
+        lassoBtn = chrome.lassoBtn
+        shapeBtn = chrome.shapeBtn
+        textBtn = chrome.textBtn
+        fillBtn = chrome.fillBtn
+        quickColorBtns = chrome.quickColorBtns
+
         canvasStage.addView(selectionBar, FrameLayout.LayoutParams(-2, -2, Gravity.TOP or Gravity.START))
         root.addView(canvasStage, FrameLayout.LayoutParams(-1, -1))
 
         // Floating chrome overlay (top bar + side tool rail; transparent non-clickable open center)
         val chromeShell = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
-        topBar = buildTopBar().apply { isClickable = true }
         topDivider = einkDivider()
         chromeShell.addView(topBar, LinearLayout.LayoutParams(-1, dp(50)))
         chromeShell.addView(topDivider, LinearLayout.LayoutParams(-1, dp(1.5f).coerceAtLeast(2)))
 
         workspace = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
-        leftRail = buildToolRail().apply { isClickable = true }
         railDivider = einkDivider()
         assembleWorkspace()
         chromeShell.addView(workspace, LinearLayout.LayoutParams(-1, 0, 1f))
@@ -311,6 +324,8 @@ class StudioActivity : Activity() {
     }
 
     override fun onDestroy() {
+        benchReceiver?.let { runCatching { unregisterReceiver(it) } }
+        benchReceiver = null
         directoryView.clearThumbnailCache()
         canvasView.releaseResources()
         sessionController.shutdown()
@@ -330,267 +345,17 @@ class StudioActivity : Activity() {
         }
     }
 
-    // ── Top Chrome Bar ────────────────────────────────────────────────────────
-
-    private fun buildTopBar(): LinearLayout = LinearLayout(this).apply {
-        orientation = LinearLayout.HORIZONTAL
-        gravity = Gravity.CENTER_VERTICAL
-        setBackgroundColor(getColor(R.color.editor_paper))
-        setPadding(dp(8), dp(2), dp(6), dp(2))
-
-        val backToDirBtn = iconActionButton(R.drawable.ic_back, "Back to directory") { showDirectory() }
-        addView(backToDirBtn, LinearLayout.LayoutParams(dp(40), dp(42)))
-
-        val folderTreeBtn = iconActionButton(R.drawable.ic_folder, "Folder tree & quick switch") { showQuickFolderTreeOverlay() }
-        addView(folderTreeBtn, LinearLayout.LayoutParams(dp(40), dp(42)))
-
-        // Tapping the canvas name immediately opens the Rename dialog with soft keyboard ready.
-        val titleWrap = LinearLayout(this@StudioActivity).apply {
-            orientation = LinearLayout.VERTICAL
-            gravity = Gravity.CENTER_VERTICAL
-            setBackgroundResource(R.drawable.editor_action_background)
-            setPadding(dp(6), dp(2), dp(8), dp(2))
-            isClickable = true
-            contentDescription = "Tap to rename sketch"
-            setOnClickListener { renameCurrentNotebook() }
-        }
-        titleButton = TextView(this@StudioActivity).apply {
-            text = "Sketch"
-            textSize = 15f
-            setTextColor(getColor(R.color.editor_ink))
-            typeface = Typeface.DEFAULT_BOLD
-            maxLines = 1
-            ellipsize = TextUtils.TruncateAt.END
-        }
-        folderSubLabel = TextView(this@StudioActivity).apply {
-            text = ""
-            textSize = 10.5f
-            setTextColor(getColor(R.color.editor_secondary))
-            maxLines = 1
-            ellipsize = TextUtils.TruncateAt.END
-            visibility = View.GONE
-        }
-        titleWrap.addView(titleButton, LinearLayout.LayoutParams(-1, -2))
-        titleWrap.addView(folderSubLabel, LinearLayout.LayoutParams(-1, -2))
-        addView(titleWrap, LinearLayout.LayoutParams(0, dp(42), 1f).apply { marginEnd = dp(4) })
-
-        // Compact Zoom + Rotation HUD pill (tap toggles 100% / Fit to sketch)
-        zoomHudPill = TextView(this@StudioActivity).apply {
-            text = "100%"
-            textSize = 12f
-            setTextColor(getColor(R.color.editor_ink))
-            typeface = Typeface.DEFAULT_BOLD
-            gravity = Gravity.CENTER
-            setBackgroundResource(R.drawable.editor_pill_background)
-            setPadding(dp(10), dp(4), dp(10), dp(4))
-            setOnClickListener {
-                if (abs(canvasView.camera.scale - 1.0) > 0.02 || abs(canvasView.camera.angleRad) > 0.01) {
-                    canvasView.resetZoomAndRotation()
-                } else {
-                    canvasView.fitToContent()
-                }
-            }
-        }
-        addView(zoomHudPill, LinearLayout.LayoutParams(-2, dp(32)).apply { marginEnd = dp(4) })
-
-        addView(einkDivider(), LinearLayout.LayoutParams(dp(1.5f).coerceAtLeast(2), dp(22)).apply { marginHorizontal(dp(3)) })
-
-        undoBtn = iconActionButton(R.drawable.ic_undo, "Undo") { performUndo() }
-        redoBtn = iconActionButton(R.drawable.ic_redo, "Redo") { performRedo() }
-        addView(undoBtn, LinearLayout.LayoutParams(dp(42), dp(42)))
-        addView(redoBtn, LinearLayout.LayoutParams(dp(42), dp(42)))
-
-        addView(einkDivider(), LinearLayout.LayoutParams(dp(1.5f).coerceAtLeast(2), dp(22)).apply { marginHorizontal(dp(3)) })
-
-        val layersWrap = FrameLayout(this@StudioActivity)
-        val layersIcon = iconActionButton(R.drawable.ic_layers, "Layers") { showLayersOverlay() }
-        layersBadge = TextView(this@StudioActivity).apply {
-            text = "1"
-            textSize = 9.5f
-            setTextColor(getColor(R.color.editor_ink))
-            typeface = Typeface.DEFAULT_BOLD
-            gravity = Gravity.CENTER
-            setBackgroundResource(R.drawable.editor_pill_background)
-            setPadding(dp(4), 0, dp(4), 0)
-            visibility = View.GONE
-        }
-        layersWrap.addView(layersIcon, FrameLayout.LayoutParams(dp(42), dp(42)))
-        layersWrap.addView(layersBadge, FrameLayout.LayoutParams(-2, -2, Gravity.BOTTOM or Gravity.END).apply {
-            bottomMargin = dp(3); marginEnd = dp(2)
-        })
-        addView(layersWrap, LinearLayout.LayoutParams(dp(42), dp(42)))
-
-        addView(iconActionButton(R.drawable.ic_refresh, "Refresh E Ink") { canvasView.fullRefresh() }, LinearLayout.LayoutParams(dp(42), dp(42)))
-        addView(iconActionButton(R.drawable.ic_focus, "Focus mode") { toggleFocusMode(true) }, LinearLayout.LayoutParams(dp(42), dp(42)))
-        addView(iconActionButton(R.drawable.ic_more, "Guides, Paper & Export") { showOverflowOverlay() }, LinearLayout.LayoutParams(dp(42), dp(42)))
+    internal fun toggleEditorMode(target: EditorMode) {
+        setEditorMode(if (canvasView.mode == target) EditorMode.DRAW else target)
     }
 
-    // ── Left Product-Sketching Rail ───────────────────────────────────────────
-
-    private fun buildToolRail(): View = object : ScrollView(this) {
-        // Eliminate Android's 100 ms ScrollView tap-timeout delay on rail brush/color clicks.
-        override fun shouldDelayChildPressedState(): Boolean = false
-    }.apply {
-        isVerticalScrollBarEnabled = false
-        overScrollMode = View.OVER_SCROLL_NEVER
-        setBackgroundColor(getColor(R.color.editor_paper))
-
-        val col = LinearLayout(this@StudioActivity).apply {
-            orientation = LinearLayout.VERTICAL
-            gravity = Gravity.CENTER_HORIZONTAL
-            setPadding(dp(4), dp(6), dp(4), dp(12))
-        }
-
-        val map = LinkedHashMap<ProductBrush, ImageButton>()
-        for (brush in ProductBrush.entries) {
-            val btn = ImageButton(this@StudioActivity).apply {
-                contentDescription = "${brush.displayName}: ${brush.roleLabel}"
-                setBackgroundResource(R.drawable.editor_action_background)
-                stateListAnimator = null
-                scaleType = ImageView.ScaleType.CENTER
-                setPadding(0, 0, 0, 0)
-                setOnClickListener { onBrushTapped(brush) }
-            }
-            map[brush] = btn
-            col.addView(btn, LinearLayout.LayoutParams(dp(50), dp(46)).apply { bottomMargin = dp(2) })
-        }
-        brushButtons = map
-
-        col.addView(einkDivider(), LinearLayout.LayoutParams(dp(30), dp(1.5f).coerceAtLeast(2)).apply {
-            topMargin = dp(4); bottomMargin = dp(4)
-        })
-
-        eraserBtn = iconActionButton(R.drawable.ic_eraser, "Eraser") {
-            canvasView.mode = if (canvasView.mode == EditorMode.ERASER) EditorMode.DRAW else EditorMode.ERASER
-            syncRailVisuals()
-            canvasView.pulseUiView(leftRail)
-        }
-        lassoBtn = iconActionButton(R.drawable.ic_lasso, "Lasso select") {
-            canvasView.mode = if (canvasView.mode == EditorMode.LASSO) EditorMode.DRAW else EditorMode.LASSO
-            syncRailVisuals()
-            canvasView.pulseUiView(leftRail)
-        }
-        shapeBtn = iconActionButton(R.drawable.ic_line, "Shapes") {
-            if (canvasView.mode == EditorMode.SHAPE) {
-                showShapePickerOverlay()
-            } else {
-                canvasView.mode = EditorMode.SHAPE
-                syncRailVisuals()
-                canvasView.pulseUiView(leftRail)
-            }
-        }
-        textBtn = iconActionButton(R.drawable.ic_text, "Text callout") {
-            canvasView.mode = if (canvasView.mode == EditorMode.TEXT) EditorMode.DRAW else EditorMode.TEXT
-            syncRailVisuals()
-            canvasView.pulseUiView(leftRail)
-        }
-        fillBtn = iconActionButton(R.drawable.ic_fill, "Fill bucket") {
-            canvasView.mode = if (canvasView.mode == EditorMode.FILL) EditorMode.DRAW else EditorMode.FILL
-            syncRailVisuals()
-            canvasView.pulseUiView(leftRail)
-        }
-        listOf(eraserBtn, lassoBtn, shapeBtn, textBtn, fillBtn).forEach {
-            col.addView(it, LinearLayout.LayoutParams(dp(46), dp(40)).apply { bottomMargin = dp(2) })
-        }
-
-        col.addView(einkDivider(), LinearLayout.LayoutParams(dp(30), dp(1.5f).coerceAtLeast(2)).apply {
-            topMargin = dp(4); bottomMargin = dp(6)
-        })
-
-        val quickBtns = ArrayList<ImageButton>(PaletteColor.quickDefaults.size)
-        PaletteColor.quickDefaults.forEachIndexed { idx, color ->
-            if (idx == 4) {
-                col.addView(einkDivider(), LinearLayout.LayoutParams(dp(26), dp(1.5f).coerceAtLeast(2)).apply {
-                    topMargin = dp(3); bottomMargin = dp(5)
-                })
-            }
-            val btn = ImageButton(this@StudioActivity).apply {
-                contentDescription = color.label
-                setBackgroundResource(R.drawable.editor_action_background)
-                stateListAnimator = null
-                scaleType = ImageView.ScaleType.CENTER
-                setPadding(0, 0, 0, 0)
-                setImageDrawable(colorSwatch(color, dp(20)))
-                setOnClickListener {
-                    val cur = canvasView.toolState
-                    if (canvasView.mode != EditorMode.ERASER && !cur.eraserMode && cur.color == color) {
-                        showBrushTuneOverlay()
-                    } else {
-                        selectColor(color)
-                    }
-                }
-            }
-            quickBtns.add(btn)
-            col.addView(btn, LinearLayout.LayoutParams(dp(42), dp(34)).apply { bottomMargin = dp(3) })
-        }
-        quickColorBtns = quickBtns
-
-        addView(col, FrameLayout.LayoutParams(-1, -2))
+    internal fun setEditorMode(target: EditorMode) {
+        canvasView.mode = target
+        syncRailVisuals()
+        canvasView.pulseUiView(leftRail)
     }
 
-    // ── Floating Selection Bar (Anchored Near Selected Strokes) ───────────────
-
-    private fun buildSelectionBar(): LinearLayout = LinearLayout(this).apply {
-        orientation = LinearLayout.HORIZONTAL
-        gravity = Gravity.CENTER_VERTICAL
-        background = einkCardPill(selected = false)
-        setPadding(dp(4), dp(3), dp(4), dp(3))
-        visibility = View.GONE
-
-        fun selBtn(iconRes: Int, label: String, onClick: () -> Unit) {
-            val item = LinearLayout(this@StudioActivity).apply {
-                orientation = LinearLayout.VERTICAL
-                gravity = Gravity.CENTER
-                contentDescription = label
-                setBackgroundResource(R.drawable.editor_action_background)
-                setPadding(dp(4), dp(3), dp(4), dp(3))
-                isClickable = true
-                setOnClickListener { onClick() }
-            }
-            item.addView(ImageView(this@StudioActivity).apply {
-                setImageResource(iconRes)
-                setColorFilter(getColor(R.color.editor_ink))
-                scaleType = ImageView.ScaleType.CENTER_INSIDE
-            }, LinearLayout.LayoutParams(dp(19), dp(19)))
-            item.addView(TextView(this@StudioActivity).apply {
-                text = label
-                textSize = 8.5f
-                setTextColor(getColor(R.color.editor_ink))
-                typeface = Typeface.DEFAULT_BOLD
-                maxLines = 1
-            }, LinearLayout.LayoutParams(-2, -2))
-            addView(item, LinearLayout.LayoutParams(dp(44), dp(40)))
-        }
-
-        selBtn(R.drawable.ic_sel_duplicate, "Dup") {
-            val off = 24.0 / canvasView.camera.scale
-            val dup = canvasView.document.duplicateObjects(canvasView.selectedIds.toSet(), off, off)
-            if (dup.isNotEmpty()) {
-                canvasView.selectedIds.clear()
-                canvasView.selectedIds.addAll(dup)
-                canvasView.notifyExternalEdit()
-                syncSelectionBar()
-            }
-        }
-        selBtn(R.drawable.ic_sel_rotate, "Rot") { transformSelection(scale = 1.0, rotateRad = PI * 0.5) }
-        selBtn(R.drawable.ic_sel_scale_up, "Bigger") { transformSelection(scale = 1.20, rotateRad = 0.0) }
-        selBtn(R.drawable.ic_sel_scale_down, "Smaller") { transformSelection(scale = 0.83, rotateRad = 0.0) }
-        selBtn(R.drawable.ic_sel_color, "Color") { showRecolorSelectionOverlay() }
-        selBtn(R.drawable.ic_sel_front, "Front") {
-            if (canvasView.document.reorderObjects(canvasView.selectedIds.toSet(), toFront = true)) {
-                canvasView.notifyExternalEdit()
-            }
-        }
-        addView(einkDivider(), LinearLayout.LayoutParams(dp(1).coerceAtLeast(1), dp(24)).apply { marginHorizontal(dp(2)) })
-        selBtn(R.drawable.ic_trash, "Delete") {
-            val ids = canvasView.selectedIds.toSet()
-            canvasView.clearSelection()
-            if (canvasView.document.removeObjects(ids)) canvasView.notifyExternalEdit()
-        }
-        selBtn(R.drawable.ic_sel_done, "Done") { canvasView.clearSelection() }
-    }
-
-    private fun transformSelection(scale: Double, rotateRad: Double) {
+    internal fun transformSelection(scale: Double, rotateRad: Double) {
         val sb = canvasView.selectionBounds() ?: return
         val cx = (sb.left + sb.right) * 0.5
         val cy = (sb.top + sb.bottom) * 0.5
@@ -643,7 +408,7 @@ class StudioActivity : Activity() {
         syncZoomHud()
     }
 
-    private fun onBrushTapped(brush: ProductBrush) {
+    internal fun onBrushTapped(brush: ProductBrush) {
         val cur = canvasView.toolState
         if (canvasView.mode == EditorMode.DRAW && !cur.eraserMode && cur.brush == brush) {
             showBrushTuneOverlay()
@@ -673,11 +438,11 @@ class StudioActivity : Activity() {
         prefs.edit().putInt("col_${cur.brush.wire}", color.wire).apply()
     }
 
-    private fun performUndo() {
+    internal fun performUndo() {
         if (canvasView.document.undo()) canvasView.notifyExternalEdit()
     }
 
-    private fun performRedo() {
+    internal fun performRedo() {
         if (canvasView.document.redo()) canvasView.notifyExternalEdit()
     }
 
@@ -711,7 +476,7 @@ class StudioActivity : Activity() {
         }
     }
 
-    private fun toggleFocusMode(enable: Boolean) {
+    internal fun toggleFocusMode(enable: Boolean) {
         applyScreenState(ScreenState.Canvas(focusMode = enable))
     }
 
@@ -759,7 +524,7 @@ class StudioActivity : Activity() {
         if (zoomHudPill.text != next) zoomHudPill.text = next
     }
 
-    private fun syncSelectionBar() {
+    internal fun syncSelectionBar() {
         val rect = canvasView.selectionScreenRect()
         if (!canvasView.hasSelection || rect == null) {
             selectionBar.visibility = View.GONE
@@ -810,7 +575,7 @@ class StudioActivity : Activity() {
         applyScreenState(ScreenState.Canvas(focusMode = false))
     }
 
-    private fun renameCurrentNotebook() {
+    internal fun renameCurrentNotebook() {
         val cur = currentNotebook ?: return
         showPromptOverlay(overlayHost, "Rename sketch", cur.title) { newName ->
             store.renameNotebook(cur.id, newName)
@@ -895,6 +660,52 @@ class StudioActivity : Activity() {
             canvasView.recenterSymmetry()
         }
         syncHeaderButtons()
+        registerBenchCommandReceiver()
+    }
+
+    private fun registerBenchCommandReceiver() {
+        val rx = object : BroadcastReceiver() {
+            override fun onReceive(context: Context?, intent: Intent?) {
+                val cmd = intent?.getStringExtra("cmd") ?: return
+                val arg = intent.getStringExtra("arg")
+                when (cmd) {
+                    "zoom_100" -> canvasView.resetZoomAndRotation()
+                    "zoom_fit" -> canvasView.fitToContent()
+                    "recenter_symmetry" -> canvasView.recenterSymmetry()
+                    "undo" -> performUndo()
+                    "redo" -> performRedo()
+                    "mode" -> when (arg) {
+                        "draw" -> setEditorMode(EditorMode.DRAW)
+                        "eraser" -> setEditorMode(EditorMode.ERASER)
+                        "lasso" -> setEditorMode(EditorMode.LASSO)
+                        "fill" -> setEditorMode(EditorMode.FILL)
+                    }
+                    "brush" -> {
+                        val b = when (arg) {
+                            "pencil" -> ProductBrush.PENCIL
+                            "fineliner" -> ProductBrush.FINELINER
+                            "contour" -> ProductBrush.CONTOUR
+                            "marker" -> ProductBrush.MARKER
+                            "brush" -> ProductBrush.BRUSH
+                            else -> null
+                        }
+                        if (b != null) {
+                            setEditorMode(EditorMode.DRAW)
+                            canvasView.toolState = canvasView.toolState.copy(brush = b, eraserMode = false)
+                            syncRailVisuals()
+                        }
+                    }
+                }
+            }
+        }
+        benchReceiver = rx
+        val filter = IntentFilter(ACTION_BENCH_CMD)
+        if (Build.VERSION.SDK_INT >= 33) {
+            registerReceiver(rx, filter, RECEIVER_EXPORTED)
+        } else {
+            @Suppress("UnspecifiedRegisterReceiverFlag")
+            registerReceiver(rx, filter)
+        }
     }
 
     private fun openLastOrCreateNotebook() {
@@ -928,5 +739,6 @@ class StudioActivity : Activity() {
         internal const val REQ_EXPORT_PNG = 101
         internal const val REQ_EXPORT_SVG = 102
         internal const val EXTRA_BENCH_HEAVY = "sketchfield.bench_heavy"
+        internal const val ACTION_BENCH_CMD = "org.sketchfield.BENCH_CMD"
     }
 }

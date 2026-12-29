@@ -146,9 +146,15 @@ class AppArchitectureInvariantsTest(unittest.TestCase):
         self.assertIn("SceneDocument.Snapshot", fill)
         self.assertIn("MAX_FILL_CACHE_BYTES", fill_cache)
 
-        # SceneNode caches hiddenIds during SelectionDrag/EraserSweep, incremental SQLite saves,
-        # and off-UI-thread thumbnail generation.
+        # Scene/nav backdrops flatten FillObject scenes into a single Bitmap texture (preventing
+        # HWUI GrResourceCache per-fill texture thrashing), cache hiddenIds during drag/eraser,
+        # use incremental SQLite saves, and generate thumbnails off the UI thread.
         self.assertIn("val hiddenIds: Set<Long>", pipeline)
+        self.assertIn("sceneBitmap", pipeline)
+        self.assertIn("navBitmap", pipeline)
+        self.assertIn("sceneNode.discardDisplayList()", pipeline)
+        self.assertIn("navNode.discardDisplayList()", pipeline)
+        self.assertNotIn("EpdController.refreshScreenRegion(", epd)
         self.assertIn("trackedSavedObjects", store)
         self.assertIn("CONFLICT_REPLACE", store)
         self.assertIn("saveExecutor.execute", session)

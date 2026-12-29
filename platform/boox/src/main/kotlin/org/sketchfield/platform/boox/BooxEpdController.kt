@@ -49,22 +49,42 @@ internal class BooxEpdController(private val isAvailable: () -> Boolean) {
         if (epdMode !is EpdMode.FastNavigation) return false
         epdMode = EpdMode.Normal
         runCatching { EpdDeviceManager.exitAnimationUpdate(clear) }
+        // BOOX exitAnimationUpdate resets the EPD waveform back to ~300 ms Regal; restore
+        // app-scope FAST_QUALITY immediately so subsequent strokes stay ~6 ms!
+        if (isAvailable()) runCatching { EpdController.setAppScopeRefreshMode(UpdateOption.FAST_QUALITY) }
         return true
     }
 
-    fun onWysiwygContactChanged(active: Boolean) {
+    fun onWysiwygContactChanged(active: Boolean, target: View? = null) {
         if (!isAvailable() || epdMode is EpdMode.FastNavigation) return
-        // Do NOT enter global EpdDeviceManager.enterAnimationUpdate(true) for WYSIWYG tools like
-        // Marker: global animation mode washes out Kaleido 3 colors during drag and causes a dark
-        // color jump on pen lift. Instead, onFramePosted drives tight regional
-        // ANIMATION_QUALITY refreshes for Marker/White and ANIMATION_X for full-screen wireframes.
         epdMode = if (active) EpdMode.FastWysiwyg else EpdMode.Normal
+        // Ensure fast BSR update mode is active before the first interactive frame draws
+        // (handwritingRepaint on prior settle/undo/fill flips the view back to ~300 ms Regal).
+        if (active && target != null) {
+            runCatching { EpdController.setViewDefaultUpdateMode(target, UpdateMode.ANIMATION_QUALITY) }
+        }
     }
 
     fun exitFastWysiwyg(target: View?) {
         if (epdMode !is EpdMode.FastWysiwyg) return
         epdMode = EpdMode.Normal
         if (target != null) runCatching { EpdDeviceManager.resetUpdateMode(target) }
+        if (isAvailable()) runCatching { EpdController.setAppScopeRefreshMode(UpdateOption.FAST_QUALITY) }
+    }
+
+    private fun postHandwritingRepaintAndRestoreFast(host: View, rect: Rect) {
+        host.postOnAnimation {
+            if (epdMode !is EpdMode.FastNavigation) {
+                runCatching { EpdController.handwritingRepaint(host, rect) }
+                // handwritingRepaint leaves host in ~300 ms Regal mode on BOOX; restore
+                // ANIMATION_QUALITY on the next frame so subsequent draws stay ~5 ms!
+                host.postOnAnimation {
+                    if (epdMode !is EpdMode.FastNavigation) {
+                        runCatching { EpdController.setViewDefaultUpdateMode(host, UpdateMode.ANIMATION_QUALITY) }
+                    }
+                }
+            }
+        }
     }
 
     fun onFramePosted(host: View, signal: FastInkBridge.FrameSignal) {
@@ -72,37 +92,17 @@ internal class BooxEpdController(private val isAvailable: () -> Boolean) {
         when (signal) {
             FastInkBridge.FrameSignal.Idle -> Unit
             FastInkBridge.FrameSignal.SettleFullScreen -> {
-                host.postOnAnimation {
-                    runCatching {
-                        EpdController.handwritingRepaint(host, Rect(0, 0, host.width, host.height))
-                    }
-                }
+                postHandwritingRepaintAndRestoreFast(host, Rect(0, 0, host.width, host.height))
             }
-            FastInkBridge.FrameSignal.InteractiveFullScreen -> {
-                if (host.width > 0 && host.height > 0) {
-                    runCatching {
-                        EpdController.refreshScreenRegion(
-                            host, 0, 0, host.width, host.height, UpdateMode.ANIMATION_X,
-                        )
-                    }
-                }
-            }
-            is FastInkBridge.FrameSignal.InteractiveRegion -> {
-                if (!signal.rect.isEmpty) {
-                    val r = Rect(signal.rect)
-                    runCatching {
-                        EpdController.refreshScreenRegion(
-                            host, r.left, r.top, r.right, r.bottom, UpdateMode.ANIMATION_QUALITY,
-                        )
-                    }
-                }
+            FastInkBridge.FrameSignal.InteractiveFullScreen,
+            is FastInkBridge.FrameSignal.InteractiveRegion,
+            -> {
+                // The canvas View already runs on fast BSR UpdateMode.ANIMATION_QUALITY (set on bind);
+                // avoid redundant per-frame regional refresh IPC inside onDraw().
             }
             is FastInkBridge.FrameSignal.CommitRegion -> {
                 if (!signal.rect.isEmpty) {
-                    val r = Rect(signal.rect)
-                    host.postOnAnimation {
-                        runCatching { EpdController.handwritingRepaint(host, r) }
-                    }
+                    postHandwritingRepaintAndRestoreFast(host, Rect(signal.rect))
                 }
             }
         }
@@ -112,11 +112,7 @@ internal class BooxEpdController(private val isAvailable: () -> Boolean) {
         if (!isAvailable() || epdMode is EpdMode.FastNavigation) return
         val r = rect?.let { Rect(it) } ?: Rect(0, 0, host.width, host.height)
         if (r.isEmpty) return
-        host.postOnAnimation {
-            if (epdMode !is EpdMode.FastNavigation) {
-                runCatching { EpdController.handwritingRepaint(host, r) }
-            }
-        }
+        postHandwritingRepaintAndRestoreFast(host, r)
     }
 
     fun configureFastUiChrome(view: View) {

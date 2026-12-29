@@ -1,6 +1,8 @@
 package org.sketchfield.app
 
+import android.graphics.Bitmap
 import android.graphics.Canvas
+import android.graphics.Paint
 import android.graphics.Rect
 import android.graphics.RenderNode
 import android.os.SystemClock
@@ -13,13 +15,16 @@ import org.sketchfield.v2.canvas.Camera
 import org.sketchfield.v2.canvas.NavBackdropPolicy
 import org.sketchfield.v2.canvas.PaperPattern
 import org.sketchfield.v2.canvas.PaperTone
+import org.sketchfield.v2.document.FillObject
 import org.sketchfield.v2.document.SceneDocument
 import org.sketchfield.v2.document.WorldBounds
 
 /**
- * Owns GPU VRAM `RenderNode` backdrop caching (`sceneNode` + `navNode`), dirty-region tracking,
- * unified 30 Hz E Ink frame pacing ([EINK_FRAME_PACE_MS]), and deterministic [FastInkBridge.FrameSignal]
- * generation for [SketchCanvasView].
+ * Owns GPU VRAM `RenderNode` backdrop caching (`sceneNode` + `navNode`) for pure-vector sketches,
+ * single-texture `Bitmap` backdrop caching (`sceneBitmap` + `navBitmap`) when `FillObject`s are
+ * present (preventing HWUI `GrResourceCache` texture-upload thrashing across dozens of fill masks),
+ * dirty-region tracking, unified 30 Hz E Ink frame pacing ([EINK_FRAME_PACE_MS]), and deterministic
+ * [FastInkBridge.FrameSignal] generation for [SketchCanvasView].
  */
 internal class CanvasRenderPipeline(
     private val host: View,
@@ -35,19 +40,27 @@ internal class CanvasRenderPipeline(
     /** Explicit 30 Hz EPD frame-pacing state. */
     private enum class PaceState { IDLE, PENDING }
 
-    /** Explicit GPU RenderNode backdrop cache state (keyed by hiddenIds for O(1) drag/eraser). */
-    private sealed interface SceneNodeCache {
-        data object Stale : SceneNodeCache
-        data class Valid(val docHash: Int, val revision: Long, val hiddenIds: Set<Long>) : SceneNodeCache
+    /** Explicit backdrop cache state (keyed by hiddenIds for O(1) drag/eraser). */
+    private sealed interface SceneCache {
+        data object Stale : SceneCache
+        data class Valid(
+            val docHash: Int,
+            val revision: Long,
+            val hiddenIds: Set<Long>,
+            val width: Int,
+            val height: Int,
+            val usesBitmap: Boolean,
+        ) : SceneCache
     }
 
-    /** Explicit GPU VRAM backdrop covering the sketch (or zoomed local window) for O(1) ~3 ms nav frames. */
+    /** Explicit backdrop covering the sketch (or zoomed local window) for O(1) ~3 ms nav frames. */
     private sealed interface NavBackdrop {
         data object Empty : NavBackdrop
         data class Ready(
             val spec: NavBackdropPolicy.Spec,
             val docHash: Int,
             val docRev: Long,
+            val usesBitmap: Boolean,
         ) : NavBackdrop
     }
 
@@ -63,13 +76,16 @@ internal class CanvasRenderPipeline(
     }
 
     private val sceneNode = RenderNode("committedScene")
-    private var sceneNodeCache: SceneNodeCache = SceneNodeCache.Stale
+    private var sceneBitmap: Bitmap? = null
+    private var sceneCache: SceneCache = SceneCache.Stale
     private val navNode = RenderNode("navBackdrop")
+    private var navBitmap: Bitmap? = null
     private var navBackdrop: NavBackdrop = NavBackdrop.Empty
+    private val backdropPaint = Paint(Paint.FILTER_BITMAP_FLAG)
     private var dirtyRegion: DirtyRegion = DirtyRegion.Full
 
     fun invalidateScene(clearNavBackdrop: Boolean = false) {
-        sceneNodeCache = SceneNodeCache.Stale
+        sceneCache = SceneCache.Stale
         if (clearNavBackdrop) navBackdrop = NavBackdrop.Empty
     }
 
@@ -89,8 +105,12 @@ internal class CanvasRenderPipeline(
     fun release() {
         cancelScheduledRedraw()
         sceneNode.discardDisplayList()
-        sceneNodeCache = SceneNodeCache.Stale
+        sceneBitmap?.recycle()
+        sceneBitmap = null
+        sceneCache = SceneCache.Stale
         navNode.discardDisplayList()
+        navBitmap?.recycle()
+        navBitmap = null
         navBackdrop = NavBackdrop.Empty
     }
 
@@ -169,7 +189,11 @@ internal class CanvasRenderPipeline(
                     canvas.translate(ox, oy)
                     if (relDeg != 0f) canvas.rotate(relDeg)
                     canvas.scale(relScale, relScale)
-                    canvas.drawRenderNode(navNode)
+                    if (backdrop.usesBitmap) {
+                        navBitmap?.let { canvas.drawBitmap(it, 0f, 0f, backdropPaint) }
+                    } else {
+                        canvas.drawRenderNode(navNode)
+                    }
                     canvas.restore()
                 }
             }
@@ -189,8 +213,12 @@ internal class CanvasRenderPipeline(
         hidden: Set<Long>,
     ) {
         if (canvas.isHardwareAccelerated) {
-            ensureSceneNodeRecorded(camera, viewW, viewH, document, paperTone, paperPattern, hidden)
-            canvas.drawRenderNode(sceneNode)
+            val useBitmap = ensureSceneRecorded(camera, viewW, viewH, document, paperTone, paperPattern, hidden)
+            if (useBitmap) {
+                sceneBitmap?.let { canvas.drawBitmap(it, 0f, 0f, null) }
+            } else {
+                canvas.drawRenderNode(sceneNode)
+            }
         } else {
             renderer.drawScene(canvas, camera, viewW, viewH, document, paperTone, paperPattern, hidden)
         }
@@ -206,9 +234,18 @@ internal class CanvasRenderPipeline(
     ): NavBackdrop.Ready? {
         val needWorld = NavBackdropPolicy.intersect(vis, totalBounds) ?: return null
         val docHash = System.identityHashCode(document)
+        val useBitmap = document.objects.any { it is FillObject }
         val existing = navBackdrop as? NavBackdrop.Ready
+        val backingReady = if (useBitmap) {
+            val b = navBitmap
+            b != null && !b.isRecycled && existing != null &&
+                b.width == existing.spec.texW && b.height == existing.spec.texH
+        } else {
+            navNode.hasDisplayList()
+        }
         if (existing != null &&
-            navNode.hasDisplayList() &&
+            backingReady &&
+            existing.usesBitmap == useBitmap &&
             existing.docHash == docHash &&
             existing.docRev == document.revision &&
             NavBackdropPolicy.covers(existing.spec, camera.scale, needWorld)
@@ -217,19 +254,28 @@ internal class CanvasRenderPipeline(
         }
 
         val spec = NavBackdropPolicy.computeCapture(camera.scale, totalBounds, vis) ?: return null
-        navNode.setPosition(0, 0, spec.texW, spec.texH)
-        navNode.setUseCompositingLayer(true, null)
-        val rec = navNode.beginRecording(spec.texW, spec.texH)
-        try {
+        if (useBitmap) {
+            navNode.discardDisplayList()
+            val bmp = obtainBitmap(navBitmap, spec.texW, spec.texH).also { navBitmap = it }
+            val rec = Canvas(bmp)
             renderer.drawScene(rec, spec.captureCam, spec.texW, spec.texH, document, paperTone, paperPattern)
-        } finally {
-            navNode.endRecording()
+        } else {
+            navBitmap?.recycle()
+            navBitmap = null
+            navNode.setPosition(0, 0, spec.texW, spec.texH)
+            navNode.setUseCompositingLayer(true, null)
+            val rec = navNode.beginRecording(spec.texW, spec.texH)
+            try {
+                renderer.drawScene(rec, spec.captureCam, spec.texW, spec.texH, document, paperTone, paperPattern)
+            } finally {
+                navNode.endRecording()
+            }
         }
-        return NavBackdrop.Ready(spec = spec, docHash = docHash, docRev = document.revision)
+        return NavBackdrop.Ready(spec = spec, docHash = docHash, docRev = document.revision, usesBitmap = useBitmap)
             .also { navBackdrop = it }
     }
 
-    private fun ensureSceneNodeRecorded(
+    private fun ensureSceneRecorded(
         camera: Camera,
         viewW: Int,
         viewH: Int,
@@ -237,28 +283,62 @@ internal class CanvasRenderPipeline(
         paperTone: PaperTone,
         paperPattern: PaperPattern,
         hidden: Set<Long>,
-    ) {
+    ): Boolean {
         val docHash = System.identityHashCode(document)
-        val valid = sceneNodeCache as? SceneNodeCache.Valid
+        val useBitmap = document.objects.any { it is FillObject }
+        val valid = sceneCache as? SceneCache.Valid
+        val backingReady = if (useBitmap) {
+            val b = sceneBitmap
+            b != null && !b.isRecycled && b.width == viewW && b.height == viewH
+        } else {
+            sceneNode.hasDisplayList()
+        }
         val isUpToDate = valid != null &&
-            sceneNode.hasDisplayList() &&
+            backingReady &&
+            valid.usesBitmap == useBitmap &&
             valid.docHash == docHash &&
             valid.revision == document.revision &&
+            valid.width == viewW &&
+            valid.height == viewH &&
             valid.hiddenIds == hidden
-        if (isUpToDate) return
-        sceneNode.setPosition(0, 0, viewW, viewH)
-        sceneNode.setUseCompositingLayer(viewW <= 4096 && viewH <= 4096, null)
-        val rec = sceneNode.beginRecording(viewW, viewH)
-        try {
+        if (isUpToDate) return useBitmap
+
+        if (useBitmap) {
+            // Discard any stale RenderNode DisplayList so HWUI immediately releases references
+            // to individual FillObject masks and only ever caches this single ~18 MB texture.
+            sceneNode.discardDisplayList()
+            val bmp = obtainBitmap(sceneBitmap, viewW, viewH).also { sceneBitmap = it }
+            val rec = Canvas(bmp)
             renderer.drawScene(rec, camera, viewW, viewH, document, paperTone, paperPattern, hidden)
-        } finally {
-            sceneNode.endRecording()
+        } else {
+            sceneBitmap?.recycle()
+            sceneBitmap = null
+            sceneNode.setPosition(0, 0, viewW, viewH)
+            sceneNode.setUseCompositingLayer(viewW <= 4096 && viewH <= 4096, null)
+            val rec = sceneNode.beginRecording(viewW, viewH)
+            try {
+                renderer.drawScene(rec, camera, viewW, viewH, document, paperTone, paperPattern, hidden)
+            } finally {
+                sceneNode.endRecording()
+            }
         }
-        sceneNodeCache = SceneNodeCache.Valid(
+        sceneCache = SceneCache.Valid(
             docHash = docHash,
             revision = document.revision,
             hiddenIds = if (hidden.isEmpty()) emptySet() else hidden.toSet(),
+            width = viewW,
+            height = viewH,
+            usesBitmap = useBitmap,
         )
+        return useBitmap
+    }
+
+    private fun obtainBitmap(existing: Bitmap?, w: Int, h: Int): Bitmap {
+        if (existing != null && !existing.isRecycled && existing.width == w && existing.height == h) {
+            return existing
+        }
+        existing?.recycle()
+        return Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888)
     }
 
     private fun mergeDirty(bounds: WorldBounds?, camera: Camera, viewW: Int, viewH: Int) {

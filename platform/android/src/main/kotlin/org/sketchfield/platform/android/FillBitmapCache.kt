@@ -60,6 +60,6 @@ internal class FillBitmapCache(
     }
 
     companion object {
-        const val MAX_FILL_CACHE_BYTES = 24L * 1024L * 1024L
+        const val MAX_FILL_CACHE_BYTES = 96L * 1024L * 1024L
     }
 }

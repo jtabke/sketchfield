@@ -141,8 +141,10 @@ class BooxTouchHelperBridge : FastInkBridge {
             HiddenApiBypass.addHiddenApiExemptions("")
             RxManager.Builder.initAppContext(host.context.applicationContext)
             pressureMax = EpdController.getMaxTouchPressure().takeIf { it.isFinite() && it > 0f } ?: 4096f
-            // Prevent jarring full-screen GC flashes when popovers, IME, or export sheets open.
+            // Prevent jarring full-screen GC flashes when popovers, IME, or export sheets open,
+            // and keep the GPU canvas View on fast BSR ANIMATION_QUALITY (~6 ms) instead of ~300 ms Regal.
             runCatching { EpdController.useGCForNewSurface(false) }
+            epd.configureFastUiChrome(host)
         } catch (e: Throwable) {
             Log.w(TAG, "BOOX init unavailable; using portable path", e)
             rawInkState = RawInkState.Unavailable
@@ -244,7 +246,7 @@ class BooxTouchHelperBridge : FastInkBridge {
     }
 
     override fun onWysiwygContactChanged(active: Boolean, target: View) {
-        epd.onWysiwygContactChanged(active)
+        epd.onWysiwygContactChanged(active, target)
     }
 
     override fun onWysiwygFramePosted(host: View, signal: FastInkBridge.FrameSignal) {

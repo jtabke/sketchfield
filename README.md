@@ -28,6 +28,14 @@ Sketchfield (launcher label **Sketch**) is a local-first, two-dimensional infini
 | **Precision vector drafting** | 5 product-sketching brushes, analytical **Partial-Line** & **Whole-Stroke** vector erasing, async **Flood Fill**, live hold-to-snap shapes, draggable **Floating Ruler**, and **4-Way Symmetry**. |
 | **Private & local-first** | One SQLite WAL database per sketch, nested folders, crisp **PNG** and vector **SVG** export, zero accounts, zero telemetry, Apache-2.0 licensed. |
 
+## Studio screenshots
+
+*Captured directly on a BOOX Note Air 3 C using the disposable in-memory `./scripts/capture-screenshots` showcase fixture:*
+
+| Infinite Canvas & Drafting Grid | Anchored Brush & Kaleido 3 Palette | Partial-Line Eraser & 1:1 Preview |
+| :---: | :---: | :---: |
+| <img src="docs/screenshots/studio-canvas.png" alt="Sketchfield studio canvas with dot grid and product sketch" width="280" /> | <img src="docs/screenshots/brush-popover.png" alt="Anchored Brush Size and Kaleido 3 Color popover" width="280" /> | <img src="docs/screenshots/eraser-popover.png" alt="Anchored Partial-Line and Whole-Stroke Eraser popover with 1:1 live size preview" width="280" /> |
+
 ## Highlights
 
 - **Direct-GPU infinite canvas & E Ink frame pacing:** Smooth two-finger pan, pinch-zoom (10%–1200%), and free rotation with live 90° snap (optional rotation lock). Strokes compile once to origin-relative world-space paths rendered under the GPU camera matrix, backed by single-texture `sceneBitmap` / `navBitmap` compositing for fill-heavy scenes (`CanvasRenderPipeline` + `BackdropCachePlanner`), O(1) live stroke append, ~30 Hz EPD pacing, and clean post-swap anti-ghost settles.
@@ -101,10 +109,12 @@ adb shell am start -n org.sketchfield.prototype.editor/org.sketchfield.app.Studi
 ```sh
 ./scripts/verify-boox-app --build
 ./scripts/bench-boox-heavy
+./scripts/capture-screenshots
 ```
 
 - `verify-boox-app --build` builds `-PbooxApp=true :app:assembleDebug`, installs in place with `adb install -r`, runs rail-tap and stroke stress checks, asserts UI + RenderThread frame-time budgets via `dumpsys gfxinfo`, and verifies zero runtime errors.
 - `bench-boox-heavy` launches a disposable in-memory 2-layer / 48-fill / 200-stroke scene (never touching user notebooks) and benchmarks 9 real-world scenarios including 4-way Pencil/Marker/Eraser, Partial-Line split + Undo, Fill + Undo, and rotated zoom/pan frame budgets.
+- `capture-screenshots` launches the disposable in-memory `DemoShowcaseFixture` (zero SQLite writes — never touches or pollutes user notebooks) and regenerates `docs/screenshots/` and Fastlane store screenshots cleanly.
 
 ### Run the full portable CI check
 

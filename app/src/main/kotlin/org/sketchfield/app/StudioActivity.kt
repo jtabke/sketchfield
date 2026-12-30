@@ -252,10 +252,10 @@ class StudioActivity : Activity() {
 
         applyInitialState()
         val isDebuggable = (applicationInfo.flags and ApplicationInfo.FLAG_DEBUGGABLE) != 0
-        if (isDebuggable && intent.getBooleanExtra(EXTRA_BENCH_HEAVY, false)) {
-            openBenchHeavyFixture()
-        } else {
-            openLastOrCreateNotebook()
+        when {
+            isDebuggable && intent.getBooleanExtra(EXTRA_BENCH_HEAVY, false) -> openBenchHeavyFixture()
+            isDebuggable && intent.getBooleanExtra(EXTRA_DEMO_SHOWCASE, false) -> openDemoShowcaseFixture()
+            else -> openLastOrCreateNotebook()
         }
     }
 
@@ -652,6 +652,26 @@ class StudioActivity : Activity() {
         }.onFailure { Toast.makeText(this, "SVG export failed", Toast.LENGTH_SHORT).show() }
     }
 
+    private fun openDemoShowcaseFixture() {
+        currentNotebook = null
+        titleButton.text = "Camera Concept"
+        folderSubLabel.visibility = View.GONE
+        canvasView.paperPattern = PaperPattern.DOTS
+        canvasView.document = DemoShowcaseFixture.buildDocument()
+        canvasView.toolState = canvasView.toolState.copy(
+            brush = ProductBrush.CONTOUR,
+            color = PaletteColor.BLACK,
+            eraserMode = false,
+            eraserStyle = EraserStyle.PARTIAL,
+        )
+        canvasView.setSymmetryMode(SymmetryGuide.Mode.OFF)
+        canvasView.fitToContent()
+        canvasView.post { canvasView.fitToContent() }
+        syncHeaderButtons()
+        syncRailVisuals()
+        registerBenchCommandReceiver()
+    }
+
     private fun openBenchHeavyFixture() {
         currentNotebook = null
         titleButton.text = "[Bench Heavy]"
@@ -704,6 +724,25 @@ class StudioActivity : Activity() {
                             syncRailVisuals()
                         }
                     }
+                    "symmetry" -> {
+                        val mode = when (arg) {
+                            "quad" -> SymmetryGuide.Mode.QUADRANT
+                            "vertical" -> SymmetryGuide.Mode.VERTICAL
+                            "horizontal" -> SymmetryGuide.Mode.HORIZONTAL
+                            else -> SymmetryGuide.Mode.OFF
+                        }
+                        canvasView.setSymmetryMode(mode)
+                        canvasView.recenterSymmetry()
+                    }
+                    "overlay" -> when (arg) {
+                        "brush" -> showBrushTuneOverlay(anchorView = brushButtons[canvasView.toolState.brush])
+                        "eraser" -> {
+                            setEditorMode(EditorMode.ERASER)
+                            showEraserTuneOverlay(anchorView = eraserBtn)
+                        }
+                        "layers" -> showLayersOverlay()
+                        "dismiss" -> overlayHost.dismiss()
+                    }
                 }
             }
         }
@@ -748,6 +787,7 @@ class StudioActivity : Activity() {
         internal const val REQ_EXPORT_PNG = 101
         internal const val REQ_EXPORT_SVG = 102
         internal const val EXTRA_BENCH_HEAVY = "sketchfield.bench_heavy"
+        internal const val EXTRA_DEMO_SHOWCASE = "sketchfield.demo_showcase"
         internal const val ACTION_BENCH_CMD = "org.sketchfield.BENCH_CMD"
     }
 }

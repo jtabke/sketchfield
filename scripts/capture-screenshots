@@ -1,0 +1,90 @@
+#!/usr/bin/env bash
+# Capture clean, sanitized v2 studio screenshots on a USB-connected Android/BOOX tablet.
+# Always launches StudioActivity with the disposable in-memory `sketchfield.demo_showcase`
+# fixture (`currentNotebook = null`) so user notebooks and folders are NEVER opened or modified.
+#
+# Usage:
+#   ./scripts/capture-screenshots [--build] [--width 960]
+
+set -euo pipefail
+
+PKG="org.sketchfield.prototype.editor"
+ACT="org.sketchfield.app.StudioActivity"
+BUILD=false
+WIDTH=960
+
+while [[ $# -gt 0 ]]; do
+  case "$1" in
+    --build) BUILD=true; shift ;;
+    --width) WIDTH="$2"; shift 2 ;;
+    *) echo "Usage: $0 [--build] [--width 960]" >&2; exit 2 ;;
+  esac
+done
+
+if ! adb get-state >/dev/null 2>&1; then
+  echo "ERROR: No ADB device connected." >&2
+  exit 1
+fi
+
+if [[ "$BUILD" == "true" ]]; then
+  echo "[build] Building BOOX debug APK..."
+  ./scripts/lab-build -PbooxApp=true :app:assembleDebug >/dev/null
+  echo "[install] Installing in-place (preserving user notebooks)..."
+  adb install -r app/build/outputs/apk/debug/app-debug.apk >/dev/null
+fi
+
+mkdir -p docs/screenshots fastlane/metadata/android/en-US/images/tenInchScreenshots
+TMPDIR="$(mktemp -d)"
+trap 'rm -rf "$TMPDIR"; adb shell am force-stop "$PKG" >/dev/null 2>&1 || true' EXIT
+
+bench_cmd() {
+  local cmd="$1"
+  local arg="${2:-}"
+  if [[ -n "$arg" ]]; then
+    adb shell am broadcast -a org.sketchfield.BENCH_CMD -p "$PKG" --es cmd "$cmd" --es arg "$arg" >/dev/null
+  else
+    adb shell am broadcast -a org.sketchfield.BENCH_CMD -p "$PKG" --es cmd "$cmd" >/dev/null
+  fi
+}
+
+snap() {
+  local out="$1"
+  local raw="$TMPDIR/raw.png"
+  adb exec-out screencap -p > "$raw"
+  if command -v ffmpeg >/dev/null 2>&1; then
+    ffmpeg -y -loglevel error -i "$raw" -vf "scale=${WIDTH}:-1:flags=lanczos" "$out"
+  else
+    cp "$raw" "$out"
+  fi
+  echo "  saved $out ($(du -h "$out" | cut -f1))"
+}
+
+echo "[1/4] Launching disposable DemoShowcaseFixture (zero SQLite writes)..."
+adb shell input keyevent KEYCODE_WAKEUP >/dev/null 2>&1 || true
+adb shell am force-stop "$PKG"
+sleep 0.4
+adb shell am start -W -n "${PKG}/${ACT}" --ez sketchfield.demo_showcase true >/dev/null
+sleep 1.6
+
+echo "[2/4] Capturing studio-canvas.png..."
+snap docs/screenshots/studio-canvas.png
+
+echo "[3/4] Capturing brush-popover.png..."
+bench_cmd overlay brush
+sleep 0.7
+snap docs/screenshots/brush-popover.png
+
+echo "[4/4] Capturing eraser-popover.png..."
+bench_cmd overlay dismiss
+sleep 0.3
+bench_cmd overlay eraser
+sleep 0.7
+snap docs/screenshots/eraser-popover.png
+
+# Keep Fastlane tenInchScreenshots in sync with docs/screenshots
+rm -f fastlane/metadata/android/en-US/images/tenInchScreenshots/*.png
+cp docs/screenshots/studio-canvas.png fastlane/metadata/android/en-US/images/tenInchScreenshots/1.png
+cp docs/screenshots/brush-popover.png fastlane/metadata/android/en-US/images/tenInchScreenshots/2.png
+cp docs/screenshots/eraser-popover.png fastlane/metadata/android/en-US/images/tenInchScreenshots/3.png
+
+echo "Done! Clean v2 screenshots written to docs/screenshots/ and fastlane/.../tenInchScreenshots/."

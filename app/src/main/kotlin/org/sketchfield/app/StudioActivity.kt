@@ -33,6 +33,7 @@ import org.sketchfield.v2.ink.PaletteColor
 import org.sketchfield.v2.ink.PressureFeel
 import org.sketchfield.v2.ink.ProductBrush
 import org.sketchfield.v2.ink.StylusProfile
+import org.sketchfield.v2.tools.EraserStyle
 import org.sketchfield.v2.tools.SymmetryGuide
 import org.sketchfield.v2.tools.ToolState
 
@@ -392,6 +393,8 @@ class StudioActivity : Activity() {
         val feel = PressureFeel.decode(prefs.getInt("pressure_feel", PressureFeel.BALANCED.wire))
         val tone = PaperTone.decode(prefs.getInt("paper_tone", PaperTone.WHITE.wire))
         val pattern = PaperPattern.decode(prefs.getInt("paper_pattern", PaperPattern.NONE.wire))
+        val eraserStyle = EraserStyle.decode(prefs.getInt("eraser_style", EraserStyle.PARTIAL.wire))
+        val eraserRadiusPx = prefs.getFloat("eraser_radius_px", 18f).coerceIn(6f, 64f)
         canvasView.paperPattern = pattern
         canvasView.toolState = ToolState(
             brush = brush,
@@ -401,6 +404,8 @@ class StudioActivity : Activity() {
             flow = 1.0f,
             pressureFeel = feel,
             stylusProfile = stylusProfile,
+            eraserStyle = eraserStyle,
+            eraserRadiusPx = eraserRadiusPx,
             paperTone = tone,
         )
         syncRailVisuals()

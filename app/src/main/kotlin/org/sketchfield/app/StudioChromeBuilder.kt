@@ -178,7 +178,13 @@ internal object StudioChromeBuilder {
                 topMargin = dp(4); bottomMargin = dp(4)
             })
 
-            eraserBtn = iconActionButton(R.drawable.ic_eraser, "Eraser") { toggleEditorMode(EditorMode.ERASER) }
+            eraserBtn = iconActionButton(R.drawable.ic_eraser, "Eraser") {
+                if (canvasView.mode == EditorMode.ERASER) {
+                    showEraserTuneOverlay()
+                } else {
+                    setEditorMode(EditorMode.ERASER)
+                }
+            }
             lassoBtn = iconActionButton(R.drawable.ic_lasso, "Lasso select") { toggleEditorMode(EditorMode.LASSO) }
             shapeBtn = iconActionButton(R.drawable.ic_line, "Shapes") {
                 if (canvasView.mode == EditorMode.SHAPE) {

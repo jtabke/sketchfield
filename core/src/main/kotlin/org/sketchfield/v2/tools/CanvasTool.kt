@@ -3,6 +3,7 @@ package org.sketchfield.v2.tools
 import kotlin.math.hypot
 import org.sketchfield.v2.canvas.Camera
 import org.sketchfield.v2.canvas.PaperTone
+import org.sketchfield.v2.document.CanvasObject
 import org.sketchfield.v2.document.FillObject
 import org.sketchfield.v2.document.SceneDocument
 import org.sketchfield.v2.document.StrokeObject
@@ -14,6 +15,17 @@ import org.sketchfield.v2.ink.PressureFeel
 import org.sketchfield.v2.ink.ProductBrush
 import org.sketchfield.v2.ink.StylusProfile
 
+/** Eraser behavior: whole-stroke deletion or analytical partial-line splitting. */
+enum class EraserStyle(val wire: Int, val label: String) {
+    STROKE(0, "Stroke"),
+    PARTIAL(1, "Partial"),
+    ;
+
+    companion object {
+        fun decode(wire: Int): EraserStyle = entries.firstOrNull { it.wire == wire } ?: PARTIAL
+    }
+}
+
 /** Active tool configuration shared by UI, CanvasTool implementations, and BOOX raw ink adapter. */
 data class ToolState(
     val brush: ProductBrush = ProductBrush.PENCIL,
@@ -24,7 +36,8 @@ data class ToolState(
     val pressureFeel: PressureFeel = PressureFeel.BALANCED,
     val stylusProfile: StylusProfile = StylusProfile.DEFAULT,
     val eraserMode: Boolean = false,
-    val eraserRadiusPx: Float = 14f,
+    val eraserStyle: EraserStyle = EraserStyle.STROKE,
+    val eraserRadiusPx: Float = 16f,
     val paperTone: PaperTone = PaperTone.WHITE,
 )
 
@@ -141,10 +154,12 @@ class EraserTool : CanvasTool {
     sealed interface State {
         data object Idle : State
         class Sweeping(
+            val style: EraserStyle,
             val worldRadius: Double,
             var lastX: Double,
             var lastY: Double,
             val markedIds: LinkedHashSet<Long> = LinkedHashSet(),
+            val partialSurvivors: LinkedHashMap<Long, List<StrokeObject>> = LinkedHashMap(),
         ) : State
     }
 
@@ -153,6 +168,23 @@ class EraserTool : CanvasTool {
 
     override val active: Boolean get() = state is State.Sweeping
     val pendingRemovedIds: Set<Long> get() = (state as? State.Sweeping)?.markedIds ?: emptySet()
+
+    /** Surviving split sub-strokes to render live over hidden original strokes during a partial sweep. */
+    val partialPreviewStrokes: List<StrokeObject>
+        get() {
+            val sweeping = state as? State.Sweeping ?: return emptyList()
+            if (sweeping.partialSurvivors.isEmpty()) return emptyList()
+            val out = ArrayList<StrokeObject>()
+            for (list in sweeping.partialSurvivors.values) out.addAll(list)
+            return out
+        }
+
+    /** Current world-space eraser cursor `(wx, wy, worldRadius)` while sweeping, or `null` when idle. */
+    val activeCursorWorld: Triple<Double, Double, Double>?
+        get() {
+            val s = state as? State.Sweeping ?: return null
+            return Triple(s.lastX, s.lastY, s.worldRadius)
+        }
 
     override fun onDown(point: InputPoint, state: ToolState, camera: Camera, document: SceneDocument): WorldBounds? =
         onDown(point, state, camera, document, symmetry = null)
@@ -166,7 +198,8 @@ class EraserTool : CanvasTool {
     ): WorldBounds? {
         if (!document.canEditActive) return null
         val sweeping = State.Sweeping(
-            worldRadius = state.eraserRadiusPx / camera.scale.coerceAtLeast(0.1),
+            style = state.eraserStyle,
+            worldRadius = (state.eraserRadiusPx / camera.scale.coerceAtLeast(0.05)).coerceAtLeast(2.0),
             lastX = point.x,
             lastY = point.y,
         )
@@ -188,7 +221,7 @@ class EraserTool : CanvasTool {
         val prevX = sweeping.lastX; val prevY = sweeping.lastY
         sweeping.lastX = point.x; sweeping.lastY = point.y
         val dist = hypot(point.x - prevX, point.y - prevY)
-        val step = (sweeping.worldRadius * 0.6).coerceAtLeast(1.0)
+        val step = (sweeping.worldRadius * 0.5).coerceAtLeast(1.0)
         val steps = (dist / step).toInt().coerceIn(1, 32)
         var damage: WorldBounds? = null
         for (i in 1..steps) {
@@ -212,8 +245,17 @@ class EraserTool : CanvasTool {
         val sweeping = this.state as? State.Sweeping ?: return null
         if (point != null) onMove(point, state, camera, document, symmetry)
         val toDelete = sweeping.markedIds.toSet()
+        val survivors = HashMap(sweeping.partialSurvivors)
         this.state = State.Idle
-        return if (document.removeObjects(toDelete)) document.lastDamageBounds else null
+        if (toDelete.isEmpty()) return null
+        if (sweeping.style == EraserStyle.STROKE || survivors.isEmpty()) {
+            return if (document.removeObjects(toDelete)) document.lastDamageBounds else null
+        }
+        val replacements = LinkedHashMap<Long, List<CanvasObject>>(toDelete.size)
+        for (id in toDelete) {
+            replacements[id] = survivors[id] ?: emptyList()
+        }
+        return if (document.replaceObjects(replacements)) document.lastDamageBounds else null
     }
 
     override fun onCancel(): WorldBounds? {
@@ -242,16 +284,59 @@ class EraserTool : CanvasTool {
         val r = sweeping.worldRadius
         val probe = WorldBounds(wx - r, wy - r, wx + r, wy + r)
         var damage: WorldBounds? = null
+
+        // In Partial mode, also re-split any already-partially-erased strokes if swept again.
+        if (sweeping.style == EraserStyle.PARTIAL && sweeping.partialSurvivors.isNotEmpty()) {
+            val keys = sweeping.partialSurvivors.keys.toList()
+            for (origId in keys) {
+                val curPieces = sweeping.partialSurvivors[origId] ?: continue
+                if (curPieces.isEmpty()) continue
+                var piecesChanged = false
+                val nextPieces = ArrayList<StrokeObject>(curPieces.size + 1)
+                for (piece in curPieces) {
+                    if (!piece.bounds.intersects(probe)) {
+                        nextPieces.add(piece)
+                        continue
+                    }
+                    val split = StrokeSplitter.eraseCircle(piece.samples, wx, wy, r)
+                    if (split == null) {
+                        nextPieces.add(piece)
+                    } else {
+                        piecesChanged = true
+                        damage = damage?.union(piece.bounds) ?: piece.bounds
+                        for (sub in split) {
+                            nextPieces.add(StrokeObject(piece.id, piece.layerId, piece.brush, piece.color, piece.widthScale, sub))
+                        }
+                    }
+                }
+                if (piecesChanged) {
+                    sweeping.partialSurvivors[origId] = nextPieces
+                }
+            }
+        }
+
         for (obj in document.queryBounds(probe)) {
             if (obj.layerId != activeLayerId || obj.id in sweeping.markedIds) continue
-            val hit = when (obj) {
-                is StrokeObject -> obj.hitTest(wx, wy, r)
-                is FillObject -> obj.hitTest(wx, wy)
-                else -> obj.bounds.intersects(wx - r, wy - r, wx + r, wy + r)
-            }
-            if (hit) {
-                sweeping.markedIds.add(obj.id)
-                damage = damage?.union(obj.bounds) ?: obj.bounds
+            when {
+                sweeping.style == EraserStyle.PARTIAL && obj is StrokeObject -> {
+                    val split = StrokeSplitter.eraseCircle(obj.samples, wx, wy, r) ?: continue
+                    sweeping.markedIds.add(obj.id)
+                    sweeping.partialSurvivors[obj.id] = split.map { sub ->
+                        StrokeObject(obj.id, obj.layerId, obj.brush, obj.color, obj.widthScale, sub)
+                    }
+                    damage = damage?.union(obj.bounds) ?: obj.bounds
+                }
+                else -> {
+                    val hit = when (obj) {
+                        is StrokeObject -> obj.hitTest(wx, wy, r)
+                        is FillObject -> obj.hitTest(wx, wy)
+                        else -> obj.bounds.intersects(wx - r, wy - r, wx + r, wy + r)
+                    }
+                    if (hit) {
+                        sweeping.markedIds.add(obj.id)
+                        damage = damage?.union(obj.bounds) ?: obj.bounds
+                    }
+                }
             }
         }
         return damage

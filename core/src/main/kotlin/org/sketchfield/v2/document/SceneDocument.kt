@@ -554,6 +554,39 @@ class SceneDocument(
         return true
     }
 
+    /**
+     * Atomically replace each object ID in [replacements] with 0..K replacement objects at its
+     * exact z-order position (preserving layer stacking and supporting single-step Undo/Redo).
+     * Used by partial line erasing to split strokes in-place without reordering z-index.
+     */
+    fun replaceObjects(replacements: Map<Long, List<CanvasObject>>): Boolean {
+        if (replacements.isEmpty()) return false
+        val lockedLayers = layerList.filter { it.locked }.mapTo(hashSetOf()) { it.id }
+        var changed = false
+        var damage: WorldBounds? = null
+        val next = ArrayList<CanvasObject>(mutableObjects.size + 8)
+        for (obj in mutableObjects) {
+            val rep = replacements[obj.id]
+            if (rep != null && obj.layerId !in lockedLayers) {
+                changed = true
+                damage = damage?.union(obj.bounds) ?: obj.bounds
+                for (child in rep) {
+                    val assigned = child.withId(nextId++)
+                    next.add(assigned)
+                    damage = damage?.union(assigned.bounds) ?: assigned.bounds
+                }
+            } else {
+                next.add(obj)
+            }
+        }
+        if (!changed) return false
+        pushUndo(UndoDelta.FullState(layerList, activeLayerId, ArrayList(mutableObjects), damage))
+        mutableObjects.clear()
+        mutableObjects.addAll(next)
+        bump(damage)
+        return true
+    }
+
     fun clearLayer(layerId: Long): Boolean {
         val target = layerList.firstOrNull { it.id == layerId } ?: return false
         if (target.locked) return false

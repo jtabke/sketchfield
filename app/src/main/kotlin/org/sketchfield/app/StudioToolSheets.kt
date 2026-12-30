@@ -21,6 +21,7 @@ import kotlin.math.roundToInt
 import org.sketchfield.v2.ink.PaletteColor
 import org.sketchfield.v2.ink.PressureFeel
 import org.sketchfield.v2.ink.StylusProfile
+import org.sketchfield.v2.tools.EraserStyle
 import org.sketchfield.v2.tools.ShapeKind
 
 /**
@@ -149,6 +150,83 @@ internal fun StudioActivity.showBrushTuneOverlay() {
         box,
         gravity = grav,
         maxWidthDp = 320,
+        marginStartDp = if (railOnRight) 12 else 66,
+        marginEndDp = if (railOnRight) 66 else 12,
+    )
+}
+
+internal fun StudioActivity.showEraserTuneOverlay() {
+    val box = einkSheetColumn()
+    var curStyle = canvasView.toolState.eraserStyle
+    var curRadius = canvasView.toolState.eraserRadiusPx.coerceIn(6f, 64f)
+
+    box.addView(sheetTitle("Eraser"))
+    box.addView(sectionHint("Mode"))
+    val modeRow = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
+    val modeBtns = ArrayList<TextView>(2)
+    fun refreshModeUi() {
+        modeBtns.forEachIndexed { i, b ->
+            val active = (i == 0 && curStyle == EraserStyle.PARTIAL) || (i == 1 && curStyle == EraserStyle.STROKE)
+            b.background = einkCardPill(selected = active)
+            b.setTextColor(getColor(if (active) R.color.editor_paper else R.color.editor_ink))
+        }
+    }
+    for ((idx, style) in listOf(EraserStyle.PARTIAL, EraserStyle.STROKE).withIndex()) {
+        val btn = chipButton(style.label) {
+            curStyle = style
+            canvasView.toolState = canvasView.toolState.copy(eraserStyle = style)
+            prefs.edit().putInt("eraser_style", style.wire).apply()
+            refreshModeUi()
+        }
+        modeBtns.add(btn)
+        modeRow.addView(btn, LinearLayout.LayoutParams(0, dp(38), 1f).apply { if (idx > 0) marginStart = dp(6) })
+    }
+    refreshModeUi()
+    box.addView(modeRow, LinearLayout.LayoutParams(-1, -2).apply { bottomMargin = dp(10) })
+
+    val sizeLabel = sectionHint("Size: ${curRadius.roundToInt()} px")
+    box.addView(sizeLabel)
+    val presets = listOf("S" to 10f, "M" to 18f, "L" to 30f, "XL" to 48f)
+    lateinit var slider: SeekBar
+    val presetBtns = ArrayList<TextView>(presets.size)
+    fun refreshSizeUi() {
+        sizeLabel.text = "Size: ${curRadius.roundToInt()} px"
+        presetBtns.forEachIndexed { idx, b ->
+            val active = abs(curRadius - presets[idx].second) <= 3f
+            b.background = einkCardPill(selected = active)
+            b.setTextColor(getColor(if (active) R.color.editor_paper else R.color.editor_ink))
+        }
+    }
+    val presetRow = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
+    presets.forEachIndexed { idx, (label, rPx) ->
+        val btn = chipButton(label) {
+            curRadius = rPx
+            slider.progress = (curRadius - 6f).roundToInt().coerceIn(0, 58)
+            canvasView.toolState = canvasView.toolState.copy(eraserRadiusPx = curRadius)
+            prefs.edit().putFloat("eraser_radius_px", curRadius).apply()
+            refreshSizeUi()
+        }
+        presetBtns.add(btn)
+        presetRow.addView(btn, LinearLayout.LayoutParams(0, dp(34), 1f).apply { if (idx > 0) marginStart = dp(5) })
+    }
+    box.addView(presetRow, LinearLayout.LayoutParams(-1, -2).apply { bottomMargin = dp(6) })
+
+    slider = einkSlider(max = 58, progress = (curRadius - 6f).roundToInt().coerceIn(0, 58)) { v, fromUser ->
+        curRadius = (6 + v).toFloat()
+        refreshSizeUi()
+        if (fromUser) {
+            canvasView.toolState = canvasView.toolState.copy(eraserRadiusPx = curRadius)
+            prefs.edit().putFloat("eraser_radius_px", curRadius).apply()
+        }
+    }
+    box.addView(slider, LinearLayout.LayoutParams(-1, dp(40)))
+    refreshSizeUi()
+
+    val grav = (if (railOnRight) Gravity.END else Gravity.START) or Gravity.CENTER_VERTICAL
+    overlayHost.showCard(
+        box,
+        gravity = grav,
+        maxWidthDp = 300,
         marginStartDp = if (railOnRight) 12 else 66,
         marginEndDp = if (railOnRight) 66 else 12,
     )

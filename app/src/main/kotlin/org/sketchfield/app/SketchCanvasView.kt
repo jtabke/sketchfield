@@ -70,6 +70,10 @@ class SketchCanvasView(
     private val gestureEngine = CanvasGestureEngine()
     private val stylusController = StylusToolController()
     private val guidesOverlay = CanvasGuidesOverlay()
+    private val eraserCursorPaint = android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG).apply {
+        style = android.graphics.Paint.Style.STROKE
+        color = 0xFF333333.toInt()
+    }
 
     var mode: EditorMode = EditorMode.DRAW
         set(value) {
@@ -885,7 +889,26 @@ class SketchCanvasView(
             }
         }
 
-        // 4. Lasso trail
+        // 4. Live Partial Eraser surviving sub-strokes + eraser cursor ring
+        if (stylusController.eraserTool.active) {
+            for (piece in stylusController.eraserTool.partialPreviewStrokes) {
+                renderer.drawStroke(
+                    canvas, piece.samples, piece.brush, piece.color, piece.widthScale, camera, toolState.paperTone,
+                    fastLivePreview = true,
+                )
+            }
+            stylusController.eraserTool.activeCursorWorld?.let { (wx, wy, worldRadius) ->
+                val screenR = (worldRadius * camera.scale).toFloat().coerceAtLeast(4f)
+                eraserCursorPaint.strokeWidth = 1.5f * d
+                eraserCursorPaint.color = if (toolState.paperTone.invertBlackInk) 0xFFDDDDDD.toInt() else 0xFF333333.toInt()
+                val pts = if (symmetry.active) symmetry.mirrorPoints(wx, wy) else listOf(wx to wy)
+                for ((mx, my) in pts) {
+                    canvas.drawCircle(camera.screenX(mx, my), camera.screenY(mx, my), screenR, eraserCursorPaint)
+                }
+            }
+        }
+
+        // 5. Lasso trail
         val lasso = stylusController.gesture as? StylusGesture.LassoDraw
         if (lasso != null) {
             guidesOverlay.drawLassoTrail(canvas, lasso.poly, camera, d)

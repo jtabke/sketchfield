@@ -50,6 +50,7 @@ class OverlayHost(
         marginTopDp: Int = 56,
         marginEndDp: Int = 12,
         marginBottomDp: Int = 16,
+        anchorView: View? = null,
     ) {
         val prevState = state
         val accumulated = Rect()
@@ -96,13 +97,30 @@ class OverlayHost(
             addView(scroll, LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT))
         }
 
-        val lp = LayoutParams(maxW, LayoutParams.WRAP_CONTENT, gravity).apply {
-            setMargins(dp(marginStartDp), dp(marginTopDp), dp(marginEndDp), dp(marginBottomDp))
-        }
         card.measure(
             MeasureSpec.makeMeasureSpec(maxW, MeasureSpec.EXACTLY),
             MeasureSpec.makeMeasureSpec(maxH, MeasureSpec.AT_MOST),
         )
+        val cardH = card.measuredHeight.coerceAtMost(maxH)
+
+        var resolvedGravity = gravity
+        var topMarginPx = dp(marginTopDp)
+        if (anchorView != null && anchorView.isAttachedToWindow && anchorView.height > 0) {
+            val hostLoc = IntArray(2)
+            val anchorLoc = IntArray(2)
+            getLocationInWindow(hostLoc)
+            anchorView.getLocationInWindow(anchorLoc)
+            val anchorCenterY = (anchorLoc[1] - hostLoc[1]) + anchorView.height / 2
+            val hostH = if (height > 0) height else resources.displayMetrics.heightPixels
+            val minTop = dp(marginTopDp)
+            val maxTop = (hostH - cardH - dp(marginBottomDp)).coerceAtLeast(minTop)
+            topMarginPx = (anchorCenterY - cardH / 2).coerceIn(minTop, maxTop)
+            resolvedGravity = (gravity and Gravity.RELATIVE_HORIZONTAL_GRAVITY_MASK) or Gravity.TOP
+        }
+
+        val lp = LayoutParams(maxW, LayoutParams.WRAP_CONTENT, resolvedGravity).apply {
+            setMargins(dp(marginStartDp), topMarginPx, dp(marginEndDp), dp(marginBottomDp))
+        }
         if (card.measuredHeight > maxH) lp.height = maxH
 
         state = State.Showing(card = card, sessionBounds = accumulated)

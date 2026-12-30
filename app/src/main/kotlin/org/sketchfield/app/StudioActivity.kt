@@ -64,10 +64,10 @@ class StudioActivity : Activity() {
     private lateinit var undoBtn: ImageButton
     private lateinit var redoBtn: ImageButton
     private lateinit var layersBadge: TextView
-    private lateinit var brushButtons: Map<ProductBrush, ImageButton>
-    private lateinit var eraserBtn: ImageButton
+    internal lateinit var brushButtons: Map<ProductBrush, ImageButton>
+    internal lateinit var eraserBtn: ImageButton
     private lateinit var lassoBtn: ImageButton
-    private lateinit var shapeBtn: ImageButton
+    internal lateinit var shapeBtn: ImageButton
     private lateinit var textBtn: ImageButton
     private lateinit var fillBtn: ImageButton
     private lateinit var quickColorBtns: List<ImageButton>
@@ -416,7 +416,7 @@ class StudioActivity : Activity() {
     internal fun onBrushTapped(brush: ProductBrush) {
         val cur = canvasView.toolState
         if (canvasView.mode == EditorMode.DRAW && !cur.eraserMode && cur.brush == brush) {
-            showBrushTuneOverlay()
+            showBrushTuneOverlay(anchorView = brushButtons[brush])
             return
         }
         canvasView.mode = EditorMode.DRAW

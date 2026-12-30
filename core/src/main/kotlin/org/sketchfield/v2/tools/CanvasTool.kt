@@ -326,6 +326,10 @@ class EraserTool : CanvasTool {
                     }
                     damage = damage?.union(obj.bounds) ?: obj.bounds
                 }
+                sweeping.style == EraserStyle.PARTIAL && obj is FillObject -> {
+                    // Partial line eraser trims vector strokes without blowing away color fills underneath.
+                    continue
+                }
                 else -> {
                     val hit = when (obj) {
                         is StrokeObject -> obj.hitTest(wx, wy, r)

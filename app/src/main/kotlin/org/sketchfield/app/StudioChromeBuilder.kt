@@ -180,7 +180,7 @@ internal object StudioChromeBuilder {
 
             eraserBtn = iconActionButton(R.drawable.ic_eraser, "Eraser") {
                 if (canvasView.mode == EditorMode.ERASER) {
-                    showEraserTuneOverlay()
+                    showEraserTuneOverlay(anchorView = eraserBtn)
                 } else {
                     setEditorMode(EditorMode.ERASER)
                 }
@@ -188,7 +188,7 @@ internal object StudioChromeBuilder {
             lassoBtn = iconActionButton(R.drawable.ic_lasso, "Lasso select") { toggleEditorMode(EditorMode.LASSO) }
             shapeBtn = iconActionButton(R.drawable.ic_line, "Shapes") {
                 if (canvasView.mode == EditorMode.SHAPE) {
-                    showShapePickerOverlay()
+                    showShapePickerOverlay(anchorView = shapeBtn)
                 } else {
                     setEditorMode(EditorMode.SHAPE)
                 }
@@ -219,7 +219,7 @@ internal object StudioChromeBuilder {
                     setOnClickListener {
                         val cur = canvasView.toolState
                         if (canvasView.mode != EditorMode.ERASER && !cur.eraserMode && cur.color == color) {
-                            showBrushTuneOverlay()
+                            showBrushTuneOverlay(anchorView = this)
                         } else {
                             selectColor(color)
                         }

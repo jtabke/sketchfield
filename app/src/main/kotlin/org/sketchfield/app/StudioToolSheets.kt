@@ -32,7 +32,7 @@ import org.sketchfield.v2.tools.ShapeKind
  * - Stylus & Pressure calibration pad
  */
 
-internal fun StudioActivity.showBrushTuneOverlay() {
+internal fun StudioActivity.showBrushTuneOverlay(anchorView: View? = null) {
     val st = canvasView.toolState
     val brush = st.brush
     var curScale = st.widthScale
@@ -145,17 +145,18 @@ internal fun StudioActivity.showBrushTuneOverlay() {
         box.addView(row, LinearLayout.LayoutParams(-1, -2).apply { bottomMargin = dp(3) })
     }
 
-    val grav = (if (railOnRight) Gravity.END else Gravity.START) or Gravity.CENTER_VERTICAL
+    val grav = (if (railOnRight) Gravity.END else Gravity.START) or Gravity.TOP
     overlayHost.showCard(
         box,
         gravity = grav,
         maxWidthDp = 320,
         marginStartDp = if (railOnRight) 12 else 66,
         marginEndDp = if (railOnRight) 66 else 12,
+        anchorView = anchorView,
     )
 }
 
-internal fun StudioActivity.showEraserTuneOverlay() {
+internal fun StudioActivity.showEraserTuneOverlay(anchorView: View? = null) {
     val box = einkSheetColumn()
     var curStyle = canvasView.toolState.eraserStyle
     var curRadius = canvasView.toolState.eraserRadiusPx.coerceIn(6f, 64f)
@@ -167,8 +168,8 @@ internal fun StudioActivity.showEraserTuneOverlay() {
     fun refreshModeUi() {
         modeBtns.forEachIndexed { i, b ->
             val active = (i == 0 && curStyle == EraserStyle.PARTIAL) || (i == 1 && curStyle == EraserStyle.STROKE)
-            b.background = einkCardPill(selected = active)
-            b.setTextColor(getColor(if (active) R.color.editor_paper else R.color.editor_ink))
+            b.markActive(active)
+            b.typeface = if (active) Typeface.DEFAULT_BOLD else Typeface.DEFAULT
         }
     }
     for ((idx, style) in listOf(EraserStyle.PARTIAL, EraserStyle.STROKE).withIndex()) {
@@ -193,8 +194,8 @@ internal fun StudioActivity.showEraserTuneOverlay() {
         sizeLabel.text = "Size: ${curRadius.roundToInt()} px"
         presetBtns.forEachIndexed { idx, b ->
             val active = abs(curRadius - presets[idx].second) <= 3f
-            b.background = einkCardPill(selected = active)
-            b.setTextColor(getColor(if (active) R.color.editor_paper else R.color.editor_ink))
+            b.markActive(active)
+            b.typeface = if (active) Typeface.DEFAULT_BOLD else Typeface.DEFAULT
         }
     }
     val presetRow = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
@@ -222,17 +223,18 @@ internal fun StudioActivity.showEraserTuneOverlay() {
     box.addView(slider, LinearLayout.LayoutParams(-1, dp(40)))
     refreshSizeUi()
 
-    val grav = (if (railOnRight) Gravity.END else Gravity.START) or Gravity.CENTER_VERTICAL
+    val grav = (if (railOnRight) Gravity.END else Gravity.START) or Gravity.TOP
     overlayHost.showCard(
         box,
         gravity = grav,
         maxWidthDp = 300,
         marginStartDp = if (railOnRight) 12 else 66,
         marginEndDp = if (railOnRight) 66 else 12,
+        anchorView = anchorView,
     )
 }
 
-internal fun StudioActivity.showShapePickerOverlay() {
+internal fun StudioActivity.showShapePickerOverlay(anchorView: View? = null) {
     val box = einkSheetColumn()
     box.addView(sheetTitle("Shape Tool"))
     for (kind in ShapeKind.entries) {
@@ -246,16 +248,17 @@ internal fun StudioActivity.showShapePickerOverlay() {
     }
     box.addView(chipButton(if (canvasView.angleSnap) "15° Angle snap: ON" else "15° Angle snap: OFF") {
         canvasView.angleSnap = !canvasView.angleSnap
-        showShapePickerOverlay()
+        showShapePickerOverlay(anchorView = anchorView)
     }.apply { markActive(canvasView.angleSnap) }, LinearLayout.LayoutParams(-1, dp(40)).apply { topMargin = dp(4) })
 
-    val grav = (if (railOnRight) Gravity.END else Gravity.START) or Gravity.CENTER_VERTICAL
+    val grav = (if (railOnRight) Gravity.END else Gravity.START) or Gravity.TOP
     overlayHost.showCard(
         box,
         gravity = grav,
         maxWidthDp = 240,
         marginStartDp = if (railOnRight) 12 else 66,
         marginEndDp = if (railOnRight) 66 else 12,
+        anchorView = anchorView,
     )
 }
 

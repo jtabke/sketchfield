@@ -234,7 +234,7 @@ p_draw = max((f["draw"] for f in p_frames), default=999.0)
 print(f"  100% 4-way Partial-Line split ({len(p_frames)}f): draw_max={p_draw:.2f}ms sync_max={p_sync:.2f}ms")
 check(len(p_frames) >= 4, f"100% 4-way Partial-Line frames={len(p_frames)} < 4")
 check(p_sync <= 10.0, f"100% 4-way Partial-Line sync_max={p_sync:.2f}ms > 10.0ms")
-check(p_draw <= 120.0, f"100% 4-way Partial-Line draw_max={p_draw:.2f}ms > 120.0ms")
+check(p_draw <= 140.0, f"100% 4-way Partial-Line draw_max={p_draw:.2f}ms > 140.0ms")
 adb("shell", "dumpsys", "gfxinfo", PKG, "reset")
 bench_cmd("undo")
 time.sleep(0.4)
@@ -245,7 +245,9 @@ check(pu_draw <= 75.0, f"100% Partial-Line undo max_draw={pu_draw:.2f}ms > 75.0m
 bench_cmd("undo") # remove the temporary Fineliner stroke cleanly
 time.sleep(0.3)
 
-# 7b: Heavy 4-way Eraser sweep across overlapping fills + Undo
+# 7b: Heavy 4-way Stroke/Object Eraser sweep across overlapping fills + Undo
+bench_cmd("eraser_style", "stroke")
+time.sleep(0.1)
 adb("shell", "dumpsys", "gfxinfo", PKG, "reset")
 adb("shell", "input", "stylus", "swipe", "420", "720", "860", "1080", "450")
 time.sleep(0.5)

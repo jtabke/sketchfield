@@ -685,6 +685,10 @@ class StudioActivity : Activity() {
                         "lasso" -> setEditorMode(EditorMode.LASSO)
                         "fill" -> setEditorMode(EditorMode.FILL)
                     }
+                    "eraser_style" -> {
+                        val style = if (arg == "stroke") EraserStyle.STROKE else EraserStyle.PARTIAL
+                        canvasView.toolState = canvasView.toolState.copy(eraserStyle = style)
+                    }
                     "brush" -> {
                         val b = when (arg) {
                             "pencil" -> ProductBrush.PENCIL

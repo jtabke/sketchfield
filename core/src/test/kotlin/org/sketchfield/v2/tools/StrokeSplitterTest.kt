@@ -87,4 +87,88 @@ class StrokeSplitterTest {
         assertEquals(s1.id, doc.objects[0].id)
         assertEquals(s2.id, doc.objects[1].id)
     }
+
+    @Test fun multipleGapsInSingleSweepSplitsStrokeIntoThreePieces() {
+        val doc = SceneDocument()
+        doc.addStroke(ProductBrush.FINELINER, PaletteColor.BLACK, 1f, horizontalLine(0.0, 300.0, y = 0.0, steps = 30))!!
+        val cam = Camera()
+        val state = ToolState(eraserMode = true, eraserStyle = EraserStyle.PARTIAL, eraserRadiusPx = 15f)
+        val eraser = EraserTool()
+
+        // Sweep across x=80, then lift around y=40, then sweep across x=220 in ONE continuous gesture
+        eraser.onDown(InputPoint(80.0, 0.0, 10L, 0.5f), state, cam, doc, symmetry = null)
+        eraser.onMove(InputPoint(80.0, 50.0, 20L, 0.5f), state, cam, doc, symmetry = null)
+        eraser.onMove(InputPoint(220.0, 50.0, 30L, 0.5f), state, cam, doc, symmetry = null)
+        eraser.onMove(InputPoint(220.0, 0.0, 40L, 0.5f), state, cam, doc, symmetry = null)
+        assertEquals(3, eraser.partialPreviewStrokes.size)
+        assertNotNull(eraser.onUp(InputPoint(220.0, -20.0, 50L, 0.5f), state, cam, doc, symmetry = null))
+
+        assertEquals(3, doc.objects.size)
+        val pieces = doc.objects.filterIsInstance<StrokeObject>()
+        assertEquals(0.0, pieces[0].samples.x(0), 1e-3)
+        assertEquals(65.0, pieces[0].samples.x(pieces[0].samples.size - 1), 1.0)
+        assertEquals(95.0, pieces[1].samples.x(0), 1.0)
+        assertEquals(205.0, pieces[1].samples.x(pieces[1].samples.size - 1), 1.0)
+        assertEquals(235.0, pieces[2].samples.x(0), 1.0)
+        assertEquals(300.0, pieces[2].samples.x(pieces[2].samples.size - 1), 1e-3)
+    }
+
+    @Test fun eraserCancelRestoresStateWithoutMutatingDocument() {
+        val doc = SceneDocument()
+        val s1 = doc.addStroke(ProductBrush.PENCIL, PaletteColor.BLACK, 1f, horizontalLine(0.0, 200.0, y = 0.0))!!
+        val revBefore = doc.revision
+        val cam = Camera()
+        val state = ToolState(eraserMode = true, eraserStyle = EraserStyle.PARTIAL, eraserRadiusPx = 15f)
+        val eraser = EraserTool()
+
+        eraser.onDown(InputPoint(100.0, 0.0, 10L, 0.5f), state, cam, doc, symmetry = null)
+        assertEquals(1, eraser.pendingRemovedIds.size)
+        assertEquals(2, eraser.partialPreviewStrokes.size)
+        eraser.onCancel()
+
+        assertEquals(EraserTool.State.Idle, eraser.state)
+        assertTrue(eraser.pendingRemovedIds.isEmpty())
+        assertTrue(eraser.partialPreviewStrokes.isEmpty())
+        assertEquals(revBefore, doc.revision)
+        assertEquals(1, doc.objects.size)
+        assertEquals(s1.id, doc.objects[0].id)
+    }
+
+    @Test fun lockedLayerStrokesAreImmuneToPartialErasing() {
+        val doc = SceneDocument()
+        val lid = doc.activeLayerId
+        val s1 = doc.addStroke(ProductBrush.PENCIL, PaletteColor.BLACK, 1f, horizontalLine(0.0, 200.0, y = 0.0), layerId = lid)!!
+        doc.setLayerLocked(lid, true)
+        val revBefore = doc.revision
+
+        assertEquals(false, doc.replaceObjects(mapOf(s1.id to emptyList())))
+        assertEquals(revBefore, doc.revision)
+        assertEquals(1, doc.objects.size)
+    }
+
+    @Test fun singlePointDotAndStrokeVsPartialModeParity() {
+        val dot = PackedSamples.from(listOf(InputPoint(10.0, 10.0, 0L, 0.5f, 0f)))
+        assertNull(StrokeSplitter.eraseCircle(dot, cx = 40.0, cy = 40.0, radius = 5.0))
+        val erasedDot = StrokeSplitter.eraseCircle(dot, cx = 12.0, cy = 10.0, radius = 5.0)
+        assertNotNull(erasedDot)
+        assertTrue(erasedDot!!.isEmpty())
+
+        // Same sweep deletes whole stroke in STROKE mode, splits into 2 pieces in PARTIAL mode
+        val cam = Camera()
+        val docStroke = SceneDocument()
+        docStroke.addStroke(ProductBrush.PENCIL, PaletteColor.BLACK, 1f, horizontalLine(0.0, 200.0, y = 0.0))
+        val erStroke = EraserTool()
+        val stStroke = ToolState(eraserMode = true, eraserStyle = EraserStyle.STROKE, eraserRadiusPx = 15f)
+        erStroke.onDown(InputPoint(100.0, 0.0, 10L, 0.5f), stStroke, cam, docStroke, symmetry = null)
+        erStroke.onUp(InputPoint(100.0, 0.0, 20L, 0.5f), stStroke, cam, docStroke, symmetry = null)
+        assertTrue(docStroke.objects.isEmpty())
+
+        val docPartial = SceneDocument()
+        docPartial.addStroke(ProductBrush.PENCIL, PaletteColor.BLACK, 1f, horizontalLine(0.0, 200.0, y = 0.0))
+        val erPartial = EraserTool()
+        val stPartial = ToolState(eraserMode = true, eraserStyle = EraserStyle.PARTIAL, eraserRadiusPx = 15f)
+        erPartial.onDown(InputPoint(100.0, 0.0, 10L, 0.5f), stPartial, cam, docPartial, symmetry = null)
+        erPartial.onUp(InputPoint(100.0, 0.0, 20L, 0.5f), stPartial, cam, docPartial, symmetry = null)
+        assertEquals(2, docPartial.objects.size)
+    }
 }

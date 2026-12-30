@@ -158,6 +158,13 @@ class AppArchitectureInvariantsTest(unittest.TestCase):
         self.assertIn("sceneNode.discardDisplayList()", pipeline)
         self.assertIn("navNode.discardDisplayList()", pipeline)
         self.assertNotIn("EpdController.refreshScreenRegion(", epd)
+        # Partial-line vector erasing uses StrokeSplitter + atomic replaceObjects + live preview.
+        tool = self._read("core/src/main/kotlin/org/sketchfield/v2/tools/CanvasTool.kt")
+        self.assertIn("EraserStyle.PARTIAL", tool)
+        self.assertIn("StrokeSplitter.eraseCircle(", tool)
+        self.assertIn("document.replaceObjects(", tool)
+        self.assertIn("partialPreviewStrokes", canvas)
+
         self.assertIn("trackedSavedObjects", store)
         self.assertIn("CONFLICT_REPLACE", store)
         self.assertIn("saveExecutor.execute", session)

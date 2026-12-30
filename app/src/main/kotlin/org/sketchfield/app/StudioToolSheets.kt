@@ -165,12 +165,14 @@ internal fun StudioActivity.showEraserTuneOverlay(anchorView: View? = null) {
     box.addView(sectionHint("Mode"))
     val modeRow = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
     val modeBtns = ArrayList<TextView>(2)
+    var previewView: View? = null
     fun refreshModeUi() {
         modeBtns.forEachIndexed { i, b ->
             val active = (i == 0 && curStyle == EraserStyle.PARTIAL) || (i == 1 && curStyle == EraserStyle.STROKE)
             b.markActive(active)
             b.typeface = if (active) Typeface.DEFAULT_BOLD else Typeface.DEFAULT
         }
+        previewView?.invalidate()
     }
     for ((idx, style) in listOf(EraserStyle.PARTIAL, EraserStyle.STROKE).withIndex()) {
         val btn = chipButton(style.label) {
@@ -187,11 +189,61 @@ internal fun StudioActivity.showEraserTuneOverlay(anchorView: View? = null) {
 
     val sizeLabel = sectionHint("Size: ${curRadius.roundToInt()} px")
     box.addView(sizeLabel)
+
+    // 1:1 screen-pixel preview of the eraser circle and cut gap (updates live with mode & slider).
+    previewView = object : View(this) {
+        private val linePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            color = getColor(R.color.editor_ink)
+            strokeWidth = dp(2.5f).toFloat()
+            strokeCap = Paint.Cap.ROUND
+            style = Paint.Style.STROKE
+        }
+        private val ringFillPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            color = 0x16000000
+            style = Paint.Style.FILL
+        }
+        private val ringStrokePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            color = getColor(R.color.editor_ink)
+            strokeWidth = dp(1.6f).toFloat().coerceAtLeast(2f)
+            style = Paint.Style.STROKE
+        }
+
+        override fun onDraw(canvas: Canvas) {
+            super.onDraw(canvas)
+            val cx = width * 0.5f
+            val cy = height * 0.5f
+            val maxR = (height * 0.5f - dp(6)).coerceAtLeast(4f)
+            val r = curRadius.coerceIn(4f, maxR)
+            val padX = dp(16).toFloat()
+            if (curStyle == EraserStyle.PARTIAL) {
+                val leftEnd = (cx - r - dp(2)).coerceAtLeast(padX)
+                val rightStart = (cx + r + dp(2)).coerceAtMost(width - padX)
+                if (leftEnd > padX) canvas.drawLine(padX, cy, leftEnd, cy, linePaint)
+                if (rightStart < width - padX) canvas.drawLine(rightStart, cy, width - padX, cy, linePaint)
+            } else {
+                // Whole-stroke mode: show faded line to indicate the entire stroke is removed.
+                linePaint.alpha = 55
+                canvas.drawLine(padX, cy, width - padX, cy, linePaint)
+                linePaint.alpha = 255
+            }
+            canvas.drawCircle(cx, cy, r, ringFillPaint)
+            canvas.drawCircle(cx, cy, r, ringStrokePaint)
+        }
+    }.apply {
+        background = GradientDrawable().apply {
+            cornerRadius = dp(8).toFloat()
+            setColor(Color.WHITE)
+            setStroke(dp(1.5f).coerceAtLeast(2), getColor(R.color.editor_divider))
+        }
+    }
+    box.addView(previewView, LinearLayout.LayoutParams(-1, dp(76)).apply { bottomMargin = dp(8) })
+
     val presets = listOf("S" to 10f, "M" to 18f, "L" to 30f, "XL" to 48f)
     lateinit var slider: SeekBar
     val presetBtns = ArrayList<TextView>(presets.size)
     fun refreshSizeUi() {
         sizeLabel.text = "Size: ${curRadius.roundToInt()} px"
+        previewView?.invalidate()
         presetBtns.forEachIndexed { idx, b ->
             val active = abs(curRadius - presets[idx].second) <= 3f
             b.markActive(active)

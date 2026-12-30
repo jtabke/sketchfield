@@ -1,29 +1,34 @@
 <vector xmlns:android="http://schemas.android.com/apk/res/android"
+    xmlns:aapt="http://schemas.android.com/aapt"
     android:width="108dp"
     android:height="108dp"
     android:viewportWidth="108"
     android:viewportHeight="108">
-    <!-- Crisp E Ink paper background -->
+    <!-- Deep obsidian background with subtle studio radial sheen -->
+    <path android:pathData="M0,0 H108 V108 H0 Z">
+        <aapt:attr name="android:fillColor">
+            <gradient
+                android:centerX="45"
+                android:centerY="38"
+                android:gradientRadius="78"
+                android:type="radial">
+                <item android:color="#26272C" android:offset="0.0" />
+                <item android:color="#111215" android:offset="1.0" />
+            </gradient>
+        </aapt:attr>
+    </path>
+    <!-- Pronounced precision drafting ring + 4-way cardinal ticks & crosshairs -->
     <path
-        android:fillColor="#FFFFFF"
-        android:pathData="M0,0 H108 V108 H0 Z" />
-    <!-- Subtle industrial-design drafting dot grid -->
+        android:pathData="M54,14 V25 M54,83 V94 M14,54 H25 M83,54 H94"
+        android:strokeColor="#707484"
+        android:strokeLineCap="round"
+        android:strokeWidth="2.1" />
     <path
-        android:fillColor="#CFCFCF"
-        android:pathData="M24,24 a1.4,1.4 0,1 1,2.8 0 a1.4,1.4 0,1 1,-2.8 0
-                          M44,24 a1.4,1.4 0,1 1,2.8 0 a1.4,1.4 0,1 1,-2.8 0
-                          M64,24 a1.4,1.4 0,1 1,2.8 0 a1.4,1.4 0,1 1,-2.8 0
-                          M84,24 a1.4,1.4 0,1 1,2.8 0 a1.4,1.4 0,1 1,-2.8 0
-                          M24,44 a1.4,1.4 0,1 1,2.8 0 a1.4,1.4 0,1 1,-2.8 0
-                          M44,44 a1.4,1.4 0,1 1,2.8 0 a1.4,1.4 0,1 1,-2.8 0
-                          M64,44 a1.4,1.4 0,1 1,2.8 0 a1.4,1.4 0,1 1,-2.8 0
-                          M84,44 a1.4,1.4 0,1 1,2.8 0 a1.4,1.4 0,1 1,-2.8 0
-                          M24,64 a1.4,1.4 0,1 1,2.8 0 a1.4,1.4 0,1 1,-2.8 0
-                          M44,64 a1.4,1.4 0,1 1,2.8 0 a1.4,1.4 0,1 1,-2.8 0
-                          M64,64 a1.4,1.4 0,1 1,2.8 0 a1.4,1.4 0,1 1,-2.8 0
-                          M84,64 a1.4,1.4 0,1 1,2.8 0 a1.4,1.4 0,1 1,-2.8 0
-                          M24,84 a1.4,1.4 0,1 1,2.8 0 a1.4,1.4 0,1 1,-2.8 0
-                          M44,84 a1.4,1.4 0,1 1,2.8 0 a1.4,1.4 0,1 1,-2.8 0
-                          M64,84 a1.4,1.4 0,1 1,2.8 0 a1.4,1.4 0,1 1,-2.8 0
-                          M84,84 a1.4,1.4 0,1 1,2.8 0 a1.4,1.4 0,1 1,-2.8 0" />
+        android:pathData="M54,27 V81 M27,54 H81"
+        android:strokeColor="#3F424D"
+        android:strokeWidth="1.5" />
+    <path
+        android:pathData="M54,21 A33,33 0,1 1,53.99 21 Z"
+        android:strokeColor="#646878"
+        android:strokeWidth="2.1" />
 </vector>

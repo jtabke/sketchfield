@@ -3,47 +3,56 @@
     <pattern id="dots" width="32" height="32" patternUnits="userSpaceOnUse">
       <circle cx="16" cy="16" r="1.4" fill="#D4D4D4" />
     </pattern>
+    <radialGradient id="obsidian" cx="45" cy="38" r="78" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#26272C" />
+      <stop offset="100%" stop-color="#111215" />
+    </radialGradient>
+    <clipPath id="icon-squircle">
+      <rect x="2" y="2" width="104" height="104" rx="24" />
+    </clipPath>
   </defs>
 
   <!-- Crisp E Ink paper background with subtle dot grid -->
   <rect width="1280" height="640" fill="#FFFFFF" />
   <rect x="28" y="28" width="1224" height="584" rx="24" fill="url(#dots)" stroke="#171717" stroke-width="2.5" />
 
-  <!-- Subtle white card behind hero lockup for razor-sharp readability -->
-  <rect x="88" y="132" width="1104" height="376" rx="20" fill="#FFFFFF" stroke="#D4D4D4" stroke-width="1.5" />
+  <!-- Crisp white card behind hero lockup with hard E Ink offset shadow -->
+  <rect x="94" y="138" width="1104" height="376" rx="20" fill="#171717" />
+  <rect x="88" y="132" width="1104" height="376" rx="20" fill="#FFFFFF" stroke="#171717" stroke-width="2.5" />
 
-  <!-- Breaking the Page brand mark -->
-  <g transform="translate(148, 224)">
-    <rect x="0" y="0" width="192" height="192" rx="40" fill="#FFFFFF" stroke="#171717" stroke-width="5" />
-    <g transform="translate(12, 12) scale(2.625)">
-      <path
-        d="M46 21 V16 C46 12.7 43.3 10 40 10 H16 C12.7 10 10 12.7 10 16 V48 C10 51.3 12.7 54 16 54 H40 C43.3 54 46 51.3 46 48 V41"
-        stroke="#171717"
-        stroke-width="3.2"
-        stroke-linecap="round"
-        stroke-linejoin="round" />
-      <path
-        d="M17 44.5 C21 34 27 26.5 34.5 28.5 C40.2 30 39.2 36.8 44.2 35.8 C48.8 34.8 53 28.8 56.8 23.2 C57.8 21.8 59.6 22.8 58.6 24.4 C54.2 31.6 49.8 39.6 43.2 41 C36.2 42.4 36.2 34.8 32.4 33.8 C27.8 32.6 23.6 38.2 20.6 46 C19.8 47.8 16.2 46.5 17 44.5 Z"
-        fill="#171717" />
+  <!-- Obsidian Drafting Ring brand mark -->
+  <g transform="translate(144, 218) scale(1.8889)">
+    <g clip-path="url(#icon-squircle)">
+      <rect x="0" y="0" width="108" height="108" fill="url(#obsidian)" />
+      <path d="M54,14 V25 M54,83 V94 M14,54 H25 M83,54 H94" stroke="#707484" stroke-linecap="round" stroke-width="2.1" />
+      <path d="M54,27 V81 M27,54 H81" stroke="#3F424D" stroke-width="1.5" />
+      <circle cx="54" cy="54" r="33" stroke="#646878" stroke-width="2.1" />
+      <path fill="#FAF9F6" d="M62.5,32.5 L75.5,45.5 L69.5,51.5 C66.5,62.5 57.5,70.5 31.5,76.5 C37.5,50.5 45.5,41.5 56.5,38.5 Z" />
+      <path fill="#D9D6CE" d="M75.5,45.5 L69.5,51.5 C66.5,62.5 57.5,70.5 31.5,76.5 L54.5,53.5 L69.0,39.0 Z" />
+      <path fill="#E03A2B" d="M64.0,29.0 L79.0,44.0 L75.8,47.2 L60.8,32.2 Z" />
+      <path fill="#FAF9F6" d="M68.5,22.0 L86.0,39.5 L81.5,44.0 L64.0,26.5 Z" />
+      <path d="M31.5,76.5 L53.2,54.8" stroke="#141519" stroke-linecap="round" stroke-width="2.6" />
+      <circle cx="55.2" cy="52.8" r="4.3" fill="#E03A2B" />
     </g>
+    <rect x="2" y="2" width="104" height="104" rx="24" stroke="#353844" stroke-width="1.5" />
   </g>
 
   <!-- Title & tagline -->
-  <text x="392" y="286" fill="#171717" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="80" font-weight="700" letter-spacing="-2">Sketchfield</text>
-  <text x="396" y="344" fill="#595959" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="30" font-weight="400">Space to think. Freedom to draw.</text>
+  <text x="394" y="284" fill="#171717" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="80" font-weight="700" letter-spacing="-2">Sketchfield</text>
+  <text x="398" y="342" fill="#4A4A4A" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="29" font-weight="400">Infinite-canvas vector sketching, built for E Ink.</text>
 
   <!-- Feature pills -->
-  <g transform="translate(396, 384)" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="18" font-weight="600">
-    <rect x="0" y="0" width="224" height="42" rx="21" fill="#F7F7F7" stroke="#171717" stroke-width="1.5" />
-    <text x="112" y="27" text-anchor="middle" fill="#171717">Infinite Vector Canvas</text>
+  <g transform="translate(398, 384)" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="18" font-weight="600">
+    <rect x="0" y="0" width="218" height="42" rx="21" fill="#FFFFFF" stroke="#171717" stroke-width="2" />
+    <text x="109" y="27" text-anchor="middle" fill="#171717">Infinite Vector Canvas</text>
 
-    <rect x="238" y="0" width="144" height="42" rx="21" fill="#F7F7F7" stroke="#171717" stroke-width="1.5" />
-    <text x="310" y="27" text-anchor="middle" fill="#171717">E Ink Native</text>
+    <rect x="232" y="0" width="144" height="42" rx="21" fill="#FFFFFF" stroke="#171717" stroke-width="2" />
+    <text x="304" y="27" text-anchor="middle" fill="#171717">E Ink Native</text>
 
-    <rect x="396" y="0" width="150" height="42" rx="21" fill="#F7F7F7" stroke="#171717" stroke-width="1.5" />
-    <text x="471" y="27" text-anchor="middle" fill="#171717">Local-First</text>
+    <rect x="390" y="0" width="166" height="42" rx="21" fill="#FFFFFF" stroke="#171717" stroke-width="2" />
+    <text x="473" y="27" text-anchor="middle" fill="#171717">4-Way Symmetry</text>
 
-    <rect x="560" y="0" width="136" height="42" rx="21" fill="#171717" />
-    <text x="628" y="27" text-anchor="middle" fill="#FFFFFF">Apache-2.0</text>
+    <rect x="570" y="0" width="146" height="42" rx="21" fill="#171717" />
+    <text x="643" y="27" text-anchor="middle" fill="#FFFFFF">Apache-2.0</text>
   </g>
 </svg>

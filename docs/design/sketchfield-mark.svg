@@ -1,14 +1,33 @@
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64" width="64" height="64" fill="none">
-  <rect x="1.5" y="1.5" width="61" height="61" rx="14" fill="#FFFFFF" stroke="#171717" stroke-width="2" />
-  <g transform="translate(3.2, 3.2) scale(0.9)">
-    <path
-      d="M46 21 V16 C46 12.7 43.3 10 40 10 H16 C12.7 10 10 12.7 10 16 V48 C10 51.3 12.7 54 16 54 H40 C43.3 54 46 51.3 46 48 V41"
-      stroke="#171717"
-      stroke-width="3.2"
-      stroke-linecap="round"
-      stroke-linejoin="round" />
-    <path
-      d="M17 44.5 C21 34 27 26.5 34.5 28.5 C40.2 30 39.2 36.8 44.2 35.8 C48.8 34.8 53 28.8 56.8 23.2 C57.8 21.8 59.6 22.8 58.6 24.4 C54.2 31.6 49.8 39.6 43.2 41 C36.2 42.4 36.2 34.8 32.4 33.8 C27.8 32.6 23.6 38.2 20.6 46 C19.8 47.8 16.2 46.5 17 44.5 Z"
-      fill="#171717" />
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 108 108" width="108" height="108" fill="none">
+  <defs>
+    <radialGradient id="obsidian" cx="45" cy="38" r="78" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#26272C" />
+      <stop offset="100%" stop-color="#111215" />
+    </radialGradient>
+    <clipPath id="squircle">
+      <rect x="2" y="2" width="104" height="104" rx="24" />
+    </clipPath>
+  </defs>
+  <g clip-path="url(#squircle)">
+    <!-- Deep obsidian background with subtle studio radial sheen -->
+    <rect x="0" y="0" width="108" height="108" fill="url(#obsidian)" />
+    <!-- Pronounced precision drafting ring + 4-way cardinal ticks & crosshairs -->
+    <path d="M54,14 V25 M54,83 V94 M14,54 H25 M83,54 H94" stroke="#707484" stroke-linecap="round" stroke-width="2.1" />
+    <path d="M54,27 V81 M27,54 H81" stroke="#3F424D" stroke-width="1.5" />
+    <circle cx="54" cy="54" r="33" stroke="#646878" stroke-width="2.1" />
+    <!-- Sculpted curved fountain-pen nib (bright upper-left facet) -->
+    <path fill="#FAF9F6" d="M62.5,32.5 L75.5,45.5 L69.5,51.5 C66.5,62.5 57.5,70.5 31.5,76.5 C37.5,50.5 45.5,41.5 56.5,38.5 Z" />
+    <!-- Subtle metallic bevel shading on lower-right tine facet -->
+    <path fill="#D9D6CE" d="M75.5,45.5 L69.5,51.5 C66.5,62.5 57.5,70.5 31.5,76.5 L54.5,53.5 L69.0,39.0 Z" />
+    <!-- Signature industrial-design vermilion collar ring -->
+    <path fill="#E03A2B" d="M64.0,29.0 L79.0,44.0 L75.8,47.2 L60.8,32.2 Z" />
+    <!-- Crisp barrel cap behind collar -->
+    <path fill="#FAF9F6" d="M68.5,22.0 L86.0,39.5 L81.5,44.0 L64.0,26.5 Z" />
+    <!-- Nib slit -->
+    <path d="M31.5,76.5 L53.2,54.8" stroke="#141519" stroke-linecap="round" stroke-width="2.6" />
+    <!-- Ruby breather hole -->
+    <circle cx="55.2" cy="52.8" r="4.3" fill="#E03A2B" />
   </g>
+  <!-- Crisp framing hairline for both light and dark themes -->
+  <rect x="2" y="2" width="104" height="104" rx="24" stroke="#353844" stroke-width="1.5" />
 </svg>

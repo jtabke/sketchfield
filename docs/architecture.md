@@ -10,12 +10,12 @@ These are code boundaries, not eight Gradle modules or services. Start with a pu
 
 | Owner | Owns | Must not own |
 | --- | --- | --- |
-| App shell / interaction | Tool choice, accessible controls, camera, device lifecycle (`StudioActivity`, `NotebookSessionController`, `SketchCanvasView`) | A mutable copy of the document per screen; per-point UI recomposition; gesture/tool business logic |
-| Pure-Kotlin interaction core | Guide/palm hit-testing (`GuideTouchRouter`), 2-finger nav & guide drags (`CanvasGestureEngine`), stylus tool state machine (`StylusToolController`), hold-snap (`HoldSnapMachine`) | Android `MotionEvent`, `View`, or vendor SDK types |
-| Canvas render pipeline | GPU `RenderNode` backdrop caching (`sceneNode`/`navNode`), 30 Hz E Ink pacing, dirty regions, typed `FrameSignal` (`CanvasRenderPipeline`) | Document mutation or direct `EpdController.invalidate()` in `onDraw()` |
+| App shell / interaction | Tool choice, accessible controls, camera, device lifecycle (`StudioActivity`, `StudioChromeBuilder`, `NotebookSessionController`, `SketchCanvasView`) | A mutable copy of the document per screen; per-point UI recomposition; gesture/tool business logic |
+| Pure-Kotlin interaction core | Guide/palm hit-testing (`GuideTouchRouter`), 2-finger nav & guide drags (`CanvasGestureEngine`), stylus tool state machine (`StylusToolController`), hold-snap (`HoldSnapMachine`), backdrop cache planning (`BackdropCachePlanner`) | Android `MotionEvent`, `View`, or vendor SDK types |
+| Canvas render pipeline | GPU `RenderNode` & single-texture bitmap backdrop caching (`sceneNode`/`sceneBitmap`/`navBitmap`), O(1) incremental stroke append, 30 Hz E Ink pacing, typed `PendingWorldDamage` & `FrameSignal` (`CanvasRenderPipeline`) | Document mutation or direct `EpdController.invalidate()` in `onDraw()` |
 | Device port | Capabilities, optional live track, raw input source (`BooxTouchHelperBridge`), isolated EPD refresh/settle (`BooxEpdController`), attach/detach and failure recovery | Canonical stroke data, undo, globally changing the user's display settings |
-| Document model | Stable IDs, z-order, immutable stroke/fill/text sources, visible ranges, object transforms, brush/version (`SceneDocument`) | Android `Path`, bitmaps, vendor points, camera pixels or cache handles |
-| Ink and geometry | Deterministic pressure-to-width mapping, centerline/outline, bounds, hit tests, flood fill (`FloodFill`, `DraftingGuides`) | Choosing refresh mode or committing operations |
+| Document model | Stable IDs, z-order, immutable stroke/fill/text sources, atomic `replaceObjects()`, object transforms, brush/version (`SceneDocument`) | Android `Path`, bitmaps, vendor points, camera pixels or cache handles |
+| Ink and geometry | Deterministic pressure-to-width mapping, centerline/outline, bounds, hit tests, analytical vector stroke splitting (`StrokeSplitter`), flood fill (`FloodFill`, `DraftingGuides`) | Choosing refresh mode or committing operations |
 | Scene renderer / caches | Read-only view of a revision, world-space `Path` compilation (`StrokeGeometryCompiler`), byte-budgeted `FillBitmapCache`, async fill boundaries (`CanvasFillRunner`) | Source of truth for ink; serializing a framebuffer as the sketch |
 | Local store / interchange | Incremental WAL transactions (`SqliteNotebookStore`), schema migrations, recovery, off-UI-thread atomic thumbnails (`NotebookSessionController`) | Writing on the input thread; vendor-specific formats as the only copy |
 

@@ -10,6 +10,7 @@
         tools:replace="android:allowBackup">
         <activity
             android:name=".StudioActivity"
+            android:label="@string/launcher_label"
             android:configChanges="orientation|screenSize|screenLayout|smallestScreenSize|keyboardHidden|keyboard"
             android:exported="true"
             android:windowSoftInputMode="adjustResize">

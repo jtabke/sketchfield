@@ -1,0 +1,29 @@
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="108dp"
+    android:height="108dp"
+    android:viewportWidth="108"
+    android:viewportHeight="108">
+    <!-- Crisp E Ink paper background -->
+    <path
+        android:fillColor="#FFFFFF"
+        android:pathData="M0,0 H108 V108 H0 Z" />
+    <!-- Subtle industrial-design drafting dot grid -->
+    <path
+        android:fillColor="#CFCFCF"
+        android:pathData="M24,24 a1.4,1.4 0,1 1,2.8 0 a1.4,1.4 0,1 1,-2.8 0
+                          M44,24 a1.4,1.4 0,1 1,2.8 0 a1.4,1.4 0,1 1,-2.8 0
+                          M64,24 a1.4,1.4 0,1 1,2.8 0 a1.4,1.4 0,1 1,-2.8 0
+                          M84,24 a1.4,1.4 0,1 1,2.8 0 a1.4,1.4 0,1 1,-2.8 0
+                          M24,44 a1.4,1.4 0,1 1,2.8 0 a1.4,1.4 0,1 1,-2.8 0
+                          M44,44 a1.4,1.4 0,1 1,2.8 0 a1.4,1.4 0,1 1,-2.8 0
+                          M64,44 a1.4,1.4 0,1 1,2.8 0 a1.4,1.4 0,1 1,-2.8 0
+                          M84,44 a1.4,1.4 0,1 1,2.8 0 a1.4,1.4 0,1 1,-2.8 0
+                          M24,64 a1.4,1.4 0,1 1,2.8 0 a1.4,1.4 0,1 1,-2.8 0
+                          M44,64 a1.4,1.4 0,1 1,2.8 0 a1.4,1.4 0,1 1,-2.8 0
+                          M64,64 a1.4,1.4 0,1 1,2.8 0 a1.4,1.4 0,1 1,-2.8 0
+                          M84,64 a1.4,1.4 0,1 1,2.8 0 a1.4,1.4 0,1 1,-2.8 0
+                          M24,84 a1.4,1.4 0,1 1,2.8 0 a1.4,1.4 0,1 1,-2.8 0
+                          M44,84 a1.4,1.4 0,1 1,2.8 0 a1.4,1.4 0,1 1,-2.8 0
+                          M64,84 a1.4,1.4 0,1 1,2.8 0 a1.4,1.4 0,1 1,-2.8 0
+                          M84,84 a1.4,1.4 0,1 1,2.8 0 a1.4,1.4 0,1 1,-2.8 0" />
+</vector>

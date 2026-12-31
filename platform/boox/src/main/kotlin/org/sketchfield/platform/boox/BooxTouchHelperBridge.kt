@@ -492,7 +492,7 @@ class BooxTouchHelperBridge : FastInkBridge {
         val profile = state.brush.profile
         val handComp = if (state.brush.pressureSensitive) state.stylusProfile.booxHandCompensation() else 1f
         val sdkStyle = when (state.brush) {
-            ProductBrush.PENCIL -> TouchHelper.STROKE_STYLE_CHARCOAL
+            ProductBrush.PENCIL -> TouchHelper.STROKE_STYLE_CHARCOAL_V2
             ProductBrush.FINELINER -> TouchHelper.STROKE_STYLE_PENCIL
             ProductBrush.CONTOUR -> TouchHelper.STROKE_STYLE_FOUNTAIN
             ProductBrush.CHISEL -> TouchHelper.STROKE_STYLE_SQUARE_PEN
@@ -502,7 +502,8 @@ class BooxTouchHelperBridge : FastInkBridge {
         val mult = if (state.brush.pressureSensitive) profile.booxLiveWidthMult * curveScale * handComp else profile.booxLiveWidthMult
         // Constant screen-space brush width regardless of zoom: zooming in draws fine detail
         // (stored with worldScale = widthScale / camera.scale) while the nib stays true to the slider.
-        val scaledMinPx = (profile.booxLiveMinPx * state.widthScale.coerceAtMost(1.0f)).coerceAtLeast(1.0f)
+        val minFloor = if (state.brush == ProductBrush.PENCIL) 0.5f else 1.0f
+        val scaledMinPx = (profile.booxLiveMinPx * state.widthScale.coerceAtMost(1.0f)).coerceAtLeast(minFloor)
         val minLivePx = if (state.brush.pressureSensitive) scaledMinPx else 1.2f
         val w = (profile.maxWidth * state.widthScale * mult).coerceAtLeast(minLivePx)
         val argb = if (profile.booxLiveTintWhite > 0f) blendWhite(state.color.argb, profile.booxLiveTintWhite) else state.color.argb

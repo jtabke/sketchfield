@@ -65,13 +65,83 @@ class BooxTouchHelperBridge : FastInkBridge {
         data class Pending(val dueUptimeMs: Long) : SyncSchedule
     }
 
+    private class RawPointBuffer(initialCapacity: Int = 256) {
+        var size: Int = 0
+            private set
+        var xs = FloatArray(initialCapacity)
+            private set
+        var ys = FloatArray(initialCapacity)
+            private set
+        var pressures = FloatArray(initialCapacity)
+            private set
+        var timestamps = LongArray(initialCapacity)
+            private set
+
+        fun add(x: Float, y: Float, pressure: Float, timestamp: Long) {
+            val idx = size
+            if (idx == xs.size) grow(idx + 1)
+            xs[idx] = x
+            ys[idx] = y
+            pressures[idx] = pressure
+            timestamps[idx] = timestamp
+            size = idx + 1
+        }
+
+        fun add(pt: TouchPoint) = add(pt.x, pt.y, pt.pressure, pt.timestamp)
+
+        fun addAll(pts: List<TouchPoint>) {
+            val needed = size + pts.size
+            if (needed > xs.size) grow(needed)
+            var idx = size
+            for (i in pts.indices) {
+                val pt = pts[i]
+                xs[idx] = pt.x
+                ys[idx] = pt.y
+                pressures[idx] = pt.pressure
+                timestamps[idx] = pt.timestamp
+                idx++
+            }
+            size = idx
+        }
+
+        fun appendIfDistinctTail(pt: TouchPoint) {
+            if (size == 0 || xs[size - 1] != pt.x || ys[size - 1] != pt.y) {
+                add(pt)
+            }
+        }
+
+        fun copy(): RawPointBuffer {
+            val out = RawPointBuffer(size.coerceAtLeast(1))
+            if (size > 0) {
+                xs.copyInto(out.xs, endIndex = size)
+                ys.copyInto(out.ys, endIndex = size)
+                pressures.copyInto(out.pressures, endIndex = size)
+                timestamps.copyInto(out.timestamps, endIndex = size)
+                out.size = size
+            }
+            return out
+        }
+
+        fun clear() {
+            size = 0
+        }
+
+        private fun grow(minCapacity: Int) {
+            val newCap = maxOf(minCapacity, xs.size * 2)
+            xs = xs.copyOf(newCap)
+            ys = ys.copyOf(newCap)
+            pressures = pressures.copyOf(newCap)
+            timestamps = timestamps.copyOf(newCap)
+        }
+    }
+
     private sealed interface RawDraftState {
         data object Idle : RawDraftState
         class Collecting(
             val camera: Camera,
             val toolState: ToolState,
-            val moves: ArrayList<TouchPoint> = ArrayList(256),
-            var pointList: List<TouchPoint>? = null,
+            val moves: RawPointBuffer = RawPointBuffer(256),
+            var pointList: RawPointBuffer? = null,
         ) : RawDraftState
     }
 
@@ -226,7 +296,7 @@ class BooxTouchHelperBridge : FastInkBridge {
             // Flush pending raw strokes into the GPU View BEFORE pausing TouchHelper so
             // freshly drawn strokes NEVER vanish when starting a pan or zoom!
             if (activeHelper != null) pauseHelper(flush = hasPendingRawInk)
-            epd.enterFastNav()
+            epd.enterFastNav(target)
         } else if (epd.exitFastNav(clear = false)) {
             // Restore fast BSR ANIMATION_QUALITY on the canvas immediately after exitAnimationUpdate,
             // and re-enable hardware raw drawing cleanly without full TouchHelper teardown.
@@ -489,32 +559,60 @@ class BooxTouchHelperBridge : FastInkBridge {
         }
     }
 
-    private fun convertPoints(raw: List<TouchPoint>, cam: Camera, st: ToolState): PackedSamples? {
-        val pts = ArrayList<InputPoint>(raw.size)
-        var lastX = Float.NaN; var lastY = Float.NaN; var lastP = Float.NaN
-        for (i in raw.indices) {
-            val q = raw[i]
-            if (!q.x.isFinite() || !q.y.isFinite()) continue
-            val rawNorm = (q.pressure / pressureMax).coerceIn(0f, 1f)
-            val isEnd = i == 0 || i == raw.lastIndex
+    private fun convertPoints(raw: RawPointBuffer, cam: Camera, st: ToolState): PackedSamples? {
+        val n = raw.size
+        if (n == 0) return null
+        val xs = DoubleArray(n)
+        val ys = DoubleArray(n)
+        val ts = LongArray(n)
+        val ps = FloatArray(n)
+        val rxs = raw.xs
+        val rys = raw.ys
+        val rps = raw.pressures
+        val rts = raw.timestamps
+        val lastIdx = n - 1
+        var outCount = 0
+        var lastX = Float.NaN
+        var lastY = Float.NaN
+        var lastP = Float.NaN
+        for (i in 0 until n) {
+            val qx = rxs[i]
+            val qy = rys[i]
+            if (!qx.isFinite() || !qy.isFinite()) continue
+            val rawNorm = (rps[i] / pressureMax).coerceIn(0f, 1f)
+            val isEnd = i == 0 || i == lastIdx
             // Prevent mid-stroke Wacom feather-contact jitter from pinching ribbons to 0.
             val normP = if (!isEnd && rawNorm < 0.012f) 0.012f else rawNorm
             if (!isEnd && lastX.isFinite()) {
-                val dx = q.x - lastX; val dy = q.y - lastY
+                val dx = qx - lastX
+                val dy = qy - lastY
                 if (dx * dx + dy * dy < 0.56f && abs(normP - lastP) < 0.015f) continue
             }
-            val wx = cam.worldX(q.x.toDouble(), q.y.toDouble())
-            val wy = cam.worldY(q.x.toDouble(), q.y.toDouble())
+            val wx = cam.worldX(qx.toDouble(), qy.toDouble())
+            val wy = cam.worldY(qx.toDouble(), qy.toDouble())
             if (!wx.isFinite() || !wy.isFinite()) continue
-            pts.add(InputPoint(wx, wy, q.timestamp, st.pressureFeel.calibrate(normP, st.stylusProfile), tiltRad = 0f))
-            lastX = q.x; lastY = q.y; lastP = normP
+            xs[outCount] = wx
+            ys[outCount] = wy
+            ts[outCount] = rts[i]
+            ps[outCount] = st.pressureFeel.calibrate(normP, st.stylusProfile)
+            outCount++
+            lastX = qx
+            lastY = qy
+            lastP = normP
         }
-        return if (pts.isEmpty()) null else PackedSamples.from(pts)
+        if (outCount == 0) return null
+        return PackedSamples(
+            xs = if (outCount == n) xs else xs.copyOf(outCount),
+            ys = if (outCount == n) ys else ys.copyOf(outCount),
+            times = if (outCount == n) ts else ts.copyOf(outCount),
+            pressures = if (outCount == n) ps else ps.copyOf(outCount),
+            tilts = FloatArray(outCount),
+        )
     }
 
     private fun attemptLiveHoldSnap() {
         if (!shapeRecognition || rawInkState !is RawInkState.DrawingStroke) return
-        val snapshot: List<TouchPoint>
+        val snapshot: RawPointBuffer
         val cam: Camera
         val st: ToolState
         synchronized(draftLock) {
@@ -523,7 +621,7 @@ class BooxTouchHelperBridge : FastInkBridge {
             if (collecting.moves.size < 5) return
             cam = collecting.camera
             st = collecting.toolState
-            snapshot = ArrayList(collecting.moves)
+            snapshot = collecting.moves.copy()
         }
         val packed = convertPoints(snapshot, cam, st) ?: return
         val snapped = synchronized(draftLock) {
@@ -548,7 +646,7 @@ class BooxTouchHelperBridge : FastInkBridge {
                     val collecting = RawDraftState.Collecting(lastCamera.copy(), lastToolState)
                     rawDraft = collecting
                     if (pt != null) {
-                        collecting.moves.add(TouchPoint(pt.x, pt.y, pt.pressure, pt.size, pt.timestamp))
+                        collecting.moves.add(pt)
                         holdSnap.start(pt.x, pt.y, shapeRecognition)
                     } else {
                         holdSnap.startUnanchored(shapeRecognition)
@@ -564,7 +662,7 @@ class BooxTouchHelperBridge : FastInkBridge {
                 synchronized(draftLock) {
                     val collecting = rawDraft as? RawDraftState.Collecting ?: return
                     if (!holdSnap.isSnapped) {
-                        collecting.moves.add(TouchPoint(pt.x, pt.y, pt.pressure, pt.size, pt.timestamp))
+                        collecting.moves.add(pt)
                     }
                     when (val act = holdSnap.onMove(pt.x, pt.y, shapeRecognition) {
                         val wx = collecting.camera.worldX(pt.x.toDouble(), pt.y.toDouble())
@@ -591,7 +689,9 @@ class BooxTouchHelperBridge : FastInkBridge {
                 list?.points?.takeIf { it.isNotEmpty() }?.let { pts ->
                     synchronized(draftLock) {
                         val collecting = rawDraft as? RawDraftState.Collecting ?: return
-                        collecting.pointList = pts.map { TouchPoint(it.x, it.y, it.pressure, it.size, it.timestamp) }
+                        val buf = collecting.pointList ?: RawPointBuffer(pts.size).also { collecting.pointList = it }
+                        buf.clear()
+                        buf.addAll(pts)
                     }
                 }
             }
@@ -604,7 +704,7 @@ class BooxTouchHelperBridge : FastInkBridge {
                 v.post { host?.removeCallbacks(holdSnapRunnable) }
                 val cam: Camera
                 val st: ToolState
-                val raw: ArrayList<TouchPoint>
+                val raw: RawPointBuffer
                 val snappedLive: PackedSamples?
                 synchronized(draftLock) {
                     val collecting = rawDraft as? RawDraftState.Collecting ?: return
@@ -612,10 +712,9 @@ class BooxTouchHelperBridge : FastInkBridge {
                     cam = collecting.camera
                     st = collecting.toolState
                     snappedLive = holdSnap.consumeOnLift()
-                    raw = ArrayList<TouchPoint>()
-                    raw.addAll(collecting.pointList ?: collecting.moves)
-                    if (pt != null && (raw.isEmpty() || raw.last().x != pt.x || raw.last().y != pt.y)) {
-                        raw.add(TouchPoint(pt.x, pt.y, pt.pressure, pt.size, pt.timestamp))
+                    raw = collecting.pointList ?: collecting.moves
+                    if (pt != null) {
+                        raw.appendIfDistinctTail(pt)
                     }
                 }
                 commitCollectedRawStroke(v, cam, st, raw, snappedLive)
@@ -630,6 +729,7 @@ class BooxTouchHelperBridge : FastInkBridge {
 
         try {
             val h = TouchHelper.create(v, TouchHelper.FEATURE_ALL_TOUCH_RENDER, cb, false)
+            runCatching { h.setFilterRepeatMovePoint(true) }
             h.setStrokeWidth(brush.widthPx)
             h.enableFingerTouch(false)
             h.onlyEnableFingerTouch(false)
@@ -651,7 +751,7 @@ class BooxTouchHelperBridge : FastInkBridge {
         v: View,
         cam: Camera,
         st: ToolState,
-        raw: List<TouchPoint>,
+        raw: RawPointBuffer,
         snappedLive: PackedSamples?,
     ) {
         val worldScale = ProductBrush.worldScaleForZoom(st.widthScale, cam.scale)
@@ -663,7 +763,7 @@ class BooxTouchHelperBridge : FastInkBridge {
             }
             return
         }
-        if (raw.isEmpty()) return
+        if (raw.size == 0) return
 
         val base = convertPoints(raw, cam, st) ?: return
         val packed = if (st.smoothing > 0.01f && base.size >= 4) base.smoothed(st.smoothing) else base
@@ -692,16 +792,15 @@ class BooxTouchHelperBridge : FastInkBridge {
     }
 
     private fun drainStrandedDraft(): Boolean {
-        var stranded: Triple<Camera, ToolState, List<TouchPoint>>? = null
+        var stranded: Triple<Camera, ToolState, RawPointBuffer>? = null
         var strandedSnap: PackedSamples? = null
         synchronized(draftLock) {
             val collecting = rawDraft as? RawDraftState.Collecting
             rawDraft = RawDraftState.Idle
             strandedSnap = holdSnap.consumeOnLift()
             if (collecting != null) {
-                val pts = ArrayList<TouchPoint>()
-                pts.addAll(collecting.pointList ?: collecting.moves)
-                if (pts.isNotEmpty() || strandedSnap != null) {
+                val pts = collecting.pointList ?: collecting.moves
+                if (pts.size > 0 || strandedSnap != null) {
                     stranded = Triple(collecting.camera, collecting.toolState, pts)
                 }
             }

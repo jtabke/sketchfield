@@ -58,6 +58,10 @@ internal class CanvasGuidesOverlay {
         color = Color.rgb(23, 23, 23)
         textAlign = Paint.Align.CENTER
     }
+    private val lassoPath = Path()
+    private val selectionRect = RectF()
+    private val rulerRect = RectF()
+    private val badgeRect = RectF()
 
     fun computeSymmetryControlsLayout(
         symmetry: SymmetryGuide,
@@ -113,20 +117,20 @@ internal class CanvasGuidesOverlay {
 
     fun drawLassoTrail(canvas: Canvas, poly: List<InputPoint>, camera: Camera, density: Float) {
         if (poly.size < 2) return
-        val p = Path()
-        p.moveTo(camera.screenX(poly[0].x, poly[0].y), camera.screenY(poly[0].x, poly[0].y))
+        lassoPath.rewind()
+        lassoPath.moveTo(camera.screenX(poly[0].x, poly[0].y), camera.screenY(poly[0].x, poly[0].y))
         for (i in 1 until poly.size) {
-            p.lineTo(camera.screenX(poly[i].x, poly[i].y), camera.screenY(poly[i].x, poly[i].y))
+            lassoPath.lineTo(camera.screenX(poly[i].x, poly[i].y), camera.screenY(poly[i].x, poly[i].y))
         }
         dashPaint.strokeWidth = 2f * density
-        canvas.drawPath(p, dashPaint)
+        canvas.drawPath(lassoPath, dashPaint)
     }
 
     fun drawSelectionBox(canvas: Canvas, screenRect: RectF, density: Float) {
         val pad = 8f * density
-        val box = RectF(screenRect.left - pad, screenRect.top - pad, screenRect.right + pad, screenRect.bottom + pad)
+        selectionRect.set(screenRect.left - pad, screenRect.top - pad, screenRect.right + pad, screenRect.bottom + pad)
         dashPaint.strokeWidth = 1.8f * density
-        canvas.drawRect(box, dashPaint)
+        canvas.drawRect(selectionRect, dashPaint)
     }
 
     fun drawSymmetry(
@@ -206,12 +210,12 @@ internal class CanvasGuidesOverlay {
         canvas.save()
         canvas.translate(ruler.centerX.toFloat(), ruler.centerY.toFloat())
         canvas.rotate(Math.toDegrees(ruler.angleRad).toFloat())
-        val rect = RectF(-ruler.halfLength.toFloat(), -ruler.halfWidth.toFloat(), ruler.halfLength.toFloat(), ruler.halfWidth.toFloat())
+        rulerRect.set(-ruler.halfLength.toFloat(), -ruler.halfWidth.toFloat(), ruler.halfLength.toFloat(), ruler.halfWidth.toFloat())
         fillPaint.color = Color.argb(238, 255, 255, 255)
-        canvas.drawRoundRect(rect, 6f * density, 6f * density, fillPaint)
+        canvas.drawRoundRect(rulerRect, 6f * density, 6f * density, fillPaint)
         fillPaint.color = Color.WHITE
         strokePaint.strokeWidth = 1.8f * density
-        canvas.drawRoundRect(rect, 6f * density, 6f * density, strokePaint)
+        canvas.drawRoundRect(rulerRect, 6f * density, 6f * density, strokePaint)
 
         val step = 12f * density
         var x = -ruler.halfLength.toFloat() + step
@@ -240,10 +244,10 @@ internal class CanvasGuidesOverlay {
         textPaint.textSize = 11.5f * density
         textPaint.isFakeBoldText = true
         val tw = textPaint.measureText(text)
-        val rect = RectF(cx - tw * 0.5f - 10f * density, cy - 12f * density, cx + tw * 0.5f + 10f * density, cy + 10f * density)
-        canvas.drawRoundRect(rect, 11f * density, 11f * density, fillPaint)
+        badgeRect.set(cx - tw * 0.5f - 10f * density, cy - 12f * density, cx + tw * 0.5f + 10f * density, cy + 10f * density)
+        canvas.drawRoundRect(badgeRect, 11f * density, 11f * density, fillPaint)
         strokePaint.strokeWidth = 1.4f * density
-        canvas.drawRoundRect(rect, 11f * density, 11f * density, strokePaint)
+        canvas.drawRoundRect(badgeRect, 11f * density, 11f * density, strokePaint)
         canvas.drawText(text, cx, cy + 3.5f * density, textPaint)
     }
 

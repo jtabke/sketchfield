@@ -138,12 +138,25 @@ enum class ProductBrush(
     val minWidth: Float get() = profile.minWidth
     val maxWidth: Float get() = profile.maxWidth
 
+    /** Precomputed 257-entry LUT for `p.pow(profile.pressureExp)` to avoid per-sample `Double.pow()`. */
+    private val pressureLut: FloatArray = FloatArray(257) { i ->
+        (i / 256.0).pow(profile.pressureExp.toDouble()).toFloat()
+    }
+
     /** World-space diameter for a calibrated [pressure] in [0..1] and [tiltRad] in [0..PI/2]. */
     fun widthAt(pressure: Float, scale: Float = 1f, tiltRad: Float = 0f): Float {
         val base = if (!pressureSensitive) {
             profile.minWidth
         } else {
-            val p = pressure.coerceIn(0f, 1f).toDouble().pow(profile.pressureExp.toDouble()).toFloat()
+            val clamped = pressure.coerceIn(0f, 1f)
+            val scaled = clamped * 256f
+            val idx = scaled.toInt()
+            val p = if (idx >= 256) {
+                pressureLut[256]
+            } else {
+                val lo = pressureLut[idx]
+                lo + (pressureLut[idx + 1] - lo) * (scaled - idx)
+            }
             profile.minWidth + (profile.maxWidth - profile.minWidth) * p
         }
         val tiltMult = if (tiltSensitive) StylusCalibration.pencilTiltMultiplier(tiltRad, profile.tiltWidthMax) else 1f

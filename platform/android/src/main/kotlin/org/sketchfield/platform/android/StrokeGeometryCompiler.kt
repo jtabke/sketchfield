@@ -2,7 +2,6 @@ package org.sketchfield.platform.android
 
 import android.graphics.Path
 import kotlin.math.abs
-import kotlin.math.hypot
 import kotlin.math.sqrt
 import org.sketchfield.v2.document.StrokeObject
 import org.sketchfield.v2.ink.PackedSamples
@@ -170,7 +169,9 @@ internal class StrokeGeometryCompiler {
         for (i in 1 until n) {
             val sx = (samples.x(i) - ox).toFloat()
             val sy = (samples.y(i) - oy).toFloat()
-            val d = hypot((sx - ribX[m - 1]).toDouble(), (sy - ribY[m - 1]).toDouble()).toFloat()
+            val dx = sx - ribX[m - 1]
+            val dy = sy - ribY[m - 1]
+            val d = sqrt(dx * dx + dy * dy)
             if (i < n - 1 && d < minStep) continue
             ensureCap(m + 1)
             ribX[m] = sx; ribY[m] = sy; ribR[m] = ribR[m - 1] + d
@@ -251,11 +252,12 @@ internal class StrokeGeometryCompiler {
         val p0 = samples.pressure(0); val t0 = samples.tiltRad(0)
         var fx = 0f; var fy = 0f
         var fw = ProductBrush.PENCIL.widthAt(p0, widthScale, t0).coerceAtLeast(0.02f)
-        var runKey = PencilRunKey(grainBand(p0), quantizeAlpha(StylusCalibration.pencilAlpha(p0, t0, flow)))
+        var runBand = grainBand(p0)
+        var runAlpha = quantizeAlpha(StylusCalibration.pencilAlpha(p0, t0, flow))
 
         var curPath = Path().apply { addCircle(fx, fy, fw * 0.5f, Path.Direction.CW) }
         if (n == 1) {
-            runs.add(CachedStroke.PencilRun(curPath, runKey.band, runKey.alpha))
+            runs.add(CachedStroke.PencilRun(curPath, runBand, runAlpha))
             return CachedStroke.PencilRuns(ox, oy, widthScale, flow, runs)
         }
 
@@ -270,25 +272,27 @@ internal class StrokeGeometryCompiler {
             val tx = (samples.x(i) - ox).toFloat()
             val ty = (samples.y(i) - oy).toFloat()
             val tw = ProductBrush.PENCIL.widthAt(sp, widthScale, st).coerceAtLeast(0.02f)
-            val nextKey = PencilRunKey(grainBand(sp), quantizeAlpha(StylusCalibration.pencilAlpha(sp, st, flow)))
+            val nextBand = grainBandWithHysteresis(sp, runBand)
+            val nextAlpha = quantizeAlphaWithHysteresis(StylusCalibration.pencilAlpha(sp, st, flow), runAlpha)
             val minStep = minOf(1.2f, maxOf(0.55f, fw * 0.25f)).coerceAtLeast(0.02f)
             val minDw = minOf(0.5f, maxOf(0.25f, fw * 0.12f)).coerceAtLeast(0.01f)
             if (i < n - 1 && abs(tx - fx) < minStep && abs(ty - fy) < minStep && abs(tw - fw) < minDw &&
-                nextKey == runKey) continue
+                nextBand == runBand && nextAlpha == runAlpha) continue
             if (tx == fx && ty == fy) continue
-            if (nextKey != runKey) {
+            if (nextBand != runBand || nextAlpha != runAlpha) {
                 appendRibbonToPath(curPath, ribX, ribY, ribR, ribLx, ribLy, ribRx, ribRy, ribN, addJointCaps = false)
-                runs.add(CachedStroke.PencilRun(curPath, runKey.band, runKey.alpha))
+                runs.add(CachedStroke.PencilRun(curPath, runBand, runAlpha))
                 ribN = 0
                 curPath = Path()
-                runKey = nextKey
+                runBand = nextBand
+                runAlpha = nextAlpha
                 push(fx, fy, fw * 0.5f)
             }
             push(tx, ty, tw * 0.5f)
             fx = tx; fy = ty; fw = tw
         }
         appendRibbonToPath(curPath, ribX, ribY, ribR, ribLx, ribLy, ribRx, ribRy, ribN, addJointCaps = false)
-        runs.add(CachedStroke.PencilRun(curPath, runKey.band, runKey.alpha))
+        runs.add(CachedStroke.PencilRun(curPath, runBand, runAlpha))
         return CachedStroke.PencilRuns(ox, oy, widthScale, flow, runs)
     }
 
@@ -311,7 +315,7 @@ internal class StrokeGeometryCompiler {
                 val nx: Float; val ny: Float
                 if (k < ribN - 1) {
                     val dx = xs[k + 1] - xs[k]; val dy = ys[k + 1] - ys[k]
-                    val len = hypot(dx.toDouble(), dy.toDouble()).toFloat()
+                    val len = sqrt(dx * dx + dy * dy)
                     if (len > 1e-4f) {
                         val snx = -dy / len; val sny = dx / len
                         if (hasPrev) {
@@ -355,7 +359,24 @@ internal class StrokeGeometryCompiler {
             else -> 3
         }
 
-        fun quantizeAlpha(a: Int): Int = ((a + 8) / 16 * 16).coerceIn(80, 240)
+        fun grainBandWithHysteresis(p: Float, currentBand: Int): Int {
+            val raw = grainBand(p)
+            if (raw == currentBand) return currentBand
+            val margin = 0.04f
+            return when (currentBand) {
+                0 -> if (p >= 0.30f + margin) raw else 0
+                1 -> if (p < 0.30f - margin || p >= 0.60f + margin) raw else 1
+                2 -> if (p < 0.60f - margin || p >= 0.85f + margin) raw else 2
+                else -> if (p < 0.85f - margin) raw else 3
+            }
+        }
+
+        fun quantizeAlpha(a: Int): Int = ((a + 10) / 20 * 20).coerceIn(80, 240)
+
+        fun quantizeAlphaWithHysteresis(rawAlpha: Int, currentAlpha: Int): Int {
+            if (abs(rawAlpha - currentAlpha) < 14) return currentAlpha
+            return quantizeAlpha(rawAlpha)
+        }
 
         /** Explicit [MarkerPassState] splitter shared by world-space compilation and live screen drawing. */
         fun splitMarkerPasses(
@@ -380,7 +401,7 @@ internal class StrokeGeometryCompiler {
 
             for (i in 1 until m) {
                 val dx = xs[i] - xs[i - 1]; val dy = ys[i] - ys[i - 1]
-                val segLen = hypot(dx.toDouble(), dy.toDouble()).toFloat()
+                val segLen = sqrt(dx * dx + dy * dy)
                 if (segLen < minSeg) continue
                 val ux = dx / segLen; val uy = dy / segLen
                 when (val st = passState) {
@@ -413,7 +434,7 @@ internal class StrokeGeometryCompiler {
                             st.refDx = ux; st.refDy = uy
                         } else {
                             val bx = st.refDx * 0.72f + ux * 0.28f; val by = st.refDy * 0.72f + uy * 0.28f
-                            val bl = hypot(bx.toDouble(), by.toDouble()).toFloat()
+                            val bl = sqrt(bx * bx + by * by)
                             if (bl > 1e-4f) {
                                 st.refDx = bx / bl; st.refDy = by / bl
                             }

@@ -7,6 +7,7 @@ import android.graphics.Color
 import android.graphics.Typeface
 import android.graphics.drawable.GradientDrawable
 import android.text.TextUtils
+import android.util.LruCache
 import android.view.Gravity
 import android.view.View
 import android.widget.FrameLayout
@@ -44,17 +45,18 @@ class DirectoryView(
         data class Folder(val path: String) : Filter
     }
 
-    private data class CachedThumb(val lastModified: Long, val bitmap: Bitmap)
-
     var selectedFilter: Filter = Filter.All
         private set
     private var sortByName: Boolean = false
     private var activeNotebookId: String? = null
-    private val thumbCache = HashMap<String, CachedThumb>()
+    private val thumbCache = object : LruCache<String, Bitmap>(THUMB_CACHE_MAX_BYTES) {
+        override fun sizeOf(key: String, value: Bitmap): Int = value.allocationByteCount.coerceAtLeast(1)
+    }
+    private val thumbMtimes = HashMap<String, Long>()
 
     fun clearThumbnailCache() {
-        for (entry in thumbCache.values) entry.bitmap.recycle()
-        thumbCache.clear()
+        thumbCache.evictAll()
+        thumbMtimes.clear()
     }
 
     private val headerSubTitle: TextView
@@ -153,8 +155,10 @@ class DirectoryView(
 
         val allNotebooks = store.listNotebooks(sortByName = sortByName)
         val liveIds = allNotebooks.mapTo(HashSet(allNotebooks.size)) { it.id }
-        val staleIds = thumbCache.keys.filter { it !in liveIds }
-        for (id in staleIds) thumbCache.remove(id)?.bitmap?.recycle()
+        for (id in thumbCache.snapshot().keys) {
+            if (id !in liveIds) thumbCache.remove(id)
+        }
+        thumbMtimes.keys.retainAll(liveIds)
         val folders = store.listFolders()
         val activeFilter = selectedFilter
         if (activeFilter is Filter.Folder && activeFilter.path !in folders) {
@@ -371,20 +375,25 @@ class DirectoryView(
 
     private fun loadCachedThumbnail(id: String, thumbFile: java.io.File): Bitmap? {
         if (!thumbFile.exists()) {
-            thumbCache.remove(id)?.bitmap?.recycle()
+            thumbCache.remove(id)
+            thumbMtimes.remove(id)
             return null
         }
         val mtime = thumbFile.lastModified()
-        val cached = thumbCache[id]
-        if (cached != null && cached.lastModified == mtime && !cached.bitmap.isRecycled) {
-            return cached.bitmap
+        val cached = thumbCache.get(id)
+        if (cached != null && thumbMtimes[id] == mtime && !cached.isRecycled) {
+            return cached
         }
-        val decoded = runCatching { BitmapFactory.decodeFile(thumbFile.absolutePath) }.getOrNull()
-        cached?.bitmap?.recycle()
+        val opts = BitmapFactory.Options().apply {
+            inPreferredConfig = Bitmap.Config.RGB_565
+        }
+        val decoded = runCatching { BitmapFactory.decodeFile(thumbFile.absolutePath, opts) }.getOrNull()
         if (decoded != null) {
-            thumbCache[id] = CachedThumb(mtime, decoded)
+            thumbMtimes[id] = mtime
+            thumbCache.put(id, decoded)
         } else {
             thumbCache.remove(id)
+            thumbMtimes.remove(id)
         }
         return decoded
     }
@@ -427,5 +436,9 @@ class DirectoryView(
             days < 7 -> "${days}d ago"
             else -> android.text.format.DateFormat.format("MMM d", ts).toString()
         }
+    }
+
+    companion object {
+        private const val THUMB_CACHE_MAX_BYTES = 12 * 1024 * 1024
     }
 }

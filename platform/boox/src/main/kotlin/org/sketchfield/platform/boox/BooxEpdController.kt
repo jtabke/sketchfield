@@ -24,6 +24,8 @@ internal class BooxEpdController(private val isAvailable: () -> Boolean) {
 
     private var epdMode: EpdMode = EpdMode.Normal
     private val fastChromeViews = WeakHashMap<View, Boolean>()
+    private var fastNavTarget: View? = null
+    private var fastWysiwygTarget: View? = null
     private var idleSettleHost: View? = null
     private var pendingSettleRect: Rect? = null
 
@@ -41,7 +43,7 @@ internal class BooxEpdController(private val isAvailable: () -> Boolean) {
         if (!resumed) {
             cancelIdleSettle()
             exitFastWysiwyg(host)
-            exitFastNav(clear = false)
+            exitFastNav(clear = false, target = host)
             // Always restore BOOX app-scope EPD state on pause so we never leak into other apps.
             if (isAvailable()) runCatching { EpdController.clearAppScopeUpdate(false) }
         } else {
@@ -56,44 +58,75 @@ internal class BooxEpdController(private val isAvailable: () -> Boolean) {
         }
     }
 
-    fun enterFastNav() {
+    fun enterFastNav(target: View? = null) {
         if (!isAvailable()) return
         cancelIdleSettle()
-        exitFastWysiwyg(null)
+        exitFastWysiwyg(target)
         if (epdMode !is EpdMode.FastNavigation) {
             epdMode = EpdMode.FastNavigation
+            fastNavTarget = target
             // Official BOOX EpdDeviceManager animation lifecycle (device-tuned BSR/A2).
             runCatching { EpdDeviceManager.enterAnimationUpdate(true) }
+            if (target != null) {
+                runCatching { EpdController.setViewDefaultUpdateMode(target, UpdateMode.ANIMATION_X) }
+            }
+        } else if (target != null && fastNavTarget !== target) {
+            fastNavTarget = target
+            runCatching { EpdController.setViewDefaultUpdateMode(target, UpdateMode.ANIMATION_X) }
         }
     }
 
-    fun exitFastNav(clear: Boolean): Boolean {
+    fun exitFastNav(clear: Boolean, target: View? = null): Boolean {
         if (epdMode !is EpdMode.FastNavigation) return false
+        val view = target ?: fastNavTarget
+        fastNavTarget = null
         epdMode = EpdMode.Normal
         runCatching { EpdDeviceManager.exitAnimationUpdate(clear) }
         // BOOX exitAnimationUpdate resets the EPD waveform back to ~300 ms Regal; restore
-        // app-scope FAST_QUALITY immediately so subsequent strokes stay ~6 ms!
-        if (isAvailable()) runCatching { EpdController.setAppScopeRefreshMode(UpdateOption.FAST_QUALITY) }
+        // app-scope FAST_QUALITY and view ANIMATION_QUALITY immediately so subsequent strokes stay ~6 ms!
+        if (isAvailable()) {
+            runCatching { EpdController.setAppScopeRefreshMode(UpdateOption.FAST_QUALITY) }
+            if (view != null) {
+                runCatching { EpdController.setViewDefaultUpdateMode(view, UpdateMode.ANIMATION_QUALITY) }
+            }
+        }
         return true
     }
 
     fun onWysiwygContactChanged(active: Boolean, target: View? = null) {
         if (!isAvailable() || epdMode is EpdMode.FastNavigation) return
-        if (active) cancelIdleSettle()
-        epdMode = if (active) EpdMode.FastWysiwyg else EpdMode.Normal
-        // Ensure fast BSR update mode is active before the first interactive frame draws
-        // (handwritingRepaint on prior idle settle flips the view back to ~300 ms Regal).
-        if (active && target != null) {
-            runCatching { EpdController.setViewDefaultUpdateMode(target, UpdateMode.ANIMATION_QUALITY) }
+        if (active) {
+            cancelIdleSettle()
+            epdMode = EpdMode.FastWysiwyg
+            if (target != null) {
+                fastWysiwygTarget = target
+                // Switch canvas default update mode to ANIMATION_X (~12–16 ms true 60 Hz BSR)
+                // while interactive drag/erase/brush contact is live.
+                runCatching { EpdController.setViewDefaultUpdateMode(target, UpdateMode.ANIMATION_X) }
+            }
+        } else {
+            val view = target ?: fastWysiwygTarget
+            fastWysiwygTarget = null
+            epdMode = EpdMode.Normal
+            if (view != null) {
+                runCatching { EpdController.setViewDefaultUpdateMode(view, UpdateMode.ANIMATION_QUALITY) }
+            }
         }
     }
 
-    fun exitFastWysiwyg(@Suppress("UNUSED_PARAMETER") target: View?) {
+    fun exitFastWysiwyg(target: View?) {
         if (epdMode !is EpdMode.FastWysiwyg) return
+        val view = target ?: fastWysiwygTarget
+        fastWysiwygTarget = null
         epdMode = EpdMode.Normal
-        // Keep canvasView permanently on UpdateMode.ANIMATION_QUALITY rather than resetting the
-        // view update mode back to ~300 ms Regal on every overlay/pan/focus transition.
-        if (isAvailable()) runCatching { EpdController.setAppScopeRefreshMode(UpdateOption.FAST_QUALITY) }
+        // Restore canvasView to crisp fast UpdateMode.ANIMATION_QUALITY rather than leaving it in
+        // ANIMATION_X or resetting back to ~300 ms Regal on overlay/pan/focus transitions.
+        if (isAvailable()) {
+            if (view != null) {
+                runCatching { EpdController.setViewDefaultUpdateMode(view, UpdateMode.ANIMATION_QUALITY) }
+            }
+            runCatching { EpdController.setAppScopeRefreshMode(UpdateOption.FAST_QUALITY) }
+        }
     }
 
     fun cancelIdleSettle() {
@@ -122,7 +155,7 @@ internal class BooxEpdController(private val isAvailable: () -> Boolean) {
                 // handwritingRepaint leaves host in ~300 ms Regal mode on BOOX; restore
                 // ANIMATION_QUALITY on the next frame so subsequent draws stay ~5 ms!
                 host.postOnAnimation {
-                    if (epdMode !is EpdMode.FastNavigation) {
+                    if (epdMode is EpdMode.Normal) {
                         runCatching { EpdController.setViewDefaultUpdateMode(host, UpdateMode.ANIMATION_QUALITY) }
                     }
                 }
@@ -186,7 +219,9 @@ internal class BooxEpdController(private val isAvailable: () -> Boolean) {
         cancelIdleSettle()
         fastChromeViews.clear()
         exitFastWysiwyg(host)
-        exitFastNav(clear = false)
+        exitFastNav(clear = false, target = host)
+        fastNavTarget = null
+        fastWysiwygTarget = null
         if (isAvailable()) runCatching { EpdController.clearAppScopeUpdate(false) }
     }
 

@@ -393,6 +393,7 @@ class SqliteNotebookStore(context: Context) {
         if (cur is SceneDbState.Open) runCatching { cur.db.close() }
         val opened = SQLiteDatabase.openOrCreateDatabase(file, null).apply {
             enableWriteAheadLogging()
+            applyWalPragmas(this)
             execSQL("CREATE TABLE IF NOT EXISTS meta (slot INTEGER PRIMARY KEY, revision INTEGER NOT NULL, next_id INTEGER NOT NULL)")
             execSQL("CREATE TABLE IF NOT EXISTS layers (id INTEGER PRIMARY KEY, z_order INTEGER NOT NULL, name TEXT NOT NULL, visible INTEGER NOT NULL, locked INTEGER NOT NULL, opacity REAL NOT NULL)")
             execSQL("CREATE TABLE IF NOT EXISTS objects (id INTEGER PRIMARY KEY, z_order INTEGER NOT NULL, layer_id INTEGER NOT NULL, kind INTEGER NOT NULL, brush INTEGER, color INTEGER, width_scale REAL, payload BLOB, x REAL, y REAL, font_size REAL, text_body TEXT)")
@@ -403,7 +404,10 @@ class SqliteNotebookStore(context: Context) {
 
     private class IndexHelper(context: Context, file: File) :
         SQLiteOpenHelper(context, file.absolutePath, null, 2) {
-        override fun onConfigure(db: SQLiteDatabase) { db.enableWriteAheadLogging() }
+        override fun onConfigure(db: SQLiteDatabase) {
+            db.enableWriteAheadLogging()
+            applyWalPragmas(db)
+        }
         override fun onCreate(db: SQLiteDatabase) {
             db.execSQL("CREATE TABLE notebooks (id TEXT PRIMARY KEY, title TEXT NOT NULL, updated_ms INTEGER NOT NULL, stroke_count INTEGER NOT NULL, folder TEXT NOT NULL DEFAULT '')")
             db.execSQL("CREATE TABLE folders (path TEXT PRIMARY KEY, created_ms INTEGER NOT NULL)")
@@ -420,6 +424,21 @@ class SqliteNotebookStore(context: Context) {
         private const val KIND_STROKE = 1
         private const val KIND_TEXT = 2
         private const val KIND_FILL = 3
+
+        private val WAL_PRAGMAS = arrayOf(
+            "PRAGMA synchronous = NORMAL",
+            "PRAGMA temp_store = MEMORY",
+            "PRAGMA mmap_size = 67108864",
+            "PRAGMA cache_size = -16000",
+        )
+
+        private fun applyWalPragmas(db: SQLiteDatabase) {
+            for (pragma in WAL_PRAGMAS) {
+                runCatching {
+                    db.rawQuery(pragma, null).use { it.moveToFirst() }
+                }
+            }
+        }
 
         fun normalizeFolder(raw: String): String =
             raw.split('/')

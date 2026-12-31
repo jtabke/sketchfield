@@ -235,53 +235,58 @@ class StrokeRenderer {
         val sc = camera.scale.toFloat()
         val minWorldStroke = if (sc > 1e-4f) 0.8f / sc else 0.8f
         val rotDeg = if (camera.angleRad != 0.0) Math.toDegrees(camera.angleRad).toFloat() else 0f
+        val camLeft = camera.left
+        val camTop = camera.top
 
         fillPaint.shader = null
         fillPaint.alpha = 255
         fillPaint.color = Color.BLACK
         strokePaint.color = Color.BLACK
 
-        for (obj in snapshot.objects) {
-            if (obj !is StrokeObject || obj.layerId !in visibleLayers) continue
-            if (!obj.bounds.intersects(vis)) continue
-            val cached = geometryCompiler.getOrCompile(obj)
-            val sx = camera.screenX(cached.originX, cached.originY)
-            val sy = camera.screenY(cached.originX, cached.originY)
-            canvas.save()
-            canvas.translate(sx, sy)
-            if (rotDeg != 0f) canvas.rotate(rotDeg)
-            canvas.scale(sc, sc)
-            try {
-                when (cached) {
-                    is StrokeGeometryCompiler.CachedStroke.ConstantPath -> {
-                        val w = maxOf(cached.strokeWidthWorld, minWorldStroke)
-                        if (cached.path != null) {
+        val camSaved = canvas.save()
+        if (rotDeg != 0f) canvas.rotate(rotDeg)
+        canvas.scale(sc, sc)
+        try {
+            for (obj in snapshot.objects) {
+                if (obj !is StrokeObject || obj.layerId !in visibleLayers) continue
+                if (!obj.bounds.intersects(vis)) continue
+                val cached = geometryCompiler.getOrCompile(obj)
+                canvas.save()
+                canvas.translate((cached.originX - camLeft).toFloat(), (cached.originY - camTop).toFloat())
+                try {
+                    when (cached) {
+                        is StrokeGeometryCompiler.CachedStroke.ConstantPath -> {
+                            val w = maxOf(cached.strokeWidthWorld, minWorldStroke)
+                            if (cached.path != null) {
+                                strokePaint.strokeWidth = w
+                                canvas.drawPath(cached.path, strokePaint)
+                            } else {
+                                canvas.drawCircle(0f, 0f, maxOf(cached.dotRadius, w * 0.5f), fillPaint)
+                            }
+                        }
+                        is StrokeGeometryCompiler.CachedStroke.MarkerPasses -> {
+                            val w = maxOf(cached.strokeWidthWorld, minWorldStroke)
                             strokePaint.strokeWidth = w
-                            canvas.drawPath(cached.path, strokePaint)
-                        } else {
-                            canvas.drawCircle(0f, 0f, maxOf(cached.dotRadius, w * 0.5f), fillPaint)
+                            for (pass in cached.passes) {
+                                if (pass.path != null) canvas.drawPath(pass.path, strokePaint)
+                                else canvas.drawCircle(pass.dotX, pass.dotY, w * 0.5f, fillPaint)
+                            }
+                        }
+                        is StrokeGeometryCompiler.CachedStroke.RibbonPath -> {
+                            canvas.drawPath(cached.path, fillPaint)
+                        }
+                        is StrokeGeometryCompiler.CachedStroke.PencilRuns -> {
+                            for (run in cached.runs) {
+                                canvas.drawPath(run.path, fillPaint)
+                            }
                         }
                     }
-                    is StrokeGeometryCompiler.CachedStroke.MarkerPasses -> {
-                        val w = maxOf(cached.strokeWidthWorld, minWorldStroke)
-                        strokePaint.strokeWidth = w
-                        for (pass in cached.passes) {
-                            if (pass.path != null) canvas.drawPath(pass.path, strokePaint)
-                            else canvas.drawCircle(pass.dotX, pass.dotY, w * 0.5f, fillPaint)
-                        }
-                    }
-                    is StrokeGeometryCompiler.CachedStroke.RibbonPath -> {
-                        canvas.drawPath(cached.path, fillPaint)
-                    }
-                    is StrokeGeometryCompiler.CachedStroke.PencilRuns -> {
-                        for (run in cached.runs) {
-                            canvas.drawPath(run.path, fillPaint)
-                        }
-                    }
+                } finally {
+                    canvas.restore()
                 }
-            } finally {
-                canvas.restore()
             }
+        } finally {
+            canvas.restoreToCount(camSaved)
         }
     }
 
@@ -355,6 +360,12 @@ class StrokeRenderer {
             layerB = viewH.toFloat()
         }
 
+        val sc = camera.scale.toFloat()
+        val invSc = if (sc > 1e-6f) 1f / sc else 1f
+        val rotDeg = if (camera.angleRad != 0.0) Math.toDegrees(camera.angleRad).toFloat() else 0f
+        val camLeft = camera.left
+        val camTop = camera.top
+
         if (doc.layers.size == 1) {
             val layer = doc.layers[0]
             if (!layer.visible) return
@@ -364,9 +375,16 @@ class StrokeRenderer {
                 canvas.saveLayerAlpha(layerL, layerT, layerR, layerB, alpha)
             } else -1
             try {
-                for (obj in visibleCandidates) {
-                    if (!shouldDraw(layer.id, obj)) continue
-                    drawCachedObject(canvas, obj, camera, tone)
+                val camSaved = canvas.save()
+                if (rotDeg != 0f) canvas.rotate(rotDeg)
+                canvas.scale(sc, sc)
+                try {
+                    for (obj in visibleCandidates) {
+                        if (!shouldDraw(layer.id, obj)) continue
+                        drawHoistedObject(canvas, obj, camLeft, camTop, camera.scale, invSc, tone, useCache = true)
+                    }
+                } finally {
+                    canvas.restoreToCount(camSaved)
                 }
             } finally {
                 if (saved >= 0) canvas.restoreToCount(saved)
@@ -385,9 +403,16 @@ class StrokeRenderer {
                 canvas.saveLayerAlpha(layerL, layerT, layerR, layerB, alpha)
             } else -1
             try {
-                for (obj in items) {
-                    if (!shouldDraw(layer.id, obj)) continue
-                    drawCachedObject(canvas, obj, camera, tone)
+                val camSaved = canvas.save()
+                if (rotDeg != 0f) canvas.rotate(rotDeg)
+                canvas.scale(sc, sc)
+                try {
+                    for (obj in items) {
+                        if (!shouldDraw(layer.id, obj)) continue
+                        drawHoistedObject(canvas, obj, camLeft, camTop, camera.scale, invSc, tone, useCache = true)
+                    }
+                } finally {
+                    canvas.restoreToCount(camSaved)
                 }
             } finally {
                 if (saved >= 0) canvas.restoreToCount(saved)
@@ -408,6 +433,41 @@ class StrokeRenderer {
         drawCompiledStroke(canvas, geometryCompiler.getOrCompile(obj), obj.color, camera, tone)
     }
 
+    /**
+     * Draw an object onto a [canvas] whose frame-constant camera rotation & scale have already
+     * been hoisted once for the layer. Uses Double-precision origin subtraction (`origin - cam`)
+     * before narrowing to Float so ±10^9+ infinite-canvas coordinates retain full precision.
+     */
+    private fun drawHoistedObject(
+        canvas: Canvas,
+        obj: CanvasObject,
+        camLeft: Double,
+        camTop: Double,
+        camScale: Double,
+        invSc: Float,
+        tone: PaperTone,
+        useCache: Boolean,
+    ) {
+        when (obj) {
+            is StrokeObject -> {
+                val cached = if (useCache) {
+                    geometryCompiler.getOrCompile(obj)
+                } else {
+                    geometryCompiler.compile(obj.samples, obj.brush, obj.widthScale, flow = 1.0f)
+                }
+                canvas.save()
+                canvas.translate((cached.originX - camLeft).toFloat(), (cached.originY - camTop).toFloat())
+                try {
+                    drawCompiledStrokeGeometry(canvas, cached, obj.color, tone, fastLivePreview = false)
+                } finally {
+                    canvas.restore()
+                }
+            }
+            is FillObject -> drawFillObjectHoisted(canvas, obj, camLeft, camTop, tone)
+            is TextObject -> drawTextObjectHoisted(canvas, obj, camLeft, camTop, camScale, invSc, tone)
+        }
+    }
+
     private fun drawCompiledStroke(
         canvas: Canvas,
         cached: StrokeGeometryCompiler.CachedStroke,
@@ -416,7 +476,6 @@ class StrokeRenderer {
         tone: PaperTone,
         fastLivePreview: Boolean = false,
     ) {
-        val argb = resolveArgb(color, tone)
         val sx = camera.screenX(cached.originX, cached.originY)
         val sy = camera.screenY(cached.originX, cached.originY)
         val sc = camera.scale.toFloat()
@@ -426,78 +485,92 @@ class StrokeRenderer {
         if (camera.angleRad != 0.0) canvas.rotate(Math.toDegrees(camera.angleRad).toFloat())
         canvas.scale(sc, sc)
         try {
-            when (cached) {
-                is StrokeGeometryCompiler.CachedStroke.ConstantPath -> {
-                    if (cached.path != null) {
-                        strokePaint.color = argb
-                        strokePaint.strokeWidth = cached.strokeWidthWorld
-                        canvas.drawPath(cached.path, strokePaint)
-                    } else {
-                        fillPaint.shader = null
-                        fillPaint.alpha = 255
-                        fillPaint.color = argb
-                        canvas.drawCircle(0f, 0f, cached.dotRadius, fillPaint)
-                    }
-                }
-                is StrokeGeometryCompiler.CachedStroke.MarkerPasses -> {
-                    val isWhite = color == PaletteColor.WHITE
-                    val alpha = if (isWhite) StylusCalibration.WHITE_MARKER_ALPHA else StylusCalibration.MARKER_ALPHA
-                    // BlendMode.MULTIPLY forces full-screen GPU framebuffer readback per mirror pass
-                    // (~54 ms on Adreno in 4-way symmetry); use SRC_OVER during live preview and true
-                    // MULTIPLY when committed to the backdrop!
-                    val mode = if (isWhite || fastLivePreview) BlendMode.SRC_OVER else BlendMode.MULTIPLY
-                    markerStrokePaint.color = argb
-                    markerStrokePaint.alpha = alpha
-                    markerStrokePaint.blendMode = mode
-                    markerStrokePaint.strokeWidth = cached.strokeWidthWorld
-                    markerFillPaint.color = argb
-                    markerFillPaint.alpha = alpha
-                    markerFillPaint.blendMode = mode
-                    for (pass in cached.passes) {
-                        if (pass.path != null) canvas.drawPath(pass.path, markerStrokePaint)
-                        else canvas.drawCircle(pass.dotX, pass.dotY, cached.strokeWidthWorld * 0.5f, markerFillPaint)
-                    }
-                }
-                is StrokeGeometryCompiler.CachedStroke.RibbonPath -> {
-                    fillPaint.shader = null
-                    fillPaint.alpha = 255
-                    fillPaint.color = argb
-                    canvas.drawPath(cached.path, fillPaint)
-                }
-                is StrokeGeometryCompiler.CachedStroke.PencilRuns -> {
-                    fillPaint.color = argb
-                    var activeBand = -1
-                    try {
-                        for (run in cached.runs) {
-                            fillPaint.alpha = run.alpha
-                            if (run.band != activeBand) {
-                                fillPaint.shader = pencilGrainShaders[run.band]
-                                activeBand = run.band
-                            }
-                            canvas.drawPath(run.path, fillPaint)
-                        }
-                    } finally {
-                        fillPaint.shader = null
-                        fillPaint.alpha = 255
-                    }
-                }
-            }
+            drawCompiledStrokeGeometry(canvas, cached, color, tone, fastLivePreview)
         } finally {
             canvas.restore()
         }
     }
 
-    private fun drawFillObject(canvas: Canvas, obj: FillObject, camera: Camera, tone: PaperTone) {
+    private fun drawCompiledStrokeGeometry(
+        canvas: Canvas,
+        cached: StrokeGeometryCompiler.CachedStroke,
+        color: PaletteColor,
+        tone: PaperTone,
+        fastLivePreview: Boolean,
+    ) {
+        val argb = resolveArgb(color, tone)
+        when (cached) {
+            is StrokeGeometryCompiler.CachedStroke.ConstantPath -> {
+                if (cached.path != null) {
+                    strokePaint.color = argb
+                    strokePaint.strokeWidth = cached.strokeWidthWorld
+                    canvas.drawPath(cached.path, strokePaint)
+                } else {
+                    fillPaint.shader = null
+                    fillPaint.alpha = 255
+                    fillPaint.color = argb
+                    canvas.drawCircle(0f, 0f, cached.dotRadius, fillPaint)
+                }
+            }
+            is StrokeGeometryCompiler.CachedStroke.MarkerPasses -> {
+                val isWhite = color == PaletteColor.WHITE
+                val alpha = if (isWhite) StylusCalibration.WHITE_MARKER_ALPHA else StylusCalibration.MARKER_ALPHA
+                // BlendMode.MULTIPLY forces full-screen GPU framebuffer readback per mirror pass
+                // (~54 ms on Adreno in 4-way symmetry); use SRC_OVER during live preview and true
+                // MULTIPLY when committed to the backdrop!
+                val mode = if (isWhite || fastLivePreview) BlendMode.SRC_OVER else BlendMode.MULTIPLY
+                markerStrokePaint.color = argb
+                markerStrokePaint.alpha = alpha
+                markerStrokePaint.blendMode = mode
+                markerStrokePaint.strokeWidth = cached.strokeWidthWorld
+                markerFillPaint.color = argb
+                markerFillPaint.alpha = alpha
+                markerFillPaint.blendMode = mode
+                for (pass in cached.passes) {
+                    if (pass.path != null) canvas.drawPath(pass.path, markerStrokePaint)
+                    else canvas.drawCircle(pass.dotX, pass.dotY, cached.strokeWidthWorld * 0.5f, markerFillPaint)
+                }
+            }
+            is StrokeGeometryCompiler.CachedStroke.RibbonPath -> {
+                fillPaint.shader = null
+                fillPaint.alpha = 255
+                fillPaint.color = argb
+                canvas.drawPath(cached.path, fillPaint)
+            }
+            is StrokeGeometryCompiler.CachedStroke.PencilRuns -> {
+                fillPaint.color = argb
+                var activeBand = -1
+                try {
+                    for (run in cached.runs) {
+                        fillPaint.alpha = run.alpha
+                        if (run.band != activeBand) {
+                            fillPaint.shader = pencilGrainShaders[run.band]
+                            activeBand = run.band
+                        }
+                        canvas.drawPath(run.path, fillPaint)
+                    }
+                } finally {
+                    fillPaint.shader = null
+                    fillPaint.alpha = 255
+                }
+            }
+        }
+    }
+
+    private fun drawFillObjectHoisted(
+        canvas: Canvas,
+        obj: FillObject,
+        camLeft: Double,
+        camTop: Double,
+        tone: PaperTone,
+    ) {
         val bmp = fillBitmapCache.getOrDecode(obj)
         val lb = obj.localBounds
         val cx = (lb.left + lb.right) * 0.5
         val cy = (lb.top + lb.bottom) * 0.5
-        val sx = camera.screenX(cx, cy)
-        val sy = camera.screenY(cx, cy)
-        val sc = camera.scale.toFloat()
         val hw = (lb.width * 0.5).toFloat()
         val hh = (lb.height * 0.5).toFloat()
-        val deg = Math.toDegrees(camera.angleRad + obj.angleRad).toFloat()
+        val objDeg = if (obj.angleRad != 0.0) Math.toDegrees(obj.angleRad).toFloat() else 0f
 
         fillPaint.shader = null
         fillPaint.alpha = 255
@@ -508,11 +581,47 @@ class StrokeRenderer {
         fillDstRect.set(-hw, -hh, hw, hh)
 
         canvas.save()
-        canvas.translate(sx, sy)
-        if (deg != 0f) canvas.rotate(deg)
-        canvas.scale(sc, sc)
+        canvas.translate((cx - camLeft).toFloat(), (cy - camTop).toFloat())
+        if (objDeg != 0f) canvas.rotate(objDeg)
         try {
             canvas.drawBitmap(bmp, null, fillDstRect, fillPaint)
+        } finally {
+            canvas.restore()
+        }
+    }
+
+    private fun drawTextObjectHoisted(
+        canvas: Canvas,
+        obj: TextObject,
+        camLeft: Double,
+        camTop: Double,
+        camScale: Double,
+        invSc: Float,
+        tone: PaperTone,
+    ) {
+        textPaint.color = resolveArgb(obj.color, tone)
+        textPaint.textSize = (obj.fontSize * camScale).toFloat().coerceAtLeast(6f)
+        val lineH = textPaint.textSize * 1.3f
+        canvas.save()
+        canvas.translate((obj.x - camLeft).toFloat(), (obj.y - camTop).toFloat())
+        canvas.scale(invSc, invSc)
+        try {
+            obj.text.split('\n').forEachIndexed { idx, line ->
+                canvas.drawText(line, 0f, textPaint.textSize + idx * lineH, textPaint)
+            }
+        } finally {
+            canvas.restore()
+        }
+    }
+
+    private fun drawFillObject(canvas: Canvas, obj: FillObject, camera: Camera, tone: PaperTone) {
+        val sc = camera.scale.toFloat()
+        val rotDeg = if (camera.angleRad != 0.0) Math.toDegrees(camera.angleRad).toFloat() else 0f
+        canvas.save()
+        if (rotDeg != 0f) canvas.rotate(rotDeg)
+        canvas.scale(sc, sc)
+        try {
+            drawFillObjectHoisted(canvas, obj, camera.left, camera.top, tone)
         } finally {
             canvas.restore()
         }
@@ -585,15 +694,23 @@ class StrokeRenderer {
         c.drawColor(paperTone.bgArgb)
         drawPaperPattern(c, expCam, outW, outH, paperTone, paperPattern)
         val byLayer = snap.objects.groupBy { it.layerId }
+        val expSc = expCam.scale.toFloat()
+        val expInvSc = if (expSc > 1e-6f) 1f / expSc else 1f
+        val useCache = docIdentity != 0
         for (layer in snap.layers) {
             if (!layer.visible) continue
             val items = byLayer[layer.id] ?: continue
             val alpha = (layer.opacity * 255f).roundToInt().coerceIn(0, 255)
             val saved = if (alpha < 255) c.saveLayerAlpha(0f, 0f, outW.toFloat(), outH.toFloat(), alpha) else -1
             try {
-                for (obj in items) {
-                    if (docIdentity != 0) drawCachedObject(c, obj, expCam, paperTone)
-                    else drawObject(c, obj, expCam, paperTone)
+                val camSaved = c.save()
+                c.scale(expSc, expSc)
+                try {
+                    for (obj in items) {
+                        drawHoistedObject(c, obj, expCam.left, expCam.top, expCam.scale, expInvSc, paperTone, useCache)
+                    }
+                } finally {
+                    c.restoreToCount(camSaved)
                 }
             } finally {
                 if (saved >= 0) c.restoreToCount(saved)

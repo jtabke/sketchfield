@@ -48,6 +48,14 @@ android {
                 signingConfig = signingConfigs.getByName("release")
             }
         }
+        create("booxFast") {
+            initWith(getByName("release"))
+            isDebuggable = false
+            isMinifyEnabled = true
+            isShrinkResources = true
+            signingConfig = signingConfigs.getByName("debug")
+            matchingFallbacks += listOf("release", "debug")
+        }
     }
 
     sourceSets["main"].java.srcDirs(
@@ -59,8 +67,13 @@ android {
             "src/boox/kotlin",
             rootProject.file("platform/boox/src/main/kotlin"),
         )
+        sourceSets["booxFast"].java.srcDirs(
+            "src/boox/kotlin",
+            rootProject.file("platform/boox/src/main/kotlin"),
+        )
     } else {
         sourceSets["debug"].java.srcDir("src/generic/kotlin")
+        sourceSets["booxFast"].java.srcDir("src/generic/kotlin")
     }
     sourceSets["release"].java.srcDir("src/generic/kotlin")
 
@@ -77,20 +90,24 @@ android {
 
 // Never accidentally assemble a generic release APK when -PbooxApp=true is requested.
 if (booxApp) androidComponents.beforeVariants(androidComponents.selector().withBuildType("release")) { it.enable = false }
+if (!booxApp) androidComponents.beforeVariants(androidComponents.selector().withBuildType("booxFast")) { it.enable = false }
 
 kotlin.compilerOptions { jvmTarget.set(JvmTarget.JVM_17) }
 
 dependencies {
     implementation(project(":core"))
     if (booxApp) {
+        val booxConfigs = listOf("debugImplementation", "booxFastImplementation")
         val onyx = listOf("pen:1.5.9", "device:1.3.7", "base:1.8.10", "baselite:1.1.2", "penbrush:1.1.2", "geometry:1.1.8")
-        onyx.forEach {
-            debugImplementation("com.onyx.android.sdk:onyxsdk-$it") { isTransitive = false }
+        booxConfigs.forEach { cfg ->
+            onyx.forEach {
+                cfg("com.onyx.android.sdk:onyxsdk-$it") { isTransitive = false }
+            }
+            cfg("org.lsposed.hiddenapibypass:hiddenapibypass:6.1") { isTransitive = false }
+            cfg("org.greenrobot:eventbus:3.0.0")
+            cfg("io.reactivex.rxjava2:rxjava:2.2.0")
+            cfg("io.reactivex.rxjava2:rxandroid:2.1.0")
+            cfg("com.alibaba.fastjson2:fastjson2:2.0.48.android8")
         }
-        debugImplementation("org.lsposed.hiddenapibypass:hiddenapibypass:6.1") { isTransitive = false }
-        debugImplementation("org.greenrobot:eventbus:3.0.0")
-        debugImplementation("io.reactivex.rxjava2:rxjava:2.2.0")
-        debugImplementation("io.reactivex.rxjava2:rxandroid:2.1.0")
-        debugImplementation("com.alibaba.fastjson2:fastjson2:2.0.48.android8")
     }
 }

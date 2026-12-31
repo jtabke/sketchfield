@@ -1,6 +1,5 @@
 package org.sketchfield.v2.tools
 
-import kotlin.math.hypot
 import kotlin.math.sqrt
 import org.sketchfield.v2.ink.InputPoint
 import org.sketchfield.v2.ink.PackedSamples
@@ -52,7 +51,9 @@ object StrokeSplitter {
             if (current.size >= 2) {
                 var len = 0.0
                 for (k in 0 until current.size - 1) {
-                    len += hypot(current[k + 1].x - current[k].x, current[k + 1].y - current[k].y)
+                    val sdx = current[k + 1].x - current[k].x
+                    val sdy = current[k + 1].y - current[k].y
+                    len += sqrt(sdx * sdx + sdy * sdy)
                     if (len >= MIN_SURVIVOR_LEN) break
                 }
                 if (len >= MIN_SURVIVOR_LEN) {
@@ -88,7 +89,11 @@ object StrokeSplitter {
 
         fun appendPoint(pt: InputPoint) {
             val last = current.lastOrNull()
-            if (last != null && hypot(pt.x - last.x, pt.y - last.y) < 1e-4) return
+            if (last != null) {
+                val pdx = pt.x - last.x
+                val pdy = pt.y - last.y
+                if (pdx * pdx + pdy * pdy < 1e-8) return
+            }
             current.add(pt)
         }
 

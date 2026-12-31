@@ -54,11 +54,12 @@ internal class CanvasRenderPipeline(
     private var pendingAntiGhostSettle: Boolean = false
 
     private var lastPacedRedrawMs = 0L
+    private var activePaceIntervalMs = EINK_FRAME_PACE_MS
     private var paceState: PaceState = PaceState.IDLE
     private val pacedRedrawRunnable: Runnable = object : Runnable {
         override fun run() {
             val now = SystemClock.uptimeMillis()
-            if (now - lastPacedRedrawMs < EINK_FRAME_PACE_MS - 4L) {
+            if (now - lastPacedRedrawMs < activePaceIntervalMs - 4L) {
                 host.postOnAnimation(this)
                 return
             }
@@ -128,15 +129,21 @@ internal class CanvasRenderPipeline(
         host.invalidate()
     }
 
-    fun scheduleInteractiveRedraw(bounds: WorldBounds?, camera: Camera, viewW: Int, viewH: Int) {
+    fun scheduleInteractiveRedraw(
+        bounds: WorldBounds?,
+        camera: Camera,
+        viewW: Int,
+        viewH: Int,
+        fastCursorOnly: Boolean = false,
+    ) {
         if (!viewReady) return
         if (bounds != null) planner.recordDamage(bounds)
         mergeDirty(bounds, camera, viewW, viewH)
-        // Unified vsync-aligned 60 Hz (16 ms) E Ink frame pacing across ALL continuous canvas
-        // gestures, eliminating off-vsync postDelayed beat-frequency jitter on BSR displays.
+        val intervalMs = if (fastCursorOnly) 16L else EINK_FRAME_PACE_MS
+        activePaceIntervalMs = intervalMs
         val now = SystemClock.uptimeMillis()
         val elapsed = now - lastPacedRedrawMs
-        if (elapsed >= EINK_FRAME_PACE_MS) {
+        if (elapsed >= intervalMs) {
             cancelScheduledRedraw()
             lastPacedRedrawMs = now
             host.invalidate()

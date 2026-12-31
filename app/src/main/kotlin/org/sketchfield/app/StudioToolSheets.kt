@@ -228,19 +228,27 @@ internal fun StudioActivity.showShapePickerOverlay(anchorView: View? = null) {
     val box = einkSheetColumn()
     box.addView(sheetTitle("Shape Tool"))
 
-    // Line style selector (Solid / Dashed / Dotted) with crisp live visual preview
-    box.addView(sectionHint("Line style"))
+    // Line style & stroke size selector (Solid / Dashed / Dotted + Fine/Med/Bold/XL) with live preview
+    val brush = canvasView.toolState.brush
+    var curScale = canvasView.toolState.widthScale
     var curStyle = canvasView.lineStyle
+    val sizePresets = listOf("Fine" to 0.5f, "Med" to 1.0f, "Bold" to 2.2f, "XL" to 3.8f)
+
+    val styleLabel = sectionHint("")
+    box.addView(styleLabel)
     lateinit var stylePreview: View
     lateinit var styleChips: SegmentedChipGroup
+    lateinit var sizeChips: SegmentedChipGroup
     fun refreshStyleUi() {
+        val px = brush.widthAt(0.65f, curScale)
+        styleLabel.text = "Line style  ·  ${"%.1f".format(px)} px"
         styleChips.setActive { idx -> LineStyle.entries[idx] == curStyle }
+        sizeChips.setActive { idx -> abs(curScale - sizePresets[idx].second) / sizePresets[idx].second < 0.14f }
         stylePreview.invalidate()
     }
     stylePreview = object : View(this) {
         private val p = Paint(Paint.ANTI_ALIAS_FLAG).apply {
             color = getColor(R.color.editor_ink)
-            strokeWidth = dp(2.6f).toFloat()
             strokeCap = Paint.Cap.ROUND
             style = Paint.Style.STROKE
         }
@@ -249,20 +257,24 @@ internal fun StudioActivity.showShapePickerOverlay(anchorView: View? = null) {
             val cy = height * 0.5f
             val padX = dp(18).toFloat()
             val endX = (width - padX).coerceAtLeast(padX)
+            val w = brush.widthAt(0.65f, curScale).coerceIn(dp(1.5f).toFloat(), dp(14).toFloat())
+            p.strokeWidth = w
             when (curStyle) {
                 LineStyle.SOLID -> {
                     p.pathEffect = null
                     canvas.drawLine(padX, cy, endX, cy, p)
                 }
                 LineStyle.DASHED -> {
-                    p.pathEffect = DashPathEffect(floatArrayOf(dp(14).toFloat(), dp(9).toFloat()), 0f)
+                    val dash = maxOf(dp(10).toFloat(), w * 3.2f)
+                    val gap = maxOf(dp(7).toFloat(), w * 2.2f)
+                    p.pathEffect = DashPathEffect(floatArrayOf(dash, gap), 0f)
                     canvas.drawLine(padX, cy, endX, cy, p)
                     p.pathEffect = null
                 }
                 LineStyle.DOTTED -> {
                     p.pathEffect = null
-                    val step = dp(11).toFloat()
-                    val r = dp(1.8f).toFloat()
+                    val step = maxOf(dp(8).toFloat(), w * 2.3f)
+                    val r = (w * 0.5f).coerceAtLeast(dp(1.4f).toFloat())
                     p.style = Paint.Style.FILL
                     var x = padX
                     while (x <= endX + 0.5f) {
@@ -274,13 +286,20 @@ internal fun StudioActivity.showShapePickerOverlay(anchorView: View? = null) {
             }
         }
     }.apply { background = einkPreviewFrame() }
-    box.addView(stylePreview, LinearLayout.LayoutParams(-1, dp(36)).apply { bottomMargin = dp(6) })
+    box.addView(stylePreview, LinearLayout.LayoutParams(-1, dp(40)).apply { bottomMargin = dp(6) })
 
-    styleChips = box.addSegmentedChips(LineStyle.entries.map { it.label }, heightDp = 36, bottomMarginDp = 10) { idx ->
+    styleChips = box.addSegmentedChips(LineStyle.entries.map { it.label }, heightDp = 36, bottomMarginDp = 6) { idx ->
         curStyle = LineStyle.entries[idx]
         canvasView.lineStyle = curStyle
         studioPrefs.lineStyle = curStyle
         syncRailVisuals()
+        refreshStyleUi()
+    }
+    sizeChips = box.addSegmentedChips(sizePresets.map { it.first }, heightDp = 34, bottomMarginDp = 10) { idx ->
+        curScale = sizePresets[idx].second
+        brushScales[brush] = curScale
+        studioPrefs.setBrushScale(brush, curScale)
+        canvasView.toolState = canvasView.toolState.copy(widthScale = curScale)
         refreshStyleUi()
     }
     refreshStyleUi()

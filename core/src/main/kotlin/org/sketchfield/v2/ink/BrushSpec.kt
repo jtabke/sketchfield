@@ -57,7 +57,7 @@ enum class ProductBrush(
             blendKind = BlendKind.GRAPHITE_GRAIN,
             baseAlpha = 230,
             booxLiveWidthMult = 1.15f,
-            booxLiveTintWhite = 0.205f,
+            booxLiveTintWhite = 0.195f,
             booxLiveMinPx = 5.4f,
         ),
         defaultScale = 1.0f,
@@ -111,7 +111,7 @@ enum class ProductBrush(
             blendKind = BlendKind.MULTIPLY_BUILDUP,
             baseAlpha = 84,
             booxLiveWidthMult = 1.00f,
-            booxLiveTintWhite = 0.62f,
+            booxLiveTintWhite = 0f,
         ),
         defaultScale = 1.0f,
         pressureSensitive = false,
@@ -173,13 +173,11 @@ enum class ProductBrush(
 
     /**
      * True when this brush + color runs on BOOX ~15 ms zero-flash hardware raw ink.
-     * - Pencil, Fineliner, Contour, and Brush run on BOOX TouchHelper with zero lift flash.
-     * - Marker (Copic multi-pass MULTIPLY wash) and White highlights render directly on the
-     *   hardware-accelerated GPU View with transient BSR ANIMATION_X updates so washes darken
-     *   naturally on overlap with zero post-lift redraw or shape change.
+     * - Pencil, Fineliner, Contour, Marker (STROKE_STYLE_MARKER), and Brush run on BOOX TouchHelper
+     *   for ~15 ms pen-to-glass latency; White highlights stay on the GPU View.
      */
     fun supportsHardwareRawInk(color: PaletteColor): Boolean =
-        this != MARKER && color != PaletteColor.WHITE
+        color != PaletteColor.WHITE
 
     companion object {
         const val MIN_WORLD_SCALE = 0.01f
@@ -346,15 +344,15 @@ object StylusCalibration {
     fun pencilAlpha(pressure: Float, tiltRad: Float = 0f, densityScale: Float = 1f): Int {
         val p = pressure.coerceIn(0f, 1f).toDouble()
         // Calibrated with StrokeRenderer's graphite tooth (196..222) so effective re-rendered
-        // density (~79-85% across normal-to-firm pressure) stays tightly locked to BOOX
-        // TouchHelper's 0.18 white-tinted live preview (82%, ΔE < 3.5 across all 13 colors).
-        val base = (192.0 + 38.0 * p.pow(0.45)) * densityScale.coerceIn(0.5f, 1.25f)
+        // density stays tightly locked to BOOX TouchHelper's 0.205 white-tinted live preview
+        // across normal-to-firm pressure and Cool Gray / Black shades without lightening on flush.
+        val base = (206.0 + 24.0 * p.pow(0.45)) * densityScale.coerceIn(0.5f, 1.25f)
         // Side-shading lowers density slightly so wide graphite strokes layer softly like a real 2B pencil.
         val tiltSoften = if (tiltRad > TILT_START_RAD) {
             val t = ((tiltRad - TILT_START_RAD) / (TILT_FULL_RAD - TILT_START_RAD)).coerceIn(0f, 1f)
             1.0 - 0.25 * t
         } else 1.0
-        return (base * tiltSoften).toInt().coerceIn(112, 232)
+        return (base * tiltSoften).toInt().coerceIn(140, 236)
     }
 
     const val MARKER_ALPHA = 84

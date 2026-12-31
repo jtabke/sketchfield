@@ -38,7 +38,7 @@ enum class LineStyle(val wire: Int, val label: String) {
  */
 object ShapeGenerator {
     private const val MAX_SEGMENTS = 180
-    private const val REFERENCE_PRESSURE = 0.55f
+    private const val REFERENCE_PRESSURE = 0.65f
 
     /** Result of [buildForTool] carrying both the generated sub-strokes and the world brush scale. */
     data class BuiltShape(
@@ -66,7 +66,9 @@ object ShapeGenerator {
 
     fun build(kind: ShapeKind, start: InputPoint, end: InputPoint, angleSnap: Boolean): List<InputPoint> {
         val tEnd = if (angleSnap && (kind == ShapeKind.LINE || kind == ShapeKind.ARROW)) snap15(start, end) else end
-        val p = ((start.pressure + tEnd.pressure) * 0.5f).coerceIn(0.4f, 0.85f)
+        // Fixed nominal drafting pressure so live preview and ACTION_UP (pressure=0) commit
+        // always render with 100% identical stroke width and dot/dash sizing.
+        val p = REFERENCE_PRESSURE
         val t = tEnd.timeMs
         return when (kind) {
             ShapeKind.LINE -> listOf(start.copy(pressure = p), tEnd.copy(pressure = p))
@@ -112,7 +114,7 @@ object ShapeGenerator {
             return if (pts.size >= 2) listOf(pts) else emptyList()
         }
         val tEnd = if (angleSnap && (kind == ShapeKind.LINE || kind == ShapeKind.ARROW)) snap15(start, end) else end
-        val p = ((start.pressure + tEnd.pressure) * 0.5f).coerceIn(0.4f, 0.85f)
+        val p = REFERENCE_PRESSURE
         val t = tEnd.timeMs
         val w = strokeWidthWorld.coerceAtLeast(1.0)
         if (kind == ShapeKind.ARROW) {

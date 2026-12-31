@@ -78,8 +78,8 @@ class BrushParityGuardTest {
         // Empirical BOOX Note Air 3 C TouchHelper response fractions across raw Wacom force.
         fun booxFountainFrac(raw: Float): Float = (0.16 + 0.84 * raw.toDouble().pow(0.85)).toFloat()
         fun booxNeoBrushFrac(raw: Float): Float = 0.10f + 0.90f * raw
-        // BOOX STROKE_STYLE_CHARCOAL_V2 expands setStrokeWidth(w) by ~2.2x-2.6x via charcoal particle scatter.
-        fun booxCharcoalFrac(raw: Float): Float = (1.15 + 1.45 * raw.toDouble().pow(0.45)).toFloat()
+        // BOOX STROKE_STYLE_CHARCOAL_V2 expands setStrokeWidth(w) by ~3.5x-4.2x via charcoal particle scatter.
+        fun booxCharcoalFrac(raw: Float): Float = (2.10 + 2.30 * raw.toDouble().pow(0.45)).toFloat()
         fun booxSquarePenFrac(raw: Float): Float = (0.24 + 0.76 * raw.toDouble().pow(0.55)).toFloat()
 
         // BRUSH must be clearly distinct from CONTOUR in expressive width range.

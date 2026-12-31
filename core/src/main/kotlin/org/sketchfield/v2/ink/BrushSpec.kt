@@ -61,15 +61,15 @@ enum class ProductBrush(
         displayName = "Pencil",
         roleLabel = "Sketch & tilt shade",
         profile = BrushProfile(
-            minWidth = 2.4f,
-            maxWidth = 9.0f,
-            pressureExp = 1.25f,
+            minWidth = 4.2f,
+            maxWidth = 14.0f,
+            pressureExp = 1.10f,
             tiltWidthMax = 2.4f,
             blendKind = BlendKind.GRAPHITE_GRAIN,
             baseAlpha = 220,
-            booxLiveWidthMult = 0.35f,
+            booxLiveWidthMult = 0.22f,
             booxLiveTintWhite = 0f,
-            booxLiveMinPx = 0.8f,
+            booxLiveMinPx = 0.6f,
         ),
         defaultScale = 1.0f,
         pressureSensitive = true,
@@ -369,7 +369,8 @@ object StylusCalibration {
     fun pencilTiltMultiplier(tiltRad: Float, maxMult: Float = MAX_TILT_MULT): Float {
         if (!tiltRad.isFinite() || tiltRad <= TILT_START_RAD) return 1f
         val t = ((tiltRad - TILT_START_RAD) / (TILT_FULL_RAD - TILT_START_RAD)).coerceIn(0f, 1f)
-        return 1f + t * t * (maxMult - 1f)
+        // Linear-biased tilt response matches BOOX STROKE_STYLE_CHARCOAL_V2's natural 30-55° widening.
+        return 1f + (0.65f * t + 0.35f * t * t) * (maxMult - 1f)
     }
 
     fun pencilAlpha(pressure: Float, tiltRad: Float = 0f, densityScale: Float = 1f): Int {

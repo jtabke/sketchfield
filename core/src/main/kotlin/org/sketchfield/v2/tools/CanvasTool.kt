@@ -321,7 +321,7 @@ class EraserTool : CanvasTool {
                         piecesChanged = true
                         damage = damage?.union(piece.bounds) ?: piece.bounds
                         for (sub in split) {
-                            nextPieces.add(StrokeObject(piece.id, piece.layerId, piece.brush, piece.color, piece.widthScale, sub))
+                            nextPieces.add(StrokeObject(piece.id, piece.layerId, piece.brush, piece.color, piece.widthScale, sub, piece.lineStyle))
                         }
                     }
                 }
@@ -338,7 +338,7 @@ class EraserTool : CanvasTool {
                     val split = StrokeSplitter.eraseCircle(obj.samples, wx, wy, r) ?: continue
                     sweeping.markedIds.add(obj.id)
                     sweeping.partialSurvivors[obj.id] = split.map { sub ->
-                        StrokeObject(obj.id, obj.layerId, obj.brush, obj.color, obj.widthScale, sub)
+                        StrokeObject(obj.id, obj.layerId, obj.brush, obj.color, obj.widthScale, sub, obj.lineStyle)
                     }
                     damage = damage?.union(obj.bounds) ?: obj.bounds
                 }

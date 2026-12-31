@@ -9,6 +9,17 @@ import kotlin.math.sqrt
 /** Rendering blend pipeline shared across the brush engine. */
 enum class BlendKind { OPAQUE, GRAPHITE_GRAIN, MULTIPLY_BUILDUP }
 
+/** Stroke line pattern for straight lines, geometric shapes, and vector strokes. */
+enum class LineStyle(val wire: Int, val label: String) {
+    SOLID(0, "Solid"),
+    DASHED(1, "Dashed"),
+    DOTTED(2, "Dotted");
+
+    companion object {
+        fun decode(wire: Int): LineStyle = entries.firstOrNull { it.wire == wire } ?: SOLID
+    }
+}
+
 /**
  * Unified data-driven physics profile for a brush: controls width dynamics, per-brush taper,
  * tilt shading, pigment blending, and calibrated BOOX hardware raw-ink parameters from one place.
@@ -57,7 +68,7 @@ enum class ProductBrush(
             blendKind = BlendKind.GRAPHITE_GRAIN,
             baseAlpha = 230,
             booxLiveWidthMult = 1.15f,
-            booxLiveTintWhite = 0.195f,
+            booxLiveTintWhite = 0f,
             booxLiveMinPx = 5.4f,
         ),
         defaultScale = 1.0f,
@@ -89,8 +100,8 @@ enum class ProductBrush(
         roleLabel = "Line weight",
         profile = BrushProfile(
             minWidth = 1.0f,
-            maxWidth = 9.5f,
-            pressureExp = 1.55f,
+            maxWidth = 8.5f,
+            pressureExp = 1.45f,
             blendKind = BlendKind.OPAQUE,
             booxLiveWidthMult = 1.15f,
             booxLiveMinPx = 5.8f,
@@ -124,12 +135,12 @@ enum class ProductBrush(
         displayName = "Brush",
         roleLabel = "Bold fill & highlights",
         profile = BrushProfile(
-            minWidth = 1.2f,
-            maxWidth = 20.0f,
-            pressureExp = 1.60f,
+            minWidth = 0.8f,
+            maxWidth = 24.0f,
+            pressureExp = 1.85f,
             blendKind = BlendKind.OPAQUE,
-            booxLiveWidthMult = 1.12f,
-            booxLiveMinPx = 6.2f,
+            booxLiveWidthMult = 1.18f,
+            booxLiveMinPx = 5.2f,
         ),
         defaultScale = 1.0f,
         pressureSensitive = true,
@@ -359,15 +370,15 @@ object StylusCalibration {
     const val MARKER_ALPHA = 84
     const val WHITE_MARKER_ALPHA = 150
 
-    /** Shared graphite tooth floors (bands 0..3) used by StrokeRenderer and parity tests. */
-    val PENCIL_GRAIN_FLOORS = intArrayOf(196, 208, 216, 222)
+    /** Shared sparse graphite tooth floors (bands 0..3) used by StrokeRenderer and parity tests. */
+    val PENCIL_GRAIN_FLOORS = intArrayOf(0, 0, 18, 56)
+
+    /** Sparse paper-tooth stipple mean alphas (bands 0..3): light strokes ~0.45 with real white pores, firm ~0.85. */
+    private val PENCIL_GRAIN_MEANS = floatArrayOf(0.45f, 0.62f, 0.78f, 0.85f)
 
     /** Mean effective shader alpha in [0..1] for a given pressure band (0..3). */
-    fun expectedPencilGrainMean(band: Int): Float {
-        val floor = PENCIL_GRAIN_FLOORS[band.coerceIn(0, PENCIL_GRAIN_FLOORS.lastIndex)]
-        // Shaped xorshift tooth averages ~0.55 of the remaining [floor..255] span.
-        return (floor + (255 - floor) * 0.55f) / 255f
-    }
+    fun expectedPencilGrainMean(band: Int): Float =
+        PENCIL_GRAIN_MEANS[band.coerceIn(0, PENCIL_GRAIN_MEANS.lastIndex)]
 }
 
 /** Single stylus measurement in double world coordinates with calibrated pressure and Wacom tilt. */

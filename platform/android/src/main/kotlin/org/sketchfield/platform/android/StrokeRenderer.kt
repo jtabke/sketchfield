@@ -11,6 +11,7 @@ import android.graphics.Shader
 import java.nio.ByteBuffer
 import kotlin.math.floor
 import kotlin.math.roundToInt
+import kotlin.math.sqrt
 import org.sketchfield.v2.canvas.Camera
 import org.sketchfield.v2.canvas.PaperPattern
 import org.sketchfield.v2.canvas.PaperTone
@@ -20,6 +21,7 @@ import org.sketchfield.v2.document.SceneDocument
 import org.sketchfield.v2.document.StrokeObject
 import org.sketchfield.v2.document.TextObject
 import org.sketchfield.v2.document.WorldBounds
+import org.sketchfield.v2.ink.LineStyle
 import org.sketchfield.v2.ink.PackedSamples
 import org.sketchfield.v2.ink.PaletteColor
 import org.sketchfield.v2.ink.ProductBrush
@@ -280,6 +282,18 @@ class StrokeRenderer {
                                 canvas.drawPath(run.path, fillPaint)
                             }
                         }
+                        is StrokeGeometryCompiler.CachedStroke.DashedPath -> {
+                            val w = maxOf(cached.strokeWidthWorld, minWorldStroke)
+                            if (cached.path != null) {
+                                strokePaint.strokeWidth = w
+                                canvas.drawPath(cached.path, strokePaint)
+                            } else {
+                                canvas.drawCircle(0f, 0f, maxOf(cached.dotRadius, w * 0.5f), fillPaint)
+                            }
+                        }
+                        is StrokeGeometryCompiler.CachedStroke.DottedPath -> {
+                            canvas.drawPath(cached.path, fillPaint)
+                        }
                     }
                 } finally {
                     canvas.restore()
@@ -453,7 +467,7 @@ class StrokeRenderer {
                 val cached = if (useCache) {
                     geometryCompiler.getOrCompile(obj)
                 } else {
-                    geometryCompiler.compile(obj.samples, obj.brush, obj.widthScale, flow = 1.0f)
+                    geometryCompiler.compile(obj.samples, obj.brush, obj.widthScale, flow = 1.0f, lineStyle = obj.lineStyle)
                 }
                 canvas.save()
                 canvas.translate((cached.originX - camLeft).toFloat(), (cached.originY - camTop).toFloat())
@@ -554,6 +568,95 @@ class StrokeRenderer {
                     fillPaint.alpha = 255
                 }
             }
+            is StrokeGeometryCompiler.CachedStroke.DashedPath -> {
+                when (cached.brush) {
+                    ProductBrush.MARKER -> {
+                        val isWhite = color == PaletteColor.WHITE
+                        val alpha = if (isWhite) StylusCalibration.WHITE_MARKER_ALPHA else StylusCalibration.MARKER_ALPHA
+                        val mode = if (isWhite || fastLivePreview) BlendMode.SRC_OVER else BlendMode.MULTIPLY
+                        markerStrokePaint.color = argb
+                        markerStrokePaint.alpha = alpha
+                        markerStrokePaint.blendMode = mode
+                        markerStrokePaint.strokeWidth = cached.strokeWidthWorld
+                        if (cached.path != null) {
+                            canvas.drawPath(cached.path, markerStrokePaint)
+                        } else {
+                            markerFillPaint.color = argb
+                            markerFillPaint.alpha = alpha
+                            markerFillPaint.blendMode = mode
+                            canvas.drawCircle(0f, 0f, cached.dotRadius, markerFillPaint)
+                        }
+                    }
+                    ProductBrush.PENCIL -> {
+                        if (cached.path != null) {
+                            strokePaint.color = argb
+                            strokePaint.alpha = cached.pencilAlpha
+                            strokePaint.shader = pencilGrainShaders[cached.pencilBand]
+                            strokePaint.strokeWidth = cached.strokeWidthWorld
+                            try {
+                                canvas.drawPath(cached.path, strokePaint)
+                            } finally {
+                                strokePaint.shader = null
+                                strokePaint.alpha = 255
+                            }
+                        } else {
+                            fillPaint.color = argb
+                            fillPaint.alpha = cached.pencilAlpha
+                            fillPaint.shader = pencilGrainShaders[cached.pencilBand]
+                            try {
+                                canvas.drawCircle(0f, 0f, cached.dotRadius, fillPaint)
+                            } finally {
+                                fillPaint.shader = null
+                                fillPaint.alpha = 255
+                            }
+                        }
+                    }
+                    else -> {
+                        if (cached.path != null) {
+                            strokePaint.shader = null
+                            strokePaint.alpha = 255
+                            strokePaint.color = argb
+                            strokePaint.strokeWidth = cached.strokeWidthWorld
+                            canvas.drawPath(cached.path, strokePaint)
+                        } else {
+                            fillPaint.shader = null
+                            fillPaint.alpha = 255
+                            fillPaint.color = argb
+                            canvas.drawCircle(0f, 0f, cached.dotRadius, fillPaint)
+                        }
+                    }
+                }
+            }
+            is StrokeGeometryCompiler.CachedStroke.DottedPath -> {
+                when (cached.brush) {
+                    ProductBrush.MARKER -> {
+                        val isWhite = color == PaletteColor.WHITE
+                        val alpha = if (isWhite) StylusCalibration.WHITE_MARKER_ALPHA else StylusCalibration.MARKER_ALPHA
+                        val mode = if (isWhite || fastLivePreview) BlendMode.SRC_OVER else BlendMode.MULTIPLY
+                        markerFillPaint.color = argb
+                        markerFillPaint.alpha = alpha
+                        markerFillPaint.blendMode = mode
+                        canvas.drawPath(cached.path, markerFillPaint)
+                    }
+                    ProductBrush.PENCIL -> {
+                        fillPaint.color = argb
+                        fillPaint.alpha = cached.pencilAlpha
+                        fillPaint.shader = pencilGrainShaders[cached.pencilBand]
+                        try {
+                            canvas.drawPath(cached.path, fillPaint)
+                        } finally {
+                            fillPaint.shader = null
+                            fillPaint.alpha = 255
+                        }
+                    }
+                    else -> {
+                        fillPaint.shader = null
+                        fillPaint.alpha = 255
+                        fillPaint.color = argb
+                        canvas.drawPath(cached.path, fillPaint)
+                    }
+                }
+            }
         }
     }
 
@@ -629,7 +732,10 @@ class StrokeRenderer {
 
     fun drawObject(canvas: Canvas, obj: CanvasObject, camera: Camera, tone: PaperTone) {
         when (obj) {
-            is StrokeObject -> drawStroke(canvas, obj.samples, obj.brush, obj.color, obj.widthScale, camera, tone)
+            is StrokeObject -> drawStroke(
+                canvas, obj.samples, obj.brush, obj.color, obj.widthScale, camera, tone,
+                lineStyle = obj.lineStyle,
+            )
             is FillObject -> drawFillObject(canvas, obj, camera, tone)
             is TextObject -> {
                 textPaint.color = resolveArgb(obj.color, tone)
@@ -660,10 +766,15 @@ class StrokeRenderer {
         camera: Camera,
         tone: PaperTone,
         fastLivePreview: Boolean = false,
+        lineStyle: LineStyle = LineStyle.SOLID,
         drawMirrors: ((() -> Unit) -> Unit)? = null,
     ) {
         if (samples.size == 0) return
-        val compiled = geometryCompiler.compile(samples, brush, widthScale, fastLivePreview = fastLivePreview)
+        val compiled = geometryCompiler.compile(
+            samples, brush, widthScale,
+            fastLivePreview = fastLivePreview,
+            lineStyle = lineStyle,
+        )
         if (drawMirrors != null) {
             drawMirrors { drawCompiledStroke(canvas, compiled, color, camera, tone, fastLivePreview = fastLivePreview) }
         } else {
@@ -721,31 +832,78 @@ class StrokeRenderer {
 
     private companion object {
         val pencilGrainShaders: Array<BitmapShader> by lazy {
-            val size = 64
-            val tooth = IntArray(size * size)
+            val size = 128
+            val total = size * size
+            val tooth = IntArray(total)
+            val hist = IntArray(256)
             var state = 0x5F3759DF
-            val coarse = IntArray((size / 2) * (size / 2))
-            for (i in coarse.indices) {
-                state = state xor (state shl 13); state = state xor (state ushr 17); state = state xor (state shl 5)
-                coarse[i] = (state ushr 24) and 0xFF
+            fun nextByte(): Int {
+                state = state xor (state shl 13)
+                state = state xor (state ushr 17)
+                state = state xor (state shl 5)
+                return (state ushr 24) and 0xFF
             }
+
+            // Multi-scale seamless paper-tooth heightfield: 32x32 coarse paper fiber (bilinear),
+            // 64x64 medium grain, and 128x128 crisp micro-specks.
+            val coarseDim = size / 4
+            val coarse = IntArray(coarseDim * coarseDim) { nextByte() }
+            val medDim = size / 2
+            val med = IntArray(medDim * medDim) { nextByte() }
+
+            var maxTooth = 0
             for (y in 0 until size) {
+                val cy0 = y ushr 2
+                val cy1 = (cy0 + 1) and (coarseDim - 1)
+                val fy = y and 3
+                val my = y ushr 1
                 for (x in 0 until size) {
-                    state = state xor (state shl 13); state = state xor (state ushr 17); state = state xor (state shl 5)
-                    val fine = (state ushr 24) and 0xFF
-                    tooth[y * size + x] = (fine * 3 + coarse[(y / 2) * (size / 2) + (x / 2)]) ushr 2
+                    val cx0 = x ushr 2
+                    val cx1 = (cx0 + 1) and (coarseDim - 1)
+                    val fx = x and 3
+                    val c00 = coarse[cy0 * coarseDim + cx0]
+                    val c10 = coarse[cy0 * coarseDim + cx1]
+                    val c01 = coarse[cy1 * coarseDim + cx0]
+                    val c11 = coarse[cy1 * coarseDim + cx1]
+                    val top = c00 * (4 - fx) + c10 * fx
+                    val bot = c01 * (4 - fx) + c11 * fx
+                    val coarseVal = (top * (4 - fy) + bot * fy) ushr 4
+
+                    val medVal = med[my * medDim + (x ushr 1)]
+                    val fineVal = nextByte()
+                    val h = ((fineVal * 5 + medVal * 3 + coarseVal * 2) / 10).coerceIn(0, 255)
+                    tooth[y * size + x] = h
+                    hist[h]++
+                    if (h > maxTooth) maxTooth = h
                 }
             }
-            val floors = StylusCalibration.PENCIL_GRAIN_FLOORS
-            Array(floors.size) { band ->
-                val floor = floors[band]
-                val span = 255 - floor
+
+            // Sparse paper-tooth pore coverage across 4 pressure bands:
+            // Band 0 (~45%), Band 1 (~62%), Band 2 (~78%), Band 3 (~90%).
+            val coverages = floatArrayOf(0.45f, 0.62f, 0.78f, 0.90f)
+            Array(coverages.size) { band ->
+                val targetOpenPores = ((1f - coverages[band]) * total).roundToInt()
+                var acc = 0
+                var thresh = 0
+                for (v in 0..255) {
+                    acc += hist[v]
+                    if (acc >= targetOpenPores) {
+                        thresh = v
+                        break
+                    }
+                }
+                val span = (maxTooth - thresh).coerceAtLeast(1).toFloat()
                 val bmp = Bitmap.createBitmap(size, size, Bitmap.Config.ALPHA_8)
-                val pixels = ByteArray(size * size)
-                for (i in tooth.indices) {
+                val pixels = ByteArray(total)
+                for (i in 0 until total) {
                     val t = tooth[i]
-                    val shaped = if (t < 110) (t * 2) / 3 else minOf(255, t + (255 - t) / 2)
-                    pixels[i] = (floor + ((shaped * span) / 255)).coerceIn(floor, 255).toByte()
+                    pixels[i] = if (t < thresh) {
+                        0
+                    } else {
+                        val norm = ((t - thresh) / span).coerceIn(0f, 1f)
+                        // Hard-edged graphite peak so specks stay crisp on E Ink rather than muddy gray.
+                        (165f + 90f * sqrt(norm)).roundToInt().coerceIn(0, 255).toByte()
+                    }
                 }
                 bmp.copyPixelsFromBuffer(ByteBuffer.wrap(pixels))
                 BitmapShader(bmp, Shader.TileMode.REPEAT, Shader.TileMode.REPEAT)

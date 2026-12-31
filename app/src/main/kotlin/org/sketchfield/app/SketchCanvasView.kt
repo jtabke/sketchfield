@@ -20,6 +20,7 @@ import org.sketchfield.v2.document.SceneDocument
 import org.sketchfield.v2.document.WorldBounds
 import org.sketchfield.v2.ink.InputPoint
 import org.sketchfield.v2.ink.PackedSamples
+import org.sketchfield.v2.ink.ProductBrush
 import org.sketchfield.v2.tools.CanvasGestureEngine
 import org.sketchfield.v2.tools.GestureEffect
 import org.sketchfield.v2.tools.HoldSnapMachine
@@ -743,14 +744,18 @@ class SketchCanvasView(
         // 3. Live Shape preview + length/angle readout
         (stylusController.gesture as? StylusGesture.ShapeDraw)?.let { shape ->
             val sStart = shape.start; val sEnd = shape.end
-            val built = ShapeGenerator.buildForTool(shapeKind, sStart, sEnd, angleSnap, lineStyle, toolState, camera.scale)
-            if (built.strokes.isNotEmpty()) {
-                for (pts in built.strokes) {
-                    if (pts.isEmpty()) continue
-                    renderer.drawStroke(
-                        canvas, PackedSamples.from(pts), toolState.brush, toolState.color, built.worldScale,
-                        camera, toolState.paperTone, fastLivePreview = true,
-                    ) { drawPrimary -> drawWithSymmetryMirrors(canvas, drawPrimary) }
+            val pts = ShapeGenerator.build(shapeKind, sStart, sEnd, angleSnap)
+            if (pts.size >= 2) {
+                val worldScale = ProductBrush.worldScaleForZoom(toolState.widthScale, camera.scale)
+                fun drawPreview(p: List<InputPoint>, style: LineStyle) = renderer.drawStroke(
+                    canvas, PackedSamples.from(p), toolState.brush, toolState.color, worldScale,
+                    camera, toolState.paperTone, fastLivePreview = true, lineStyle = style,
+                ) { drawPrimary -> drawWithSymmetryMirrors(canvas, drawPrimary) }
+                if (shapeKind == ShapeKind.ARROW && lineStyle != LineStyle.SOLID && pts.size == 5) {
+                    drawPreview(pts.subList(0, 2), lineStyle)
+                    drawPreview(pts.subList(2, 5), LineStyle.SOLID)
+                } else {
+                    drawPreview(pts, lineStyle)
                 }
                 val dx = sEnd.x - sStart.x; val dy = sEnd.y - sStart.y
                 val len = hypot(dx, dy)

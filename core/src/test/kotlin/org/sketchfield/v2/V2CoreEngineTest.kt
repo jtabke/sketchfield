@@ -8,15 +8,22 @@ import org.junit.Test
 import org.sketchfield.v2.canvas.Camera
 import org.sketchfield.v2.document.Layer
 import org.sketchfield.v2.document.SceneDocument
+import org.sketchfield.v2.document.StrokeObject
 import org.sketchfield.v2.document.WorldBounds
 import org.sketchfield.v2.ink.InputPoint
+import org.sketchfield.v2.ink.LineStyle
 import org.sketchfield.v2.ink.PackedSamples
 import org.sketchfield.v2.ink.PaletteColor
 import org.sketchfield.v2.ink.PressureFeel
 import org.sketchfield.v2.ink.ProductBrush
 import org.sketchfield.v2.ink.StylusCalibration
+import org.sketchfield.v2.tools.EraserStyle
 import org.sketchfield.v2.tools.EraserTool
 import org.sketchfield.v2.tools.FreehandTool
+import org.sketchfield.v2.tools.ShapeKind
+import org.sketchfield.v2.tools.StylusToolController
+import org.sketchfield.v2.tools.StylusToolMode
+import org.sketchfield.v2.tools.SymmetryGuide
 import org.sketchfield.v2.tools.ToolState
 
 class V2CoreEngineTest {
@@ -300,5 +307,88 @@ class V2CoreEngineTest {
         // No-allocation fast path when all points are kept or size <= 2.
         assertTrue(withPressure.decimated(posEpsWorld = 0.35, checkPressure = true) === withPressure)
         assertTrue(rulerDec.decimated(posEpsWorld = 0.35) === rulerDec)
+    }
+
+    @Test fun unifiedLineStyleCommitsErasesSplitsAndExportsSvg() {
+        val cam = Camera()
+        val sym = SymmetryGuide()
+        val baseState = ToolState(brush = ProductBrush.FINELINER, color = PaletteColor.BLACK, eraserRadiusPx = 12f)
+
+        for (style in listOf(LineStyle.DASHED, LineStyle.DOTTED)) {
+            val doc = SceneDocument()
+            val controller = StylusToolController()
+            val start = InputPoint(0.0, 50.0, 1L, 0.6f)
+            val end = InputPoint(200.0, 50.0, 10L, 0.6f)
+
+            controller.onDown(
+                pointerId = 1, sx = 0f, sy = 50f, wx = 0.0, wy = 50.0,
+                isStylus = true, isEraser = false, mode = StylusToolMode.SHAPE,
+                shapeRecognition = false, toolState = baseState, camera = cam,
+                document = doc, symmetry = sym,
+            ) { start }
+            controller.onMoveShape(end)
+            val effect = controller.onUp(
+                liftedPointerId = 1, shapeKind = ShapeKind.LINE, angleSnap = false,
+                shapeRecognition = false, toolState = baseState, camera = cam,
+                document = doc, symmetry = sym, lineStyle = style,
+            ) { end }
+
+            assertTrue(effect.documentMutated)
+            assertEquals("Expected 1 unified StrokeObject for $style LINE", 1, doc.objects.size)
+            val committed = doc.objects[0] as StrokeObject
+            assertEquals(style, committed.lineStyle)
+
+            // SVG export emits stroke-dasharray matching the unified lineStyle.
+            val svg = java.io.StringWriter().also {
+                org.sketchfield.v2.export.V2SvgExport.write(doc.snapshot(), org.sketchfield.v2.canvas.PaperTone.WHITE, it)
+            }.toString()
+            assertTrue("Expected stroke-dasharray in SVG for $style: $svg", svg.contains("stroke-dasharray=\""))
+            if (style == LineStyle.DOTTED) {
+                assertTrue("Expected dotted dasharray prefix in SVG: $svg", svg.contains("stroke-dasharray=\"0.1 "))
+            }
+
+            // Whole-stroke eraser deletes the entire dashed/dotted line in 1 tap.
+            val strokeEraser = EraserTool()
+            val strokeEraseState = baseState.copy(eraserMode = true, eraserStyle = EraserStyle.STROKE)
+            strokeEraser.onDown(InputPoint(100.0, 50.0, 20L, 0.5f), strokeEraseState, cam, doc)
+            strokeEraser.onUp(InputPoint(100.0, 50.0, 21L, 0.5f), strokeEraseState, cam, doc)
+            assertEquals("Expected 1-tap erase for $style LINE", 0, doc.objects.size)
+
+            // Undo restores the unified stroke with its lineStyle intact.
+            assertTrue(doc.undo())
+            assertEquals(1, doc.objects.size)
+            assertEquals(style, (doc.objects[0] as StrokeObject).lineStyle)
+
+            // Partial eraser splits the stroke into 2 surviving segments, both preserving lineStyle.
+            val partialEraser = EraserTool()
+            val partialEraseState = baseState.copy(eraserMode = true, eraserStyle = EraserStyle.PARTIAL)
+            partialEraser.onDown(InputPoint(100.0, 50.0, 30L, 0.5f), partialEraseState, cam, doc)
+            partialEraser.onUp(InputPoint(100.0, 50.0, 31L, 0.5f), partialEraseState, cam, doc)
+            assertEquals("Expected 2 surviving split pieces for $style LINE", 2, doc.objects.size)
+            assertTrue(doc.objects.all { (it as StrokeObject).lineStyle == style })
+        }
+
+        // Dashed ARROW commits shaft (DASHED) + arrowhead (SOLID) in one atomic batch.
+        val arrowDoc = SceneDocument()
+        val arrowController = StylusToolController()
+        val a0 = InputPoint(0.0, 0.0, 1L, 0.6f)
+        val a1 = InputPoint(200.0, 0.0, 10L, 0.6f)
+        arrowController.onDown(
+            pointerId = 2, sx = 0f, sy = 0f, wx = 0.0, wy = 0.0,
+            isStylus = true, isEraser = false, mode = StylusToolMode.SHAPE,
+            shapeRecognition = false, toolState = baseState, camera = cam,
+            document = arrowDoc, symmetry = sym,
+        ) { a0 }
+        arrowController.onMoveShape(a1)
+        arrowController.onUp(
+            liftedPointerId = 2, shapeKind = ShapeKind.ARROW, angleSnap = false,
+            shapeRecognition = false, toolState = baseState, camera = cam,
+            document = arrowDoc, symmetry = sym, lineStyle = LineStyle.DASHED,
+        ) { a1 }
+        assertEquals(2, arrowDoc.objects.size)
+        assertEquals(LineStyle.DASHED, (arrowDoc.objects[0] as StrokeObject).lineStyle)
+        assertEquals(LineStyle.SOLID, (arrowDoc.objects[1] as StrokeObject).lineStyle)
+        assertTrue(arrowDoc.undo())
+        assertEquals(0, arrowDoc.objects.size)
     }
 }

@@ -427,17 +427,38 @@ class StylusToolController {
             if (liftedPointerId != g.pointerId) return StylusEffect.NONE
             gesture = StylusGesture.Idle
             val endPt = endSampleProvider(null)
-            val built = ShapeGenerator.buildForTool(shapeKind, g.start, endPt, angleSnap, lineStyle, toolState, camera.scale)
+            val worldScale = ProductBrush.worldScaleForZoom(toolState.widthScale, camera.scale)
             var mutated = false
-            if (built.strokes.isNotEmpty()) {
-                val batches = ArrayList<PackedSamples>(built.strokes.size * if (symmetry.active) 4 else 1)
-                for (pts in built.strokes) {
-                    if (pts.isEmpty()) continue
-                    batches.addAll(symmetry.mirrorBatches(PackedSamples.from(pts)))
+            if (shapeKind == ShapeKind.ARROW && lineStyle != LineStyle.SOLID) {
+                val (shaft, head) = ShapeGenerator.buildArrowParts(g.start, endPt, angleSnap)
+                val items = ArrayList<Pair<PackedSamples, LineStyle>>(if (symmetry.active) 8 else 2)
+                if (shaft.size >= 2) {
+                    for (batch in symmetry.mirrorBatches(PackedSamples.from(shaft))) {
+                        items.add(batch to lineStyle)
+                    }
                 }
-                if (batches.isNotEmpty()) {
-                    document.addStrokeBatch(toolState.brush, toolState.color, built.worldScale, batches)
+                if (head.size >= 2) {
+                    for (batch in symmetry.mirrorBatches(PackedSamples.from(head))) {
+                        items.add(batch to LineStyle.SOLID)
+                    }
+                }
+                if (items.isNotEmpty()) {
+                    document.addStyledStrokeBatch(toolState.brush, toolState.color, worldScale, items)
                     mutated = true
+                }
+            } else {
+                val pts = ShapeGenerator.build(shapeKind, g.start, endPt, angleSnap)
+                if (pts.size >= 2) {
+                    val samples = PackedSamples.from(pts)
+                    if (symmetry.active) {
+                        val batches = symmetry.mirrorBatches(samples)
+                        if (batches.isNotEmpty()) {
+                            document.addStrokeBatch(toolState.brush, toolState.color, worldScale, batches, lineStyle = lineStyle)
+                            mutated = true
+                        }
+                    } else {
+                        mutated = document.addStroke(toolState.brush, toolState.color, worldScale, samples, lineStyle = lineStyle) != null
+                    }
                 }
             }
             StylusEffect(

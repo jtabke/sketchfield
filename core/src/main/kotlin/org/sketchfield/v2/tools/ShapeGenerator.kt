@@ -20,16 +20,8 @@ enum class ShapeKind(val label: String) {
     DIAMOND("Diamond");
 }
 
-/** Stroke line pattern for straight lines and geometric shapes. */
-enum class LineStyle(val wire: Int, val label: String) {
-    SOLID(0, "Solid"),
-    DASHED(1, "Dashed"),
-    DOTTED(2, "Dotted");
-
-    companion object {
-        fun decode(wire: Int): LineStyle = entries.firstOrNull { it.wire == wire } ?: SOLID
-    }
-}
+/** Stroke line pattern for straight lines and geometric shapes (canonical enum in org.sketchfield.v2.ink). */
+typealias LineStyle = org.sketchfield.v2.ink.LineStyle
 
 /**
  * Generates crisp geometric shapes and styled (solid / dashed / dotted) sub-strokes.
@@ -94,6 +86,19 @@ object ShapeGenerator {
                 )
             }
         }
+    }
+
+    /**
+     * Build the shaft and arrowhead of an [ShapeKind.ARROW] as two separate polylines so
+     * non-solid line styles can render a dashed/dotted shaft with a crisp solid arrowhead.
+     */
+    fun buildArrowParts(start: InputPoint, end: InputPoint, angleSnap: Boolean): Pair<List<InputPoint>, List<InputPoint>> {
+        val tEnd = if (angleSnap) snap15(start, end) else end
+        val p = REFERENCE_PRESSURE
+        val t = tEnd.timeMs
+        val shaft = listOf(start.copy(pressure = p), tEnd.copy(pressure = p))
+        val head = buildArrowHead(start, tEnd, p, t)
+        return shaft to head
     }
 
     /**

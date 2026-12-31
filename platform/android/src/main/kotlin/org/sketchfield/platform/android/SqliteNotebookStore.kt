@@ -15,6 +15,7 @@ import org.sketchfield.v2.document.SceneDocument
 import org.sketchfield.v2.document.StrokeObject
 import org.sketchfield.v2.document.TextObject
 import org.sketchfield.v2.document.WorldBounds
+import org.sketchfield.v2.ink.LineStyle
 import org.sketchfield.v2.ink.PackedSamples
 import org.sketchfield.v2.ink.PaletteColor
 import org.sketchfield.v2.ink.ProductBrush
@@ -238,7 +239,7 @@ class SqliteNotebookStore(context: Context) {
         }
         val objects = ArrayList<CanvasObject>()
         db.rawQuery(
-            "SELECT id, layer_id, kind, brush, color, width_scale, payload, x, y, font_size, text_body FROM objects ORDER BY z_order ASC",
+            "SELECT id, layer_id, kind, brush, color, width_scale, payload, x, y, font_size, text_body, line_style FROM objects ORDER BY z_order ASC",
             null,
         ).use { c ->
             while (c.moveToNext()) {
@@ -247,8 +248,18 @@ class SqliteNotebookStore(context: Context) {
                 when (c.getInt(2)) {
                     KIND_STROKE -> {
                         val samples = PackedSamples.decode(c.getBlob(6))
-                        objects.add(StrokeObject(oid, lid, ProductBrush.decode(c.getInt(3)),
-                            PaletteColor.decode(c.getInt(4)), c.getFloat(5), samples))
+                        val lineStyle = LineStyle.decode(if (c.isNull(11)) 0 else c.getInt(11))
+                        objects.add(
+                            StrokeObject(
+                                id = oid,
+                                layerId = lid,
+                                brush = ProductBrush.decode(c.getInt(3)),
+                                color = PaletteColor.decode(c.getInt(4)),
+                                widthScale = c.getFloat(5),
+                                samples = samples,
+                                lineStyle = lineStyle,
+                            ),
+                        )
                     }
                     KIND_TEXT -> {
                         objects.add(TextObject(oid, lid, c.getDouble(7), c.getDouble(8),
@@ -347,11 +358,12 @@ class SqliteNotebookStore(context: Context) {
 
     private fun insertObjectRow(db: SQLiteDatabase, zOrder: Int, obj: CanvasObject, replace: Boolean) {
         val values = when (obj) {
-            is StrokeObject -> ContentValues(8).apply {
+            is StrokeObject -> ContentValues(9).apply {
                 put("id", obj.id); put("z_order", zOrder); put("layer_id", obj.layerId)
                 put("kind", KIND_STROKE); put("brush", obj.brush.wire)
                 put("color", obj.color.wire); put("width_scale", obj.widthScale)
                 put("payload", obj.samples.encode())
+                put("line_style", obj.lineStyle.wire)
             }
             is TextObject -> ContentValues(9).apply {
                 put("id", obj.id); put("z_order", zOrder); put("layer_id", obj.layerId)
@@ -396,10 +408,27 @@ class SqliteNotebookStore(context: Context) {
             applyWalPragmas(this)
             execSQL("CREATE TABLE IF NOT EXISTS meta (slot INTEGER PRIMARY KEY, revision INTEGER NOT NULL, next_id INTEGER NOT NULL)")
             execSQL("CREATE TABLE IF NOT EXISTS layers (id INTEGER PRIMARY KEY, z_order INTEGER NOT NULL, name TEXT NOT NULL, visible INTEGER NOT NULL, locked INTEGER NOT NULL, opacity REAL NOT NULL)")
-            execSQL("CREATE TABLE IF NOT EXISTS objects (id INTEGER PRIMARY KEY, z_order INTEGER NOT NULL, layer_id INTEGER NOT NULL, kind INTEGER NOT NULL, brush INTEGER, color INTEGER, width_scale REAL, payload BLOB, x REAL, y REAL, font_size REAL, text_body TEXT)")
+            execSQL("CREATE TABLE IF NOT EXISTS objects (id INTEGER PRIMARY KEY, z_order INTEGER NOT NULL, layer_id INTEGER NOT NULL, kind INTEGER NOT NULL, brush INTEGER, color INTEGER, width_scale REAL, payload BLOB, x REAL, y REAL, font_size REAL, text_body TEXT, line_style INTEGER NOT NULL DEFAULT 0)")
+            ensureObjectsLineStyleColumn(this)
         }
         sceneDbState = SceneDbState.Open(id, opened)
         return opened
+    }
+
+    private fun ensureObjectsLineStyleColumn(db: SQLiteDatabase) {
+        var hasLineStyle = false
+        db.rawQuery("PRAGMA table_info(objects)", null).use { c ->
+            val nameIdx = c.getColumnIndex("name")
+            while (c.moveToNext()) {
+                if (nameIdx >= 0 && c.getString(nameIdx) == "line_style") {
+                    hasLineStyle = true
+                    break
+                }
+            }
+        }
+        if (!hasLineStyle) {
+            db.execSQL("ALTER TABLE objects ADD COLUMN line_style INTEGER NOT NULL DEFAULT 0")
+        }
     }
 
     private class IndexHelper(context: Context, file: File) :

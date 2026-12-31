@@ -4,6 +4,7 @@ import android.graphics.Path
 import kotlin.math.abs
 import kotlin.math.sqrt
 import org.sketchfield.v2.document.StrokeObject
+import org.sketchfield.v2.ink.LineStyle
 import org.sketchfield.v2.ink.PackedSamples
 import org.sketchfield.v2.ink.ProductBrush
 import org.sketchfield.v2.ink.StylusCalibration
@@ -18,12 +19,14 @@ internal class StrokeGeometryCompiler {
         val originY: Double
         val widthScale: Float
         val flow: Float
+        val lineStyle: LineStyle
 
         class ConstantPath(
             override val originX: Double,
             override val originY: Double,
             override val widthScale: Float,
             override val flow: Float,
+            override val lineStyle: LineStyle,
             val strokeWidthWorld: Float,
             val path: Path?,
             val dotRadius: Float,
@@ -40,6 +43,7 @@ internal class StrokeGeometryCompiler {
             override val originY: Double,
             override val widthScale: Float,
             override val flow: Float,
+            override val lineStyle: LineStyle,
             val strokeWidthWorld: Float,
             val passes: List<MarkerPass>,
         ) : CachedStroke
@@ -49,6 +53,7 @@ internal class StrokeGeometryCompiler {
             override val originY: Double,
             override val widthScale: Float,
             override val flow: Float,
+            override val lineStyle: LineStyle,
             val path: Path,
         ) : CachedStroke
 
@@ -59,7 +64,35 @@ internal class StrokeGeometryCompiler {
             override val originY: Double,
             override val widthScale: Float,
             override val flow: Float,
+            override val lineStyle: LineStyle,
             val runs: List<PencilRun>,
+        ) : CachedStroke
+
+        class DashedPath(
+            override val originX: Double,
+            override val originY: Double,
+            override val widthScale: Float,
+            override val flow: Float,
+            override val lineStyle: LineStyle,
+            val brush: ProductBrush,
+            val strokeWidthWorld: Float,
+            val path: Path?,
+            val dotRadius: Float,
+            val pencilBand: Int = 1,
+            val pencilAlpha: Int = 220,
+        ) : CachedStroke
+
+        class DottedPath(
+            override val originX: Double,
+            override val originY: Double,
+            override val widthScale: Float,
+            override val flow: Float,
+            override val lineStyle: LineStyle,
+            val brush: ProductBrush,
+            val strokeWidthWorld: Float,
+            val path: Path,
+            val pencilBand: Int = 1,
+            val pencilAlpha: Int = 220,
         ) : CachedStroke
     }
 
@@ -74,7 +107,36 @@ internal class StrokeGeometryCompiler {
 
     data class PencilRunKey(val band: Int, val alpha: Int)
 
+    private class LiveMarkerState(
+        val originX: Double,
+        val originY: Double,
+        val widthScale: Float,
+        val flow: Float,
+        val w: Float,
+    ) {
+        var compiledCount: Int = 1
+        var xs = FloatArray(128)
+        var ys = FloatArray(128)
+        var arcs = FloatArray(128)
+        var m: Int = 1
+        var passState: MarkerPassState = MarkerPassState.AwaitingHeading(passStart = 0)
+        val passes = ArrayList<CachedStroke.MarkerPass>(8).apply {
+            add(CachedStroke.MarkerPass(null, 0f, 0f))
+        }
+        var activePath: Path? = null
+
+        fun ensureCap(need: Int) {
+            if (need <= xs.size) return
+            var next = xs.size
+            while (next < need) next *= 2
+            xs = xs.copyOf(next)
+            ys = ys.copyOf(next)
+            arcs = arcs.copyOf(next)
+        }
+    }
+
     private val strokeCache = HashMap<Long, CachedStroke>(256)
+    private var liveMarkerState: LiveMarkerState? = null
 
     // Reusable ribbon buffers (zero allocation per stroke).
     private var ribX = FloatArray(128)
@@ -89,6 +151,7 @@ internal class StrokeGeometryCompiler {
 
     fun clear() {
         strokeCache.clear()
+        liveMarkerState = null
     }
 
     fun pruneDead(liveIds: Set<Long>) {
@@ -100,11 +163,13 @@ internal class StrokeGeometryCompiler {
         return if (existing != null &&
             existing.originX == obj.samples.x(0) &&
             existing.originY == obj.samples.y(0) &&
-            existing.widthScale == obj.widthScale
+            existing.widthScale == obj.widthScale &&
+            existing.lineStyle == obj.lineStyle
         ) {
             existing
         } else {
-            compile(obj.samples, obj.brush, obj.widthScale, flow = 1.0f).also { strokeCache[obj.id] = it }
+            compile(obj.samples, obj.brush, obj.widthScale, flow = 1.0f, lineStyle = obj.lineStyle)
+                .also { strokeCache[obj.id] = it }
         }
     }
 
@@ -114,16 +179,27 @@ internal class StrokeGeometryCompiler {
         widthScale: Float,
         flow: Float = 1.0f,
         fastLivePreview: Boolean = false,
+        lineStyle: LineStyle = LineStyle.SOLID,
     ): CachedStroke {
         val ox = samples.x(0); val oy = samples.y(0)
         val n = samples.size
 
+        if (lineStyle == LineStyle.DASHED) {
+            return compileDashedPath(ox, oy, widthScale, flow, brush, samples)
+        }
+        if (lineStyle == LineStyle.DOTTED) {
+            return compileDottedPath(ox, oy, widthScale, flow, brush, samples)
+        }
+
         if (!brush.pressureSensitive) {
             val w = brush.widthAt(0.5f, widthScale).coerceAtLeast(0.02f)
             if (brush == ProductBrush.MARKER) {
+                if (fastLivePreview) {
+                    return compileLiveMarker(ox, oy, widthScale, flow, samples, w)
+                }
                 return compileMarkerPasses(ox, oy, widthScale, flow, samples, w)
             }
-            if (n == 1) return CachedStroke.ConstantPath(ox, oy, widthScale, flow, w, null, w * 0.5f)
+            if (n == 1) return CachedStroke.ConstantPath(ox, oy, widthScale, flow, LineStyle.SOLID, w, null, w * 0.5f)
             val p = Path()
             p.moveTo(0f, 0f)
             var lx = 0f; var ly = 0f; var moved = false
@@ -135,7 +211,7 @@ internal class StrokeGeometryCompiler {
                 p.lineTo(x, y)
                 lx = x; ly = y; moved = true
             }
-            return CachedStroke.ConstantPath(ox, oy, widthScale, flow, w, if (moved) p else null, w * 0.5f)
+            return CachedStroke.ConstantPath(ox, oy, widthScale, flow, LineStyle.SOLID, w, if (moved) p else null, w * 0.5f)
         }
 
         if (brush == ProductBrush.PENCIL && !fastLivePreview) {
@@ -151,6 +227,277 @@ internal class StrokeGeometryCompiler {
         ribX = ribX.copyOf(next); ribY = ribY.copyOf(next); ribR = ribR.copyOf(next)
         ribLx = ribLx.copyOf(next); ribLy = ribLy.copyOf(next)
         ribRx = ribRx.copyOf(next); ribRy = ribRy.copyOf(next)
+    }
+
+    private fun compileLiveMarker(
+        ox: Double,
+        oy: Double,
+        widthScale: Float,
+        flow: Float,
+        samples: PackedSamples,
+        w: Float,
+    ): CachedStroke.MarkerPasses {
+        val n = samples.size
+        val existing = liveMarkerState
+        val st = if (existing != null &&
+            existing.originX == ox &&
+            existing.originY == oy &&
+            existing.widthScale == widthScale &&
+            existing.flow == flow &&
+            n >= existing.compiledCount
+        ) {
+            existing
+        } else {
+            LiveMarkerState(ox, oy, widthScale, flow, w).also { liveMarkerState = it }
+        }
+
+        if (n <= st.compiledCount) {
+            return CachedStroke.MarkerPasses(ox, oy, widthScale, flow, LineStyle.SOLID, w, st.passes)
+        }
+
+        val minStep = minOf(0.8f, w * 0.12f).coerceAtLeast(0.02f)
+        val minSeg = minOf(0.5f, w * 0.08f).coerceAtLeast(0.01f)
+        val minTurnArc = (w * 0.50f).coerceAtLeast(0.15f)
+        val minCrossArc = (w * 2.0f).coerceAtLeast(0.6f)
+        val crossRadSq = (w * 0.58f) * (w * 0.58f)
+
+        for (i in st.compiledCount until n) {
+            val sx = (samples.x(i) - ox).toFloat()
+            val sy = (samples.y(i) - oy).toFloat()
+            val prevIdx = st.m - 1
+            val dx = sx - st.xs[prevIdx]
+            val dy = sy - st.ys[prevIdx]
+            val d = sqrt(dx * dx + dy * dy)
+            if (d < minStep) continue
+
+            val curIdx = st.m
+            st.ensureCap(curIdx + 1)
+            st.xs[curIdx] = sx
+            st.ys[curIdx] = sy
+            st.arcs[curIdx] = st.arcs[prevIdx] + d
+            st.m = curIdx + 1
+
+            var startedNewPass = false
+            if (d >= minSeg) {
+                val ux = dx / d
+                val uy = dy / d
+                when (val ps = st.passState) {
+                    is MarkerPassState.AwaitingHeading -> {
+                        st.passState = MarkerPassState.Tracking(ps.passStart, ux, uy)
+                    }
+                    is MarkerPassState.Tracking -> {
+                        val passArc = st.arcs[curIdx] - st.arcs[ps.passStart]
+                        var shouldSplit = false
+                        if (passArc >= minTurnArc && (ps.refDx * ux + ps.refDy * uy) < -0.20f) {
+                            shouldSplit = true
+                        } else if (passArc >= minCrossArc && curIdx - ps.passStart >= 6) {
+                            val curArc = st.arcs[curIdx]
+                            var checks = 0
+                            var j = curIdx - 4
+                            while (j >= ps.passStart && checks < 64) {
+                                if (curArc - st.arcs[j] >= minCrossArc) {
+                                    val ex = sx - st.xs[j]
+                                    val ey = sy - st.ys[j]
+                                    if (ex * ex + ey * ey < crossRadSq) {
+                                        shouldSplit = true
+                                        break
+                                    }
+                                    checks++
+                                }
+                                j -= 2
+                            }
+                        }
+                        if (shouldSplit && prevIdx > ps.passStart) {
+                            val newPath = Path()
+                            newPath.moveTo(st.xs[prevIdx], st.ys[prevIdx])
+                            newPath.lineTo(sx, sy)
+                            st.passes.add(CachedStroke.MarkerPass(newPath, st.xs[prevIdx], st.ys[prevIdx]))
+                            st.activePath = newPath
+                            ps.passStart = prevIdx
+                            ps.refDx = ux
+                            ps.refDy = uy
+                            startedNewPass = true
+                        } else {
+                            val bx = ps.refDx * 0.72f + ux * 0.28f
+                            val by = ps.refDy * 0.72f + uy * 0.28f
+                            val bl = sqrt(bx * bx + by * by)
+                            if (bl > 1e-4f) {
+                                ps.refDx = bx / bl
+                                ps.refDy = by / bl
+                            }
+                        }
+                    }
+                }
+            }
+            if (!startedNewPass) {
+                val curPath = st.activePath
+                if (curPath == null) {
+                    val p = Path()
+                    p.moveTo(st.xs[prevIdx], st.ys[prevIdx])
+                    p.lineTo(sx, sy)
+                    st.activePath = p
+                    st.passes[st.passes.lastIndex] = CachedStroke.MarkerPass(p, st.xs[prevIdx], st.ys[prevIdx])
+                } else {
+                    curPath.lineTo(sx, sy)
+                }
+            }
+        }
+        st.compiledCount = n
+        return CachedStroke.MarkerPasses(ox, oy, widthScale, flow, LineStyle.SOLID, w, st.passes)
+    }
+
+    private fun buildFilteredPolyline(
+        ox: Double,
+        oy: Double,
+        samples: PackedSamples,
+        minStep: Float,
+    ): Int {
+        val n = samples.size
+        ensureCap(1)
+        ribX[0] = 0f; ribY[0] = 0f; ribR[0] = 0f
+        var m = 1
+        for (i in 1 until n) {
+            val sx = (samples.x(i) - ox).toFloat()
+            val sy = (samples.y(i) - oy).toFloat()
+            val dx = sx - ribX[m - 1]
+            val dy = sy - ribY[m - 1]
+            val d = sqrt(dx * dx + dy * dy)
+            if (i < n - 1 && d < minStep) continue
+            if (d <= 1e-5f) continue
+            ensureCap(m + 1)
+            ribX[m] = sx; ribY[m] = sy; ribR[m] = ribR[m - 1] + d
+            m++
+        }
+        return m
+    }
+
+    private fun averagePressureAndTilt(brush: ProductBrush, samples: PackedSamples): Pair<Float, Float> {
+        if (!brush.pressureSensitive) return 0.5f to 0f
+        val n = samples.size
+        var sumP = 0f
+        var sumT = 0f
+        for (i in 0 until n) {
+            sumP += samples.pressure(i)
+            if (brush.tiltSensitive) sumT += samples.tiltRad(i)
+        }
+        return (sumP / n) to (if (brush.tiltSensitive) sumT / n else 0f)
+    }
+
+    private fun compileDashedPath(
+        ox: Double,
+        oy: Double,
+        widthScale: Float,
+        flow: Float,
+        brush: ProductBrush,
+        samples: PackedSamples,
+    ): CachedStroke.DashedPath {
+        val (avgP, avgT) = averagePressureAndTilt(brush, samples)
+        val w = brush.widthAt(avgP, widthScale, avgT).coerceAtLeast(0.02f)
+        val band = if (brush == ProductBrush.PENCIL) grainBand(avgP) else 1
+        val pAlpha = if (brush == ProductBrush.PENCIL) quantizeAlpha(StylusCalibration.pencilAlpha(avgP, avgT, flow)) else 255
+        if (samples.size <= 1) {
+            return CachedStroke.DashedPath(ox, oy, widthScale, flow, LineStyle.DASHED, brush, w, null, w * 0.5f, band, pAlpha)
+        }
+        val minStep = minOf(0.5f, w * 0.15f).coerceAtLeast(0.01f)
+        val m = buildFilteredPolyline(ox, oy, samples, minStep)
+        val totalLen = ribR[m - 1]
+        if (m <= 1 || totalLen <= 1e-4f) {
+            return CachedStroke.DashedPath(ox, oy, widthScale, flow, LineStyle.DASHED, brush, w, null, w * 0.5f, band, pAlpha)
+        }
+
+        var dashLen = maxOf(14f, w * 3.8f)
+        var gapLen = maxOf(10f, w * 2.6f)
+        val cycle = dashLen + gapLen
+        val maxSegments = 180f
+        if (totalLen / cycle > maxSegments) {
+            val scale = totalLen / (maxSegments * cycle)
+            dashLen *= scale
+            gapLen *= scale
+        }
+
+        val out = Path()
+        var inDash = true
+        var remaining = dashLen
+        var dashOpen = false
+        for (i in 1 until m) {
+            val x0 = ribX[i - 1]; val y0 = ribY[i - 1]
+            val dx = ribX[i] - x0; val dy = ribY[i] - y0
+            val segLen = ribR[i] - ribR[i - 1]
+            if (segLen <= 1e-5f) continue
+            var offset = 0f
+            while (offset < segLen - 1e-5f) {
+                val step = minOf(remaining, segLen - offset)
+                val nextOffset = offset + step
+                if (inDash) {
+                    if (!dashOpen) {
+                        val t0 = offset / segLen
+                        out.moveTo(x0 + dx * t0, y0 + dy * t0)
+                        dashOpen = true
+                    }
+                    val t1 = nextOffset / segLen
+                    out.lineTo(x0 + dx * t1, y0 + dy * t1)
+                }
+                offset = nextOffset
+                remaining -= step
+                if (remaining <= 1e-4f) {
+                    inDash = !inDash
+                    remaining = if (inDash) dashLen else gapLen
+                    dashOpen = false
+                }
+            }
+        }
+        return CachedStroke.DashedPath(
+            ox, oy, widthScale, flow, LineStyle.DASHED, brush, w,
+            if (out.isEmpty) null else out, w * 0.5f, band, pAlpha,
+        )
+    }
+
+    private fun compileDottedPath(
+        ox: Double,
+        oy: Double,
+        widthScale: Float,
+        flow: Float,
+        brush: ProductBrush,
+        samples: PackedSamples,
+    ): CachedStroke.DottedPath {
+        val (avgP, avgT) = averagePressureAndTilt(brush, samples)
+        val w = brush.widthAt(avgP, widthScale, avgT).coerceAtLeast(0.02f)
+        val dotR = (w * 0.52f).coerceAtLeast(0.02f)
+        val band = if (brush == ProductBrush.PENCIL) grainBand(avgP) else 1
+        val pAlpha = if (brush == ProductBrush.PENCIL) quantizeAlpha(StylusCalibration.pencilAlpha(avgP, avgT, flow)) else 255
+        val out = Path()
+        if (samples.size <= 1) {
+            out.addCircle(0f, 0f, dotR, Path.Direction.CW)
+            return CachedStroke.DottedPath(ox, oy, widthScale, flow, LineStyle.DOTTED, brush, w, out, band, pAlpha)
+        }
+        val minStep = minOf(0.5f, w * 0.15f).coerceAtLeast(0.01f)
+        val m = buildFilteredPolyline(ox, oy, samples, minStep)
+        val totalLen = ribR[m - 1]
+        if (m <= 1 || totalLen <= 1e-4f) {
+            out.addCircle(0f, 0f, dotR, Path.Direction.CW)
+            return CachedStroke.DottedPath(ox, oy, widthScale, flow, LineStyle.DOTTED, brush, w, out, band, pAlpha)
+        }
+
+        val maxDots = 180
+        val spacing = maxOf(maxOf(9f, w * 2.4f), totalLen / (maxDots - 1).toFloat())
+        out.addCircle(ribX[0], ribY[0], dotR, Path.Direction.CW)
+        var dots = 1
+        var s = spacing
+        var segIdx = 0
+        while (s <= totalLen + 1e-3f && dots < maxDots) {
+            val target = minOf(s, totalLen)
+            while (segIdx < m - 2 && ribR[segIdx + 1] < target) segIdx++
+            val a0 = ribR[segIdx]
+            val a1 = ribR[segIdx + 1]
+            val segLen = a1 - a0
+            val t = if (segLen > 1e-5f) ((target - a0) / segLen).coerceIn(0f, 1f) else 0f
+            val px = ribX[segIdx] + (ribX[segIdx + 1] - ribX[segIdx]) * t
+            val py = ribY[segIdx] + (ribY[segIdx + 1] - ribY[segIdx]) * t
+            out.addCircle(px, py, dotR, Path.Direction.CW)
+            dots++
+            s += spacing
+        }
+        return CachedStroke.DottedPath(ox, oy, widthScale, flow, LineStyle.DOTTED, brush, w, out, band, pAlpha)
     }
 
     private fun compileMarkerPasses(
@@ -198,7 +545,7 @@ internal class StrokeGeometryCompiler {
                 passes.add(CachedStroke.MarkerPass(p, ribX[startIdx], ribY[startIdx]))
             }
         }
-        return CachedStroke.MarkerPasses(ox, oy, widthScale, flow, w, passes)
+        return CachedStroke.MarkerPasses(ox, oy, widthScale, flow, LineStyle.SOLID, w, passes)
     }
 
     private fun compileOpaqueRibbon(
@@ -214,7 +561,7 @@ internal class StrokeGeometryCompiler {
         var fx = 0f; var fy = 0f
         var fw = brush.widthAt(samples.pressure(0), widthScale, samples.tiltRad(0)).coerceAtLeast(0.02f)
         out.addCircle(fx, fy, fw * 0.5f, Path.Direction.CW)
-        if (n == 1) return CachedStroke.RibbonPath(ox, oy, widthScale, flow, out)
+        if (n == 1) return CachedStroke.RibbonPath(ox, oy, widthScale, flow, LineStyle.SOLID, out)
 
         var ribN = 0
         fun push(x: Float, y: Float, r: Float) {
@@ -237,7 +584,7 @@ internal class StrokeGeometryCompiler {
         if (ribN >= 2 && ribR[ribN - 1] >= 0.02f) {
             out.addCircle(ribX[ribN - 1], ribY[ribN - 1], ribR[ribN - 1], Path.Direction.CW)
         }
-        return CachedStroke.RibbonPath(ox, oy, widthScale, flow, out)
+        return CachedStroke.RibbonPath(ox, oy, widthScale, flow, LineStyle.SOLID, out)
     }
 
     private fun compilePencilRuns(
@@ -258,7 +605,7 @@ internal class StrokeGeometryCompiler {
         var curPath = Path().apply { addCircle(fx, fy, fw * 0.5f, Path.Direction.CW) }
         if (n == 1) {
             runs.add(CachedStroke.PencilRun(curPath, runBand, runAlpha))
-            return CachedStroke.PencilRuns(ox, oy, widthScale, flow, runs)
+            return CachedStroke.PencilRuns(ox, oy, widthScale, flow, LineStyle.SOLID, runs)
         }
 
         var ribN = 0
@@ -293,7 +640,7 @@ internal class StrokeGeometryCompiler {
         }
         appendRibbonToPath(curPath, ribX, ribY, ribR, ribLx, ribLy, ribRx, ribRy, ribN, addJointCaps = false)
         runs.add(CachedStroke.PencilRun(curPath, runBand, runAlpha))
-        return CachedStroke.PencilRuns(ox, oy, widthScale, flow, runs)
+        return CachedStroke.PencilRuns(ox, oy, widthScale, flow, LineStyle.SOLID, runs)
     }
 
     companion object {

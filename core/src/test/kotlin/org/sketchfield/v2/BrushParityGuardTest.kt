@@ -47,15 +47,22 @@ class BrushParityGuardTest {
     }
 
     @Test fun booxLiveTintMatchesRerenderedDensityForAllBrushes() {
+        // PENCIL uses BOOX native STROKE_STYLE_CHARCOAL_V2 sparse stipple directly (no white tint).
+        assertEquals(0f, ProductBrush.PENCIL.profile.booxLiveTintWhite, 1e-5f)
+        val lightMean = StylusCalibration.expectedPencilGrainMean(band = 0)
+        val normalMean = StylusCalibration.expectedPencilGrainMean(band = 1)
+        val medMean = StylusCalibration.expectedPencilGrainMean(band = 2)
+        val firmMean = StylusCalibration.expectedPencilGrainMean(band = 3)
+        assertTrue("Light Pencil grain mean should be 0.42..0.55, got $lightMean", lightMean in 0.42f..0.55f)
+        assertTrue("Firm Pencil grain mean should be 0.78..0.85, got $firmMean", firmMean in 0.78f..0.85f)
+        assertTrue("Pencil grain mean must increase with pressure", lightMean < normalMean && normalMean < medMean && medMean < firmMean)
+
         for (brush in ProductBrush.entries) {
+            if (brush == ProductBrush.PENCIL) continue
             val booxEffectiveDensity = 1f - brush.profile.booxLiveTintWhite
             val rerenderDensity = when (brush.profile.blendKind) {
                 BlendKind.OPAQUE -> 1.0f
-                BlendKind.GRAPHITE_GRAIN -> {
-                    val alpha = StylusCalibration.pencilAlpha(0.50f) / 255f
-                    val grain = StylusCalibration.expectedPencilGrainMean(band = 1)
-                    alpha * grain
-                }
+                BlendKind.GRAPHITE_GRAIN -> StylusCalibration.expectedPencilGrainMean(band = 1)
                 BlendKind.MULTIPLY_BUILDUP -> StylusCalibration.MARKER_ALPHA / 255f
             }
             val diff = abs(booxEffectiveDensity - rerenderDensity)
@@ -64,19 +71,18 @@ class BrushParityGuardTest {
                 diff <= 0.06f,
             )
         }
-        // Firm Pencil strokes must also stay within ±5% of BOOX live tint so ALL 13 colors
-        // (including Black, Purple, Red, Blue, and Teal) stay visually locked on re-render.
-        val pencilLive = 1f - ProductBrush.PENCIL.profile.booxLiveTintWhite
-        val pencilFirm = (StylusCalibration.pencilAlpha(0.85f) / 255f) * StylusCalibration.expectedPencilGrainMean(band = 3)
-        assertTrue(
-            "Firm Pencil darkened too much vs live: live=$pencilLive vs firm=$pencilFirm",
-            abs(pencilFirm - pencilLive) <= 0.05f,
-        )
     }
 
     @Test fun booxLiveWidthsMatchRerenderedWidthsWithoutLowEndDrop() {
-        // Empirical BOOX Note Air 3 C TouchHelper FOUNTAIN response fraction across raw Wacom force.
+        // Empirical BOOX Note Air 3 C TouchHelper response fractions across raw Wacom force.
         fun booxFountainFrac(raw: Float): Float = (0.16 + 0.84 * raw.toDouble().pow(0.85)).toFloat()
+        fun booxNeoBrushFrac(raw: Float): Float = 0.10f + 0.90f * raw
+
+        // BRUSH must be clearly distinct from CONTOUR in expressive width range.
+        assertTrue(
+            "BRUSH maxWidth (${ProductBrush.BRUSH.maxWidth}) must be clearly wider than CONTOUR (${ProductBrush.CONTOUR.maxWidth})",
+            ProductBrush.BRUSH.maxWidth >= ProductBrush.CONTOUR.maxWidth * 2.5f,
+        )
 
         for (brush in ProductBrush.entries) {
             if (!brush.supportsHardwareRawInk(PaletteColor.BLACK)) continue
@@ -84,13 +90,14 @@ class BrushParityGuardTest {
             val booxNominalPx = p.maxWidth * p.booxLiveWidthMult
             if (brush.pressureSensitive) {
                 assertTrue(
-                    "${brush.displayName} BOOX live floor too small (< 5 px) — risks FOUNTAIN low-end skips",
+                    "${brush.displayName} BOOX live floor too small (< 5 px) — risks low-end skips",
                     p.booxLiveMinPx >= 5.0f,
                 )
                 for (raw in floatArrayOf(0.20f, 0.55f)) {
                     val cal = PressureFeel.BALANCED.calibrate(raw)
                     val rerenderW = brush.widthAt(cal)
-                    val booxLiveW = booxNominalPx * booxFountainFrac(raw)
+                    val liveFrac = if (brush == ProductBrush.BRUSH) booxNeoBrushFrac(raw) else booxFountainFrac(raw)
+                    val booxLiveW = booxNominalPx * liveFrac
                     val relDiff = abs(rerenderW - booxLiveW) / rerenderW.coerceAtLeast(1f)
                     assertTrue(
                         "Width mismatch on ${brush.displayName} at raw=$raw: live=${"%.2f".format(booxLiveW)}px vs rerender=${"%.2f".format(rerenderW)}px (${(relDiff * 100).toInt()}%)",

@@ -7,6 +7,7 @@ import org.sketchfield.v2.document.FillObject
 import org.sketchfield.v2.document.SceneDocument
 import org.sketchfield.v2.document.StrokeObject
 import org.sketchfield.v2.document.TextObject
+import org.sketchfield.v2.ink.LineStyle
 import org.sketchfield.v2.ink.PaletteColor
 import org.sketchfield.v2.ink.ProductBrush
 import org.sketchfield.v2.ink.StylusCalibration
@@ -107,7 +108,12 @@ object V2SvgExport {
         for (i in 1 until pts.size) {
             d.append(" L${f(pts.x(i) - ox)},${f(pts.y(i) - oy)}")
         }
-        out.append("    <path d=\"$d\" fill=\"none\" stroke=\"$col\" stroke-width=\"${f(sw)}\" stroke-linecap=\"round\" stroke-linejoin=\"round\"$opAttr/>\n")
+        val dashAttr = when (s.lineStyle) {
+            LineStyle.SOLID -> ""
+            LineStyle.DASHED -> " stroke-dasharray=\"${f(sw * 3.5)} ${f(sw * 2.5)}\""
+            LineStyle.DOTTED -> " stroke-dasharray=\"0.1 ${f(sw * 2.4)}\""
+        }
+        out.append("    <path d=\"$d\" fill=\"none\" stroke=\"$col\" stroke-width=\"${f(sw)}\" stroke-linecap=\"round\" stroke-linejoin=\"round\"$dashAttr$opAttr/>\n")
     }
 
     private fun hex(rgb: Int): String = String.format(Locale.US, "#%06x", rgb and 0xFFFFFF)

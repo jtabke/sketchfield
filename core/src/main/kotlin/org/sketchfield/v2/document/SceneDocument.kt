@@ -1,5 +1,6 @@
 package org.sketchfield.v2.document
 
+import org.sketchfield.v2.ink.LineStyle
 import org.sketchfield.v2.ink.PackedSamples
 import org.sketchfield.v2.ink.PaletteColor
 import org.sketchfield.v2.ink.ProductBrush
@@ -83,24 +84,28 @@ class StrokeObject(
     val color: PaletteColor,
     val widthScale: Float,
     val samples: PackedSamples,
+    val lineStyle: LineStyle = LineStyle.SOLID,
 ) : CanvasObject {
     override val bounds: WorldBounds = WorldBounds.ofPoints(samples, brush.maxRadius(widthScale))
 
     override fun withLayer(newLayerId: Long): StrokeObject =
-        StrokeObject(id, newLayerId, brush, color, widthScale, samples)
+        StrokeObject(id, newLayerId, brush, color, widthScale, samples, lineStyle)
 
     override fun withId(newId: Long): StrokeObject =
-        StrokeObject(newId, layerId, brush, color, widthScale, samples)
+        StrokeObject(newId, layerId, brush, color, widthScale, samples, lineStyle)
 
     fun withColor(newColor: PaletteColor): StrokeObject =
-        StrokeObject(id, layerId, brush, newColor, widthScale, samples)
+        StrokeObject(id, layerId, brush, newColor, widthScale, samples, lineStyle)
 
     override fun translated(dx: Double, dy: Double): StrokeObject =
-        StrokeObject(id, layerId, brush, color, widthScale, samples.translated(dx, dy))
+        StrokeObject(id, layerId, brush, color, widthScale, samples.translated(dx, dy), lineStyle)
 
     override fun transformed(dx: Double, dy: Double, pivotX: Double, pivotY: Double, scale: Double, angleRad: Double): StrokeObject =
-        StrokeObject(id, layerId, brush, color, (widthScale * scale.toFloat()).coerceIn(0.25f, 6f),
-            samples.transformed(dx, dy, pivotX, pivotY, scale, angleRad))
+        StrokeObject(
+            id, layerId, brush, color, (widthScale * scale.toFloat()).coerceIn(0.25f, 6f),
+            samples.transformed(dx, dy, pivotX, pivotY, scale, angleRad),
+            lineStyle,
+        )
 
     fun hitTest(wx: Double, wy: Double, tolerance: Double): Boolean {
         val pad = tolerance + brush.maxRadius(widthScale)
@@ -386,10 +391,11 @@ class SceneDocument(
         widthScale: Float,
         samples: PackedSamples,
         layerId: Long = activeLayerId,
+        lineStyle: LineStyle = LineStyle.SOLID,
     ): StrokeObject? {
         val target = layerList.firstOrNull { it.id == layerId } ?: return null
         if (!target.visible || target.locked) return null
-        val stroke = StrokeObject(nextId++, layerId, brush, color, widthScale, samples)
+        val stroke = StrokeObject(nextId++, layerId, brush, color, widthScale, samples, lineStyle)
         pushUndo(UndoDelta.RemoveTail(1, stroke.bounds))
         mutableObjects.add(stroke)
         bump(stroke.bounds, appendedCount = 1)
@@ -402,10 +408,30 @@ class SceneDocument(
         widthScale: Float,
         batches: List<PackedSamples>,
         layerId: Long = activeLayerId,
+        lineStyle: LineStyle = LineStyle.SOLID,
     ): List<StrokeObject> {
         val target = layerList.firstOrNull { it.id == layerId } ?: return emptyList()
         if (!target.visible || target.locked || batches.isEmpty()) return emptyList()
-        val created = batches.map { StrokeObject(nextId++, layerId, brush, color, widthScale, it) }
+        val created = batches.map { StrokeObject(nextId++, layerId, brush, color, widthScale, it, lineStyle) }
+        val damage = created.fold(created.first().bounds) { acc, s -> acc.union(s.bounds) }
+        pushUndo(UndoDelta.RemoveTail(created.size, damage))
+        mutableObjects.addAll(created)
+        bump(damage, appendedCount = created.size)
+        return created
+    }
+
+    fun addStyledStrokeBatch(
+        brush: ProductBrush,
+        color: PaletteColor,
+        widthScale: Float,
+        items: List<Pair<PackedSamples, LineStyle>>,
+        layerId: Long = activeLayerId,
+    ): List<StrokeObject> {
+        val target = layerList.firstOrNull { it.id == layerId } ?: return emptyList()
+        if (!target.visible || target.locked || items.isEmpty()) return emptyList()
+        val created = items.map { (samples, style) ->
+            StrokeObject(nextId++, layerId, brush, color, widthScale, samples, style)
+        }
         val damage = created.fold(created.first().bounds) { acc, s -> acc.union(s.bounds) }
         pushUndo(UndoDelta.RemoveTail(created.size, damage))
         mutableObjects.addAll(created)

@@ -61,9 +61,9 @@ enum class ProductBrush(
         displayName = "Pencil",
         roleLabel = "Sketch & tilt shade",
         profile = BrushProfile(
-            minWidth = 1.1f,
+            minWidth = 1.8f,
             maxWidth = 6.4f,
-            pressureExp = 1.55f,
+            pressureExp = 1.25f,
             tiltWidthMax = 2.4f,
             blendKind = BlendKind.GRAPHITE_GRAIN,
             baseAlpha = 230,
@@ -389,11 +389,11 @@ object StylusCalibration {
     const val MARKER_ALPHA = 84
     const val WHITE_MARKER_ALPHA = 150
 
-    /** Shared sparse graphite tooth floors (bands 0..3) used by StrokeRenderer and parity tests. */
-    val PENCIL_GRAIN_FLOORS = intArrayOf(0, 0, 18, 56)
+    /** Shared fine graphite tooth floors (bands 0..3) used by StrokeRenderer and parity tests. */
+    val PENCIL_GRAIN_FLOORS = intArrayOf(55, 95, 145, 195)
 
-    /** Sparse paper-tooth stipple mean alphas (bands 0..3): light strokes ~0.45 with real white pores, firm ~0.85. */
-    private val PENCIL_GRAIN_MEANS = floatArrayOf(0.45f, 0.62f, 0.78f, 0.85f)
+    /** Fine paper-tooth stipple mean alphas (bands 0..3): continuous on thin lines, builds up on overlap. */
+    private val PENCIL_GRAIN_MEANS = floatArrayOf(0.58f, 0.72f, 0.84f, 0.92f)
 
     /** Mean effective shader alpha in [0..1] for a given pressure band (0..3). */
     fun expectedPencilGrainMean(band: Int): Float =

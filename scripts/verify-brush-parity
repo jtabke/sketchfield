@@ -62,7 +62,7 @@ TMPDIR = sys.argv[1]
 OUT_PATH = sys.argv[2]
 PKG = "org.sketchfield.prototype.editor"
 ACT = "org.sketchfield.app.StudioActivity"
-BRUSHES = ["pencil", "fineliner", "contour", "chisel", "brush"]
+BRUSHES = ["pencil", "fineliner", "contour", "chisel", "brush", "marker"]
 INK_LUMA_THRESHOLD = 235
 HAS_FFMPEG = shutil.which("ffmpeg") is not None
 
@@ -196,6 +196,7 @@ FONT_5X7 = {
     "G": ["01110", "10001", "10000", "10111", "10001", "10001", "01110"],
     "H": ["10001", "10001", "10001", "11111", "10001", "10001", "10001"],
     "I": ["01110", "00100", "00100", "00100", "00100", "00100", "01110"],
+    "K": ["10001", "10010", "10100", "11000", "10100", "10010", "10001"],
     "L": ["10000", "10000", "10000", "10000", "10000", "10000", "11111"],
     "M": ["10001", "11011", "10101", "10101", "10001", "10001", "10001"],
     "N": ["10001", "11001", "10101", "10011", "10001", "10001", "10001"],
@@ -208,6 +209,7 @@ FONT_5X7 = {
     "V": ["10001", "10001", "10001", "10001", "10001", "01010", "00100"],
     "W": ["10001", "10001", "10001", "10101", "10101", "11011", "10001"],
     "X": ["10001", "10001", "01010", "00100", "01010", "10001", "10001"],
+    "Z": ["11111", "00001", "00010", "00100", "01000", "10000", "11111"],
     "0": ["01110", "10011", "10101", "10101", "11001", "10001", "01110"],
     "1": ["00100", "01100", "00100", "00100", "00100", "00100", "01110"],
     "2": ["01110", "10001", "00001", "00110", "01000", "10000", "11111"],
@@ -289,43 +291,125 @@ def downsample_gray(buf, w, h, dst_w, dst_h):
     return out
 
 
-def analyze_roi(gray, rw, rh, horiz_y0, horiz_y1):
-    min_x, max_x = rw, -1
-    min_y, max_y = rh, -1
-    h_min_y, h_max_y = rh, -1
+def analyze_band_continuity(gray, rw, rh, x_start, x_end, y_center, half_band):
+    y0 = max(0, y_center - half_band)
+    y1 = min(rh, y_center + half_band + 1)
+    x0 = max(0, x_start)
+    x1 = min(rw, x_end)
+    total_cols = max(1, x1 - x0)
+    covered = 0
+    max_gap = 0
+    cur_gap = 0
     dark_sum = 0
     ink_count = 0
+    min_y, max_y = rh, -1
 
-    for y in range(rh):
-        base = y * rw
-        in_horiz = horiz_y0 <= y < horiz_y1
-        for x in range(rw):
-            v = gray[base + x]
+    for x in range(x0, x1):
+        col_has_ink = False
+        for y in range(y0, y1):
+            v = gray[y * rw + x]
             if v < INK_LUMA_THRESHOLD:
+                col_has_ink = True
                 ink_count += 1
                 dark_sum += (255 - v)
-                if x < min_x:
-                    min_x = x
-                if x > max_x:
-                    max_x = x
                 if y < min_y:
                     min_y = y
                 if y > max_y:
                     max_y = y
-                if in_horiz:
-                    if y < h_min_y:
-                        h_min_y = y
-                    if y > h_max_y:
-                        h_max_y = y
+        if col_has_ink:
+            covered += 1
+            cur_gap = 0
+        else:
+            cur_gap += 1
+            if cur_gap > max_gap:
+                max_gap = cur_gap
 
-    if ink_count == 0:
-        return {"w": 0, "h": 0, "h_thick": 0, "mean_dark": 0.0, "pixels": 0}
     return {
-        "w": max_x - min_x + 1,
-        "h": max_y - min_y + 1,
-        "h_thick": (h_max_y - h_min_y + 1) if h_max_y >= h_min_y else 0,
-        "mean_dark": dark_sum / ink_count,
+        "continuity": 100.0 * covered / total_cols,
+        "max_gap": max_gap,
+        "thick": (max_y - min_y + 1) if max_y >= min_y else 0,
+        "mean_dark": (dark_sum / ink_count) if ink_count else 0.0,
         "pixels": ink_count,
+    }
+
+
+def find_horizontal_line_ys(gray, rw, rh, x_start, x_end):
+    """Auto-locate the 3 horizontal test stroke Y centers inside the top 65% of the ROI."""
+    x0 = max(0, x_start)
+    x1 = min(rw, x_end)
+    scan_h = int(rh * 0.68)
+    row_counts = [0] * scan_h
+    for y in range(scan_h):
+        base = y * rw
+        c = 0
+        for x in range(x0, x1):
+            if gray[base + x] < INK_LUMA_THRESHOLD:
+                c += 1
+        row_counts[y] = c
+
+    # Cluster contiguous rows that have horizontal stroke ink (>= 30% of span)
+    min_row_ink = max(20, int((x1 - x0) * 0.15))
+    peaks = []
+    y = 0
+    while y < scan_h:
+        if row_counts[y] >= min_row_ink:
+            y_start = y
+            best_y = y
+            while y < scan_h and row_counts[y] >= min_row_ink:
+                if row_counts[y] > row_counts[best_y]:
+                    best_y = y
+                y += 1
+            peaks.append((y_start + y - 1) // 2)
+        else:
+            y += 1
+    return peaks[:3]
+
+
+def analyze_overlap(gray, rw, rh, cx, cy, half_box=12):
+    """Measure peak & mean ink darkness inside the overlapping X-crossing center box."""
+    x0 = max(0, cx - half_box)
+    x1 = min(rw, cx + half_box + 1)
+    y0 = max(0, cy - half_box)
+    y1 = min(rh, cy + half_box + 1)
+    darks = []
+    for y in range(y0, y1):
+        base = y * rw
+        for x in range(x0, x1):
+            v = gray[base + x]
+            if v < INK_LUMA_THRESHOLD:
+                darks.append(255 - v)
+    if not darks:
+        return {"overlap_dark": 0.0, "overlap_peak": 0}
+    darks.sort()
+    top_slice = darks[len(darks) // 2:]
+    return {
+        "overlap_dark": sum(top_slice) / len(top_slice),
+        "overlap_peak": darks[-1],
+    }
+
+
+def analyze_roi(gray, rw, rh, line_x0, line_x1, fallback_ys, cross_cx, cross_cy):
+    ink_count = 0
+    dark_sum = 0
+    for v in gray:
+        if v < INK_LUMA_THRESHOLD:
+            ink_count += 1
+            dark_sum += (255 - v)
+
+    detected_ys = find_horizontal_line_ys(gray, rw, rh, line_x0, line_x1)
+    line_ys = detected_ys if len(detected_ys) == 3 else fallback_ys
+    bands = [analyze_band_continuity(gray, rw, rh, line_x0, line_x1, yc, half_band=24) for yc in line_ys]
+    # Locate overlap center relative to detected firm line if available
+    ov_cy = (line_ys[2] + int((line_ys[2] - line_ys[1]) * 1.38)) if len(detected_ys) == 3 else cross_cy
+    ov = analyze_overlap(gray, rw, rh, cross_cx, ov_cy)
+    return {
+        "pixels": ink_count,
+        "mean_dark": (dark_sum / ink_count) if ink_count else 0.0,
+        "light": bands[0],
+        "normal": bands[1],
+        "firm": bands[2],
+        "overlap_dark": ov["overlap_dark"],
+        "overlap_peak": ov["overlap_peak"],
     }
 
 
@@ -335,19 +419,20 @@ wm = adb("shell", "wm", "size")
 m = re.search(r"Physical size:\s*(\d+)x(\d+)", wm)
 W, H = (int(m.group(1)), int(m.group(2))) if m else (1860, 2480)
 
-# Stroke coordinates well inside the clean white canvas (away from top bar & side rail)
-DIAG_X0, DIAG_Y0 = int(W * 0.25), int(H * 0.30)
-DIAG_X1, DIAG_Y1 = int(W * 0.72), int(H * 0.50)
-HORIZ_X0, HORIZ_Y = int(W * 0.25), int(H * 0.60)
-HORIZ_X1 = int(W * 0.72)
+# ROI matching DebugHarnessController.drawParityTestStrokes()
+X0, X1 = int(W * 0.28), int(W * 0.72)
+Y_LIGHT, Y_NORM, Y_FIRM = int(H * 0.32), int(H * 0.40), int(H * 0.48)
+Y_ZIG_BOT = int(H * 0.63)
 
 PAD_X, PAD_Y = int(W * 0.04), int(H * 0.04)
-ROI_X = max(int(W * 0.14), DIAG_X0 - PAD_X)
-ROI_Y = max(int(H * 0.12), DIAG_Y0 - PAD_Y)
-ROI_W = min(W - ROI_X - 20, (DIAG_X1 + PAD_X) - ROI_X)
-ROI_H = min(H - ROI_Y - 20, (HORIZ_Y + PAD_Y) - ROI_Y)
-HORIZ_REL_Y0 = max(0, (HORIZ_Y - ROI_Y) - PAD_Y)
-HORIZ_REL_Y1 = min(ROI_H, (HORIZ_Y - ROI_Y) + PAD_Y)
+ROI_X = max(int(W * 0.14), X0 - PAD_X)
+ROI_Y = max(int(H * 0.12), Y_LIGHT - PAD_Y)
+ROI_W = min(W - ROI_X - 20, (X1 + PAD_X) - ROI_X)
+ROI_H = min(H - ROI_Y - 20, (Y_ZIG_BOT + PAD_Y) - ROI_Y)
+
+LINE_REL_X0 = (X0 - ROI_X) + 8
+LINE_REL_X1 = (X1 - ROI_X) - 8
+LINE_REL_YS = [Y_LIGHT - ROI_Y, Y_NORM - ROI_Y, Y_FIRM - ROI_Y]
 
 print(f"[parity] Launching disposable blank parity fixture on {W}x{H} (ROI {ROI_W}x{ROI_H} @ {ROI_X},{ROI_Y})...")
 adb("shell", "input", "keyevent", "KEYCODE_WAKEUP")
@@ -360,88 +445,127 @@ time.sleep(1.5)
 
 results = []
 panels = []
+failures = []
 
 for idx, brush in enumerate(BRUSHES, 1):
-    print(f"[{idx}/{len(BRUSHES)}] Capturing {brush}...")
+    print(f"[{idx}/{len(BRUSHES)}] Verifying {brush} (initial + pan/zoom/rotate + return 100%)...")
     bench_cmd("clear")
-    time.sleep(0.35)
+    bench_cmd("move_canvas", "reset")
+    time.sleep(0.25)
     bench_cmd("brush", brush)
-    time.sleep(0.4)
-
-    stylus_swipe(DIAG_X0, DIAG_Y0, DIAG_X1, DIAG_Y1, 450)
-    time.sleep(0.15)
-    stylus_swipe(HORIZ_X0, HORIZ_Y, HORIZ_X1, HORIZ_Y, 400)
-    time.sleep(0.15)
-
-    live_path = os.path.join(TMPDIR, f"{brush}_live.png")
-    rerender_path = os.path.join(TMPDIR, f"{brush}_rerender.png")
-
-    screencap(live_path)
+    time.sleep(0.2)
+    bench_cmd("draw_test_strokes")
     bench_cmd("flush")
-    time.sleep(0.6)
-    screencap(rerender_path)
+    time.sleep(0.55)
 
-    live_gray = read_gray_roi(live_path, ROI_X, ROI_Y, ROI_W, ROI_H)
-    rerender_gray = read_gray_roi(rerender_path, ROI_X, ROI_Y, ROI_W, ROI_H)
+    init_path = os.path.join(TMPDIR, f"{brush}_init.png")
+    screencap(init_path)
 
-    m_live = analyze_roi(live_gray, ROI_W, ROI_H, HORIZ_REL_Y0, HORIZ_REL_Y1)
-    m_re = analyze_roi(rerender_gray, ROI_W, ROI_H, HORIZ_REL_Y0, HORIZ_REL_Y1)
-    results.append((brush, m_live, m_re))
-    panels.append((brush, live_gray, rerender_gray))
+    # Exercise full canvas-move pipeline: pan -> zoom out -> rotate -> zoom in -> return to 100%
+    bench_cmd("move_canvas", "pan:160,-110")
+    time.sleep(0.25)
+    bench_cmd("move_canvas", "zoom:0.60")
+    time.sleep(0.25)
+    bench_cmd("move_canvas", "rotate:22")
+    time.sleep(0.25)
+    bench_cmd("move_canvas", "zoom:1.80")
+    time.sleep(0.35)
+    zoom_path = os.path.join(TMPDIR, f"{brush}_zoom.png")
+    screencap(zoom_path)
 
-print("\n=== Brush Live vs Re-render Parity (ROI px & mean ink darkness 0..255) ===")
+    bench_cmd("move_canvas", "reset")
+    bench_cmd("flush")
+    time.sleep(0.55)
+    after_path = os.path.join(TMPDIR, f"{brush}_after.png")
+    screencap(after_path)
+
+    init_gray = read_gray_roi(init_path, ROI_X, ROI_Y, ROI_W, ROI_H)
+    after_gray = read_gray_roi(after_path, ROI_X, ROI_Y, ROI_W, ROI_H)
+    zoom_gray = read_gray_roi(zoom_path, ROI_X, ROI_Y, ROI_W, ROI_H)
+
+    cross_cx = (LINE_REL_X0 + LINE_REL_X1) // 2
+    cross_cy = int((int(H * 0.59)) - ROI_Y)
+    m_init = analyze_roi(init_gray, ROI_W, ROI_H, LINE_REL_X0, LINE_REL_X1, LINE_REL_YS, cross_cx, cross_cy)
+    m_after = analyze_roi(after_gray, ROI_W, ROI_H, LINE_REL_X0, LINE_REL_X1, LINE_REL_YS, cross_cx, cross_cy)
+    results.append((brush, m_init, m_after))
+    panels.append((brush, init_gray, after_gray, zoom_gray))
+
+    # Hard regression assertions (never silently pass on 0px or broken strokes!)
+    min_pixels = 2500
+    if m_init["pixels"] < min_pixels:
+        failures.append(f"{brush}: initial ink too small ({m_init['pixels']} px < {min_pixels})")
+    if m_after["pixels"] < min_pixels:
+        failures.append(f"{brush}: after-move ink too small ({m_after['pixels']} px < {min_pixels})")
+    for label in ("light", "normal", "firm"):
+        bi = m_init[label]
+        ba = m_after[label]
+        if bi["continuity"] < 96.0 or bi["max_gap"] > 3:
+            failures.append(f"{brush} ({label}) initial broken: cont={bi['continuity']:.1f}% max_gap={bi['max_gap']}px")
+        if ba["continuity"] < 96.0 or ba["max_gap"] > 3:
+            failures.append(f"{brush} ({label}) after-move broken: cont={ba['continuity']:.1f}% max_gap={ba['max_gap']}px")
+    if brush in ("pencil", "marker"):
+        single_d = m_after["light"]["mean_dark"] if brush == "pencil" else m_after["normal"]["mean_dark"]
+        if m_after["overlap_dark"] <= single_d + 15.0:
+            failures.append(f"{brush}: overlap did not darken (single={single_d:.1f}, overlap={m_after['overlap_dark']:.1f})")
+    if m_init["pixels"] > 0:
+        px_ratio = m_after["pixels"] / m_init["pixels"]
+        if abs(px_ratio - 1.0) > 0.12:
+            failures.append(f"{brush}: after-move pixel drift {px_ratio:.2f}x (init={m_init['pixels']} after={m_after['pixels']})")
+    if abs(m_after["mean_dark"] - m_init["mean_dark"]) > 15.0:
+        failures.append(f"{brush}: after-move darkness drift {m_after['mean_dark'] - m_init['mean_dark']:+.1f}")
+
+print("\n=== Brush Render, Overlap & Canvas-Move Parity (100% Initial vs After Pan/Zoom/Rotate -> 100%) ===")
 hdr = (
-    f"{'Brush':<10} | {'Live WxH':>11} | {'ReRn WxH':>11} | "
-    f"{'Live H-px':>9} | {'ReRn H-px':>9} | {'Live Dark':>9} | {'ReRn Dark':>9} | {'Dark d':>7}"
+    f"{'Brush':<10} | {'Init px':>8} | {'Move px':>8} | "
+    f"{'L-Cont':>7} | {'L-Gap':>5} | {'Init D':>6} | {'Move D':>6} | {'Ovrlp D':>7}"
 )
 print(hdr)
 print("-" * len(hdr))
-for brush, ml, mr in results:
-    dark_delta = mr["mean_dark"] - ml["mean_dark"]
+for brush, mi, ma in results:
     print(
-        f"{brush:<10} | {ml['w']:>4}x{ml['h']:<6} | {mr['w']:>4}x{mr['h']:<6} | "
-        f"{ml['h_thick']:>9d} | {mr['h_thick']:>9d} | {ml['mean_dark']:>9.1f} | "
-        f"{mr['mean_dark']:>9.1f} | {dark_delta:>+7.1f}"
+        f"{brush:<10} | {mi['pixels']:>8d} | {ma['pixels']:>8d} | "
+        f"{ma['light']['continuity']:>6.1f}% | {ma['light']['max_gap']:>3d}px | "
+        f"{mi['mean_dark']:>6.1f} | {ma['mean_dark']:>6.1f} | {ma['overlap_dark']:>7.1f}"
     )
 
 # ── Compose visual comparison sheet (captures/brush_parity.png) ─────────────
-CELL_W = 520
+CELL_W = 420
 CELL_H = max(140, int(CELL_W * ROI_H / max(1, ROI_W)))
 LABEL_W = 150
 HEADER_H = 38
 ROW_GAP = 8
 COL_GAP = 8
-SHEET_W = LABEL_W + CELL_W * 2 + COL_GAP * 3
+SHEET_W = LABEL_W + CELL_W * 3 + COL_GAP * 4
 SHEET_H = HEADER_H + len(panels) * (CELL_H + ROW_GAP) + ROW_GAP
 
 sheet = bytearray([245] * (SHEET_W * SHEET_H))
 draw_text(sheet, SHEET_W, SHEET_H, 14, 12, "BRUSH", scale=2, color=15)
-draw_text(sheet, SHEET_W, SHEET_H, LABEL_W + COL_GAP + 10, 12, "LIVE (PRE-FLUSH)", scale=2, color=15)
-draw_text(sheet, SHEET_W, SHEET_H, LABEL_W + COL_GAP * 2 + CELL_W + 10, 12, "RE-RENDER (POST-FLUSH)", scale=2, color=15)
+draw_text(sheet, SHEET_W, SHEET_H, LABEL_W + COL_GAP + 10, 12, "INITIAL 100%", scale=2, color=15)
+draw_text(sheet, SHEET_W, SHEET_H, LABEL_W + COL_GAP * 2 + CELL_W + 10, 12, "AFTER MOVE 100%", scale=2, color=15)
+draw_text(sheet, SHEET_W, SHEET_H, LABEL_W + COL_GAP * 3 + CELL_W * 2 + 10, 12, "ZOOMED 180% ROT", scale=2, color=15)
 
-for row_i, ((brush, live_gray, rerender_gray), (_, ml, mr)) in enumerate(zip(panels, results)):
+for row_i, ((brush, init_gray, after_gray, zoom_gray), (_, mi, ma)) in enumerate(zip(panels, results)):
     y0 = HEADER_H + row_i * (CELL_H + ROW_GAP)
-    # Row divider
     for x in range(SHEET_W):
         sheet[(y0 - 2) * SHEET_W + x] = 180
 
     draw_text(sheet, SHEET_W, SHEET_H, 14, y0 + 18, brush, scale=2, color=10)
-    draw_text(sheet, SHEET_W, SHEET_H, 14, y0 + 46, f"L:{ml['h_thick']}PX D:{ml['mean_dark']:.0f}", scale=1, color=40)
-    draw_text(sheet, SHEET_W, SHEET_H, 14, y0 + 62, f"R:{mr['h_thick']}PX D:{mr['mean_dark']:.0f}", scale=1, color=40)
+    draw_text(sheet, SHEET_W, SHEET_H, 14, y0 + 46, f"LC:{ma['light']['continuity']:.0f} G:{ma['light']['max_gap']}", scale=1, color=40)
+    draw_text(sheet, SHEET_W, SHEET_H, 14, y0 + 62, f"D:{mi['mean_dark']:.0f}/{ma['mean_dark']:.0f}", scale=1, color=40)
 
-    live_small = downsample_gray(live_gray, ROI_W, ROI_H, CELL_W, CELL_H)
-    re_small = downsample_gray(rerender_gray, ROI_W, ROI_H, CELL_W, CELL_H)
+    init_s = downsample_gray(init_gray, ROI_W, ROI_H, CELL_W, CELL_H)
+    after_s = downsample_gray(after_gray, ROI_W, ROI_H, CELL_W, CELL_H)
+    zoom_s = downsample_gray(zoom_gray, ROI_W, ROI_H, CELL_W, CELL_H)
 
-    x_live = LABEL_W + COL_GAP
-    x_re = LABEL_W + COL_GAP * 2 + CELL_W
+    xs = (LABEL_W + COL_GAP, LABEL_W + COL_GAP * 2 + CELL_W, LABEL_W + COL_GAP * 3 + CELL_W * 2)
     for py in range(CELL_H):
         dst_row = (y0 + py) * SHEET_W
         src_row = py * CELL_W
-        sheet[dst_row + x_live:dst_row + x_live + CELL_W] = live_small[src_row:src_row + CELL_W]
-        sheet[dst_row + x_re:dst_row + x_re + CELL_W] = re_small[src_row:src_row + CELL_W]
+        sheet[dst_row + xs[0]:dst_row + xs[0] + CELL_W] = init_s[src_row:src_row + CELL_W]
+        sheet[dst_row + xs[1]:dst_row + xs[1] + CELL_W] = after_s[src_row:src_row + CELL_W]
+        sheet[dst_row + xs[2]:dst_row + xs[2] + CELL_W] = zoom_s[src_row:src_row + CELL_W]
 
-    # Subtle 1px border around each cell
-    for bx in (x_live, x_re):
+    for bx in xs:
         for px in range(bx, bx + CELL_W):
             sheet[y0 * SHEET_W + px] = 160
             sheet[(y0 + CELL_H - 1) * SHEET_W + px] = 160
@@ -451,4 +575,11 @@ for row_i, ((brush, live_gray, rerender_gray), (_, ml, mr)) in enumerate(zip(pan
 
 write_gray_png(OUT_PATH, SHEET_W, SHEET_H, sheet)
 print(f"\nSaved visual comparison sheet to {OUT_PATH} ({SHEET_W}x{SHEET_H})")
+
+if failures:
+    print("\nFAILURES:")
+    for f in failures:
+        print(f"  - {f}")
+    sys.exit(1)
+print("\nALL BRUSH PARITY & CANVAS-MOVE CHECKS PASSED.")
 PY

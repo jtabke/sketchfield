@@ -1,0 +1,52 @@
+#!/usr/bin/env bash
+# End-to-end Sketchfield dev verification loop.
+# Runs static invariants, pure-Kotlin unit tests, Android lint, and — when an
+# ADB device is connected — on-device brush rendering + canvas-move parity
+# verification followed by installing the fast R8 booxFast APK in-place.
+#
+# Usage:
+#   ./scripts/dev-verify [--skip-device] [--with-heavy-bench]
+
+set -euo pipefail
+
+SKIP_DEVICE=false
+WITH_HEAVY=false
+
+while [[ $# -gt 0 ]]; do
+  case "$1" in
+    --skip-device) SKIP_DEVICE=true; shift ;;
+    --with-heavy-bench) WITH_HEAVY=true; shift ;;
+    *) echo "Usage: $0 [--skip-device] [--with-heavy-bench]" >&2; exit 2 ;;
+  esac
+done
+
+echo "==> [1/4] Static invariants & Python unit tests"
+python3 -m unittest discover -s scripts -p 'test_*.py'
+
+echo "==> [2/4] Core JVM tests & Android lint"
+./scripts/lab-build :core:test :app:lintDebug
+
+if [[ "$SKIP_DEVICE" == "true" ]]; then
+  echo "==> Skipping on-device checks (--skip-device)"
+  exit 0
+fi
+
+if ! adb get-state >/dev/null 2>&1; then
+  echo "==> No ADB device connected; skipping on-device parity & install."
+  exit 0
+fi
+
+echo "==> [3/4] On-device 6-brush render & canvas-move parity gate"
+./scripts/verify-brush-parity --build --out captures/brush_parity.png
+
+if [[ "$WITH_HEAVY" == "true" ]]; then
+  echo "==> [3b/4] On-device heavy latency benchmark"
+  ./scripts/bench-boox-heavy
+fi
+
+echo "==> [4/4] Building & installing booxFast APK in-place (preserving user notebooks)"
+./scripts/lab-build -PbooxApp=true :app:assembleBooxFast
+adb install -r app/build/outputs/apk/booxFast/app-booxFast.apk
+adb shell am start -W -n org.sketchfield.prototype.editor/org.sketchfield.app.StudioActivity
+
+echo "==> dev-verify PASSED."

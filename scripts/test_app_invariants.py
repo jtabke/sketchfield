@@ -207,6 +207,23 @@ class AppArchitectureInvariantsTest(unittest.TestCase):
             f"SketchCanvasView.kt grew to {loc} LOC (limit: < 820 LOC); keep responsibilities delegated",
         )
 
+    def test_pencil_shader_immutable_and_ribbon_winding_consistent(self) -> None:
+        renderer = self._read("platform/android/src/main/kotlin/org/sketchfield/platform/android/StrokeRenderer.kt")
+        draw_fn_idx = renderer.index("private fun drawCompiledStrokeGeometry(")
+        companion_idx = renderer.index("private companion object")
+        draw_body = renderer[draw_fn_idx:companion_idx]
+        self.assertNotIn(
+            "setLocalMatrix(",
+            draw_body,
+            "Never mutate BitmapShader.setLocalMatrix() inside drawCompiledStrokeGeometry (causes SkShader churn & RenderNode hazards)",
+        )
+        compiler = self._read("platform/android/src/main/kotlin/org/sketchfield/platform/android/StrokeGeometryCompiler.kt")
+        self.assertNotIn(
+            "Path.Direction.CW",
+            compiler,
+            "Ribbon start/end/joint caps must use Path.Direction.CCW to match appendRibbonToPath winding (prevents endpoint holes)",
+        )
+
 
 if __name__ == "__main__":
     unittest.main()

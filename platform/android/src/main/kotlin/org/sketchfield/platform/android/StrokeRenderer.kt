@@ -68,7 +68,6 @@ class StrokeRenderer {
         style = Paint.Style.FILL
     }
     private val fillDstRect = RectF()
-    private val grainShaderMatrix = Matrix()
     private var gridCoords = FloatArray(0)
 
     private fun ensureGridCoords(needed: Int): FloatArray {
@@ -565,18 +564,13 @@ class StrokeRenderer {
             }
             is StrokeGeometryCompiler.CachedStroke.PencilRuns -> {
                 fillPaint.color = argb
-                grainShaderMatrix.setTranslate(
-                    ((strokeId * 37L) and 127L).toFloat(),
-                    ((strokeId * 73L) and 127L).toFloat(),
-                )
+                val phase = (strokeId and 3L).toInt()
                 var activeBand = -1
                 try {
                     for (run in cached.runs) {
                         fillPaint.alpha = run.alpha
                         if (run.band != activeBand) {
-                            val shader = pencilGrainShaders[run.band]
-                            shader.setLocalMatrix(grainShaderMatrix)
-                            fillPaint.shader = shader
+                            fillPaint.shader = pencilGrainShaders[run.band][phase]
                             activeBand = run.band
                         }
                         canvas.drawPath(run.path, fillPaint)
@@ -606,12 +600,7 @@ class StrokeRenderer {
                         }
                     }
                     ProductBrush.PENCIL -> {
-                        grainShaderMatrix.setTranslate(
-                            ((strokeId * 37L) and 127L).toFloat(),
-                            ((strokeId * 73L) and 127L).toFloat(),
-                        )
-                        val shader = pencilGrainShaders[cached.pencilBand]
-                        shader.setLocalMatrix(grainShaderMatrix)
+                        val shader = pencilGrainShaders[cached.pencilBand][(strokeId and 3L).toInt()]
                         if (cached.path != null) {
                             strokePaint.color = argb
                             strokePaint.alpha = cached.pencilAlpha
@@ -663,12 +652,7 @@ class StrokeRenderer {
                         canvas.drawPath(cached.path, markerFillPaint)
                     }
                     ProductBrush.PENCIL -> {
-                        grainShaderMatrix.setTranslate(
-                            ((strokeId * 37L) and 127L).toFloat(),
-                            ((strokeId * 73L) and 127L).toFloat(),
-                        )
-                        val shader = pencilGrainShaders[cached.pencilBand]
-                        shader.setLocalMatrix(grainShaderMatrix)
+                        val shader = pencilGrainShaders[cached.pencilBand][(strokeId and 3L).toInt()]
                         fillPaint.color = argb
                         fillPaint.alpha = cached.pencilAlpha
                         fillPaint.shader = shader
@@ -864,7 +848,10 @@ class StrokeRenderer {
     }
 
     private companion object {
-        val pencilGrainShaders: Array<BitmapShader> by lazy {
+        // 4 pressure bands x 4 immutable phase-shifted BitmapShaders sharing the same 4 ALPHA_8
+        // bitmaps (64 KB total). Never mutating setLocalMatrix() during drawScene avoids Skia
+        // SkShader native instance churn and RenderNode recording hazards on canvas move.
+        val pencilGrainShaders: Array<Array<BitmapShader>> by lazy {
             val size = 128
             val total = size * size
             val tooth = IntArray(total)
@@ -877,69 +864,61 @@ class StrokeRenderer {
                 return (state ushr 24) and 0xFF
             }
 
-            // Multi-scale seamless paper-tooth heightfield: 32x32 coarse paper fiber (bilinear),
-            // 64x64 medium grain, and 128x128 crisp micro-specks.
-            val coarseDim = size / 4
-            val coarse = IntArray(coarseDim * coarseDim) { nextByte() }
+            // High-frequency seamless paper-tooth heightfield: 64x64 micro-fiber + 128x128 crisp
+            // 1-2px graphite specks so thin strokes stay 100% continuous without 4x4 crater gaps.
             val medDim = size / 2
             val med = IntArray(medDim * medDim) { nextByte() }
 
             var maxTooth = 0
             for (y in 0 until size) {
-                val cy0 = y ushr 2
-                val cy1 = (cy0 + 1) and (coarseDim - 1)
-                val fy = y and 3
                 val my = y ushr 1
                 for (x in 0 until size) {
-                    val cx0 = x ushr 2
-                    val cx1 = (cx0 + 1) and (coarseDim - 1)
-                    val fx = x and 3
-                    val c00 = coarse[cy0 * coarseDim + cx0]
-                    val c10 = coarse[cy0 * coarseDim + cx1]
-                    val c01 = coarse[cy1 * coarseDim + cx0]
-                    val c11 = coarse[cy1 * coarseDim + cx1]
-                    val top = c00 * (4 - fx) + c10 * fx
-                    val bot = c01 * (4 - fx) + c11 * fx
-                    val coarseVal = (top * (4 - fy) + bot * fy) ushr 4
-
                     val medVal = med[my * medDim + (x ushr 1)]
                     val fineVal = nextByte()
-                    val h = ((fineVal * 5 + medVal * 3 + coarseVal * 2) / 10).coerceIn(0, 255)
+                    val h = ((fineVal * 7 + medVal * 3) / 10).coerceIn(0, 255)
                     tooth[y * size + x] = h
                     hist[h]++
                     if (h > maxTooth) maxTooth = h
                 }
             }
 
-            // Sparse paper-tooth pore coverage across 4 pressure bands:
-            // Band 0 (~45%), Band 1 (~62%), Band 2 (~78%), Band 3 (~90%).
-            val coverages = floatArrayOf(0.45f, 0.62f, 0.78f, 0.90f)
+            val floors = StylusCalibration.PENCIL_GRAIN_FLOORS
+            val coverages = floatArrayOf(0.62f, 0.74f, 0.85f, 0.93f)
+            val phaseOffsets = arrayOf(0f to 0f, 37f to 73f, 74f to 19f, 111f to 92f)
             Array(coverages.size) { band ->
-                val targetOpenPores = ((1f - coverages[band]) * total).roundToInt()
+                val targetPores = ((1f - coverages[band]) * total).roundToInt()
                 var acc = 0
                 var thresh = 0
                 for (v in 0..255) {
                     acc += hist[v]
-                    if (acc >= targetOpenPores) {
+                    if (acc >= targetPores) {
                         thresh = v
                         break
                     }
                 }
                 val span = (maxTooth - thresh).coerceAtLeast(1).toFloat()
+                val floorVal = floors[band].toFloat()
                 val bmp = Bitmap.createBitmap(size, size, Bitmap.Config.ALPHA_8)
                 val pixels = ByteArray(total)
                 for (i in 0 until total) {
                     val t = tooth[i]
                     pixels[i] = if (t < thresh) {
-                        0
+                        val sub = (t.toFloat() / thresh.coerceAtLeast(1)).coerceIn(0f, 1f)
+                        (floorVal * (0.75f + 0.25f * sub)).roundToInt().coerceIn(0, 255).toByte()
                     } else {
                         val norm = ((t - thresh) / span).coerceIn(0f, 1f)
-                        // Hard-edged graphite peak so specks stay crisp on E Ink rather than muddy gray.
-                        (165f + 90f * sqrt(norm)).roundToInt().coerceIn(0, 255).toByte()
+                        (185f + 70f * sqrt(norm)).roundToInt().coerceIn(0, 255).toByte()
                     }
                 }
                 bmp.copyPixelsFromBuffer(ByteBuffer.wrap(pixels))
-                BitmapShader(bmp, Shader.TileMode.REPEAT, Shader.TileMode.REPEAT)
+                Array(phaseOffsets.size) { p ->
+                    val (tx, ty) = phaseOffsets[p]
+                    BitmapShader(bmp, Shader.TileMode.REPEAT, Shader.TileMode.REPEAT).apply {
+                        if (tx != 0f || ty != 0f) {
+                            setLocalMatrix(Matrix().apply { setTranslate(tx, ty) })
+                        }
+                    }
+                }
             }
         }
     }

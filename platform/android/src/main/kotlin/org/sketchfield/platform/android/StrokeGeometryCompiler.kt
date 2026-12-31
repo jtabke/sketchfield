@@ -468,20 +468,20 @@ internal class StrokeGeometryCompiler {
         val pAlpha = if (brush == ProductBrush.PENCIL) quantizeAlpha(StylusCalibration.pencilAlpha(avgP, avgT, flow)) else 255
         val out = Path()
         if (samples.size <= 1) {
-            out.addCircle(0f, 0f, dotR, Path.Direction.CW)
+            out.addCircle(0f, 0f, dotR, Path.Direction.CCW)
             return CachedStroke.DottedPath(ox, oy, widthScale, flow, LineStyle.DOTTED, brush, w, out, band, pAlpha)
         }
         val minStep = minOf(0.5f, w * 0.15f).coerceAtLeast(0.01f)
         val m = buildFilteredPolyline(ox, oy, samples, minStep)
         val totalLen = ribR[m - 1]
         if (m <= 1 || totalLen <= 1e-4f) {
-            out.addCircle(0f, 0f, dotR, Path.Direction.CW)
+            out.addCircle(0f, 0f, dotR, Path.Direction.CCW)
             return CachedStroke.DottedPath(ox, oy, widthScale, flow, LineStyle.DOTTED, brush, w, out, band, pAlpha)
         }
 
         val maxDots = 180
         val spacing = maxOf(maxOf(9f, w * 2.4f), totalLen / (maxDots - 1).toFloat())
-        out.addCircle(ribX[0], ribY[0], dotR, Path.Direction.CW)
+        out.addCircle(ribX[0], ribY[0], dotR, Path.Direction.CCW)
         var dots = 1
         var s = spacing
         var segIdx = 0
@@ -494,7 +494,7 @@ internal class StrokeGeometryCompiler {
             val t = if (segLen > 1e-5f) ((target - a0) / segLen).coerceIn(0f, 1f) else 0f
             val px = ribX[segIdx] + (ribX[segIdx + 1] - ribX[segIdx]) * t
             val py = ribY[segIdx] + (ribY[segIdx + 1] - ribY[segIdx]) * t
-            out.addCircle(px, py, dotR, Path.Direction.CW)
+            out.addCircle(px, py, dotR, Path.Direction.CCW)
             dots++
             s += spacing
         }
@@ -562,7 +562,7 @@ internal class StrokeGeometryCompiler {
         var fx = 0f; var fy = 0f
         var fw = brush.widthAt(samples.pressure(0), widthScale, samples.tiltRad(0)).coerceAtLeast(0.02f)
         if (n == 1) {
-            out.addCircle(fx, fy, fw * 0.5f, Path.Direction.CW)
+            out.addCircle(fx, fy, fw * 0.5f, Path.Direction.CCW)
             return CachedStroke.RibbonPath(ox, oy, widthScale, flow, LineStyle.SOLID, out)
         }
 
@@ -609,10 +609,10 @@ internal class StrokeGeometryCompiler {
                 ribR[k] = (ribR[k] * smoothFactor).coerceAtLeast(0.01f)
             }
         }
-        out.addCircle(ribX[0], ribY[0], ribR[0], Path.Direction.CW)
+        out.addCircle(ribX[0], ribY[0], ribR[0], Path.Direction.CCW)
         appendRibbonToPath(out, ribX, ribY, ribR, ribLx, ribLy, ribRx, ribRy, ribN, addJointCaps = true)
         if (ribN >= 2 && ribR[ribN - 1] >= 0.02f) {
-            out.addCircle(ribX[ribN - 1], ribY[ribN - 1], ribR[ribN - 1], Path.Direction.CW)
+            out.addCircle(ribX[ribN - 1], ribY[ribN - 1], ribR[ribN - 1], Path.Direction.CCW)
         }
         return CachedStroke.RibbonPath(ox, oy, widthScale, flow, LineStyle.SOLID, out)
     }
@@ -632,7 +632,7 @@ internal class StrokeGeometryCompiler {
         var runBand = grainBand(p0)
         var runAlpha = quantizeAlpha(StylusCalibration.pencilAlpha(p0, t0, flow))
 
-        var curPath = Path().apply { addCircle(fx, fy, fw * 0.5f, Path.Direction.CW) }
+        var curPath = Path().apply { addCircle(fx, fy, fw * 0.5f, Path.Direction.CCW) }
         if (n == 1) {
             runs.add(CachedStroke.PencilRun(curPath, runBand, runAlpha))
             return CachedStroke.PencilRuns(ox, oy, widthScale, flow, LineStyle.SOLID, runs)
@@ -657,7 +657,7 @@ internal class StrokeGeometryCompiler {
                 nextBand == runBand && nextAlpha == runAlpha) continue
             if (tx == fx && ty == fy) continue
             if (nextBand != runBand || nextAlpha != runAlpha) {
-                appendRibbonToPath(curPath, ribX, ribY, ribR, ribLx, ribLy, ribRx, ribRy, ribN, addJointCaps = false)
+                appendRibbonToPath(curPath, ribX, ribY, ribR, ribLx, ribLy, ribRx, ribRy, ribN, addJointCaps = true)
                 runs.add(CachedStroke.PencilRun(curPath, runBand, runAlpha))
                 ribN = 0
                 curPath = Path()
@@ -668,7 +668,10 @@ internal class StrokeGeometryCompiler {
             push(tx, ty, tw * 0.5f)
             fx = tx; fy = ty; fw = tw
         }
-        appendRibbonToPath(curPath, ribX, ribY, ribR, ribLx, ribLy, ribRx, ribRy, ribN, addJointCaps = false)
+        appendRibbonToPath(curPath, ribX, ribY, ribR, ribLx, ribLy, ribRx, ribRy, ribN, addJointCaps = true)
+        if (ribN >= 2 && ribR[ribN - 1] >= 0.02f) {
+            curPath.addCircle(ribX[ribN - 1], ribY[ribN - 1], ribR[ribN - 1], Path.Direction.CCW)
+        }
         runs.add(CachedStroke.PencilRun(curPath, runBand, runAlpha))
         return CachedStroke.PencilRuns(ox, oy, widthScale, flow, LineStyle.SOLID, runs)
     }
@@ -704,7 +707,7 @@ internal class StrokeGeometryCompiler {
                             } else {
                                 nx = snx; ny = sny
                                 if (addJointCaps && rs[k] >= 1.2f) {
-                                    target.addCircle(xs[k], ys[k], rs[k], Path.Direction.CW)
+                                    target.addCircle(xs[k], ys[k], rs[k], Path.Direction.CCW)
                                 }
                             }
                         } else {

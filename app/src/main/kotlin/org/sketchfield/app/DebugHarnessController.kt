@@ -9,6 +9,8 @@ import android.view.View
 import org.sketchfield.v2.canvas.PaperPattern
 import org.sketchfield.v2.canvas.PaperTone
 import org.sketchfield.v2.document.SceneDocument
+import org.sketchfield.v2.ink.InputPoint
+import org.sketchfield.v2.ink.PackedSamples
 import org.sketchfield.v2.ink.PaletteColor
 import org.sketchfield.v2.ink.ProductBrush
 import org.sketchfield.v2.tools.EraserStyle
@@ -134,6 +136,8 @@ internal class DebugHarnessController(private val activity: StudioActivity) {
                         activity.canvasView.fullRefresh()
                         activity.canvasView.invalidate()
                     }
+                    "draw_test_strokes" -> drawParityTestStrokes()
+                    "move_canvas" -> applyCanvasMove(arg ?: "")
                     "symmetry" -> {
                         val mode = when (arg) {
                             "quad" -> SymmetryGuide.Mode.QUADRANT
@@ -169,5 +173,86 @@ internal class DebugHarnessController(private val activity: StudioActivity) {
     fun unregister() {
         benchReceiver?.let { runCatching { activity.unregisterReceiver(it) } }
         benchReceiver = null
+    }
+
+    private fun drawParityTestStrokes() {
+        val cv = activity.canvasView
+        val w = cv.width.coerceAtLeast(1000)
+        val h = cv.height.coerceAtLeast(1200)
+        val cam = cv.camera
+        val st = cv.toolState
+        val worldScale = ProductBrush.worldScaleForZoom(st.widthScale, cam.scale)
+        val x0 = w * 0.28
+        val x1 = w * 0.72
+        val ys = doubleArrayOf(h * 0.32, h * 0.40, h * 0.48)
+        val pressures = floatArrayOf(0.25f, 0.50f, 0.85f)
+
+        fun commitLine(sx0: Double, sy0: Double, sx1: Double, sy1: Double, p: Float, steps: Int = 36) {
+            val pts = ArrayList<InputPoint>(steps + 1)
+            for (i in 0..steps) {
+                val t = i.toDouble() / steps
+                val sx = sx0 + (sx1 - sx0) * t
+                val sy = sy0 + (sy1 - sy0) * t
+                pts.add(InputPoint(cam.worldX(sx, sy), cam.worldY(sx, sy), i * 8L, p, 0f))
+            }
+            cv.document.addStroke(st.brush, st.color, worldScale, PackedSamples.from(pts))
+        }
+
+        for (i in ys.indices) {
+            commitLine(x0, ys[i], x1, ys[i], pressures[i])
+        }
+        // Sharp-cornered zigzag + overlapping X to verify joint caps & layered build-up.
+        val zy0 = h * 0.55
+        val zy1 = h * 0.63
+        val zig = ArrayList<InputPoint>(49)
+        val zSteps = 48
+        for (i in 0..zSteps) {
+            val seg = i / 12
+            val localT = (i % 12) / 12.0
+            val sx = x0 + (x1 - x0) * (i.toDouble() / zSteps)
+            val sy = if (seg % 2 == 0) zy0 + (zy1 - zy0) * localT else zy1 - (zy1 - zy0) * localT
+            zig.add(InputPoint(cam.worldX(sx, sy), cam.worldY(sx, sy), i * 8L, 0.45f, 0f))
+        }
+        cv.document.addStroke(st.brush, st.color, worldScale, PackedSamples.from(zig))
+        commitLine(x0 + (x1 - x0) * 0.2, zy0, x0 + (x1 - x0) * 0.8, zy1, 0.40f, steps = 28)
+        commitLine(x0 + (x1 - x0) * 0.2, zy1, x0 + (x1 - x0) * 0.8, zy0, 0.40f, steps = 28)
+        cv.notifyExternalEdit(null)
+    }
+
+    private fun applyCanvasMove(spec: String) {
+        val cv = activity.canvasView
+        val cam = cv.camera
+        val cx = cv.width * 0.5
+        val cy = cv.height * 0.5
+        val wx = cam.worldX(cx, cy)
+        val wy = cam.worldY(cx, cy)
+        val parts = spec.split(":")
+        when (parts.firstOrNull()) {
+            "pan" -> {
+                val xy = parts.getOrNull(1)?.split(",") ?: return
+                val dx = xy.getOrNull(0)?.toDoubleOrNull() ?: 0.0
+                val dy = xy.getOrNull(1)?.toDoubleOrNull() ?: 0.0
+                cam.left -= dx / cam.scale
+                cam.top -= dy / cam.scale
+            }
+            "zoom" -> {
+                val targetScale = parts.getOrNull(1)?.toDoubleOrNull() ?: return
+                cam.scale = targetScale.coerceIn(0.2, 6.0)
+                cam.left = wx - (cx * kotlin.math.cos(-cam.angleRad) - cy * kotlin.math.sin(-cam.angleRad)) / cam.scale
+                cam.top = wy - (cx * kotlin.math.sin(-cam.angleRad) + cy * kotlin.math.cos(-cam.angleRad)) / cam.scale
+            }
+            "rotate" -> {
+                val deg = parts.getOrNull(1)?.toDoubleOrNull() ?: return
+                cam.angleRad = Math.toRadians(deg)
+                cam.left = wx - (cx * kotlin.math.cos(-cam.angleRad) - cy * kotlin.math.sin(-cam.angleRad)) / cam.scale
+                cam.top = wy - (cx * kotlin.math.sin(-cam.angleRad) + cy * kotlin.math.cos(-cam.angleRad)) / cam.scale
+            }
+            "reset" -> {
+                cam.left = 0.0; cam.top = 0.0; cam.scale = 1.0; cam.angleRad = 0.0
+            }
+        }
+        cv.notifyExternalEdit(null)
+        cv.fullRefresh()
+        cv.invalidate()
     }
 }

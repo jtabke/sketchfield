@@ -6,6 +6,8 @@
 
 Use the [roadmap](docs/roadmap.md) to choose work for the current decision gate and the [contributor guide](CONTRIBUTING.md) for build and review checks.
 
+Before finishing any brush, rendering, canvas, or UI change, run `./scripts/dev-verify` (runs static invariants, `:core:test`, `:app:lintDebug`, and when a BOOX device is connected, the 6-brush render/overlap/canvas-move parity gate in `scripts/verify-brush-parity` plus installing `booxFast` in-place).
+
 Before adding a vendor wrapper, UI surface, or gesture handler, consult the [pen-path reuse record](docs/research.md#boox-pen-path-baseline-and-reuse), the [E Ink platform rules](docs/eink-platform.md), and the actual upstream implementation or a suitable library. Establish a baseline, prefer the compatible sequence through the existing adapter, and give each intentional difference a reason and a test.
 
 ## Target layout: where new work belongs

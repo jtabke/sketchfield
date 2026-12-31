@@ -53,8 +53,9 @@ class BrushParityGuardTest {
         val normalMean = StylusCalibration.expectedPencilGrainMean(band = 1)
         val medMean = StylusCalibration.expectedPencilGrainMean(band = 2)
         val firmMean = StylusCalibration.expectedPencilGrainMean(band = 3)
-        assertTrue("Light Pencil grain mean should be 0.42..0.55, got $lightMean", lightMean in 0.42f..0.55f)
-        assertTrue("Firm Pencil grain mean should be 0.78..0.85, got $firmMean", firmMean in 0.78f..0.85f)
+        assertTrue("Light Pencil grain mean should be 0.52..0.64, got $lightMean", lightMean in 0.52f..0.64f)
+        assertTrue("Firm Pencil grain mean should be 0.86..0.96, got $firmMean", firmMean in 0.86f..0.96f)
+        assertTrue("Pencil grain floors must stay > 0 so thin lines never break into gaps", StylusCalibration.PENCIL_GRAIN_FLOORS.all { it >= 45 })
         assertTrue("Pencil grain mean must increase with pressure", lightMean < normalMean && normalMean < medMean && medMean < firmMean)
 
         for (brush in ProductBrush.entries) {

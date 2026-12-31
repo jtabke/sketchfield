@@ -65,7 +65,7 @@ internal fun StudioActivity.showOverflowOverlay() {
         overlayHost.dismiss()
     }
 
-    overlayHost.showCard(box, gravity = Gravity.END or Gravity.TOP, maxWidthDp = 320, marginTopDp = 54, marginEndDp = 10)
+    showTopEndSheet(box, maxWidthDp = 320)
 }
 
 internal fun StudioActivity.showSymmetryOverlay() {
@@ -91,7 +91,7 @@ internal fun StudioActivity.showSymmetryOverlay() {
             overlayHost.dismiss()
         }
     }
-    overlayHost.showCard(box, gravity = Gravity.END or Gravity.TOP, maxWidthDp = 260, marginTopDp = 54, marginEndDp = 10)
+    showTopEndSheet(box, maxWidthDp = 260)
 }
 
 internal fun StudioActivity.showLayersOverlay() {
@@ -155,7 +155,7 @@ internal fun StudioActivity.showLayersOverlay() {
     }.apply { isEnabled = !active.locked }, LinearLayout.LayoutParams(-2, dp(42)))
     box.addView(footer, LinearLayout.LayoutParams(-1, -2))
 
-    overlayHost.showCard(box, gravity = Gravity.END or Gravity.TOP, maxWidthDp = 360, marginTopDp = 54, marginEndDp = 10)
+    showTopEndSheet(box, maxWidthDp = 360)
 }
 
 internal fun StudioActivity.showLayerActionsOverlay(layer: Layer) {
@@ -185,7 +185,7 @@ internal fun StudioActivity.showLayerActionsOverlay(layer: Layer) {
     }
     item("Delete layer", !layer.locked && doc.layers.size > 1) { if (doc.deleteLayer(layer.id)) canvasView.notifyExternalEdit(); showLayersOverlay() }
 
-    overlayHost.showCard(box, gravity = Gravity.END or Gravity.TOP, maxWidthDp = 290, marginTopDp = 54, marginEndDp = 10)
+    showTopEndSheet(box, maxWidthDp = 290)
 }
 
 internal fun StudioActivity.showPaperOverlay() {
@@ -209,5 +209,5 @@ internal fun StudioActivity.showPaperOverlay() {
             overlayHost.dismiss()
         }
     }
-    overlayHost.showCard(box, gravity = Gravity.END or Gravity.TOP, maxWidthDp = 280, marginTopDp = 54, marginEndDp = 10)
+    showTopEndSheet(box, maxWidthDp = 280)
 }

@@ -872,15 +872,13 @@ class SketchCanvasView(
         val shape = stylusController.gesture as? StylusGesture.ShapeDraw
         if (shape != null) {
             val sStart = shape.start; val sEnd = shape.end
-            val worldScale = ProductBrush.worldScaleForZoom(toolState.widthScale, camera.scale)
-            val strokeW = toolState.brush.widthAt(0.55f, worldScale).toDouble()
-            val strokes = ShapeGenerator.buildStrokes(shapeKind, sStart, sEnd, angleSnap, lineStyle, strokeW)
-            if (strokes.isNotEmpty()) {
-                for (pts in strokes) {
+            val built = ShapeGenerator.buildForTool(shapeKind, sStart, sEnd, angleSnap, lineStyle, toolState, camera.scale)
+            if (built.strokes.isNotEmpty()) {
+                for (pts in built.strokes) {
                     if (pts.isEmpty()) continue
                     val packed = PackedSamples.from(pts)
                     renderer.drawStroke(
-                        canvas, packed, toolState.brush, toolState.color, worldScale, camera, toolState.paperTone,
+                        canvas, packed, toolState.brush, toolState.color, built.worldScale, camera, toolState.paperTone,
                         fastLivePreview = true,
                     ) { drawPrimary -> drawWithSymmetryMirrors(canvas, drawPrimary) }
                 }

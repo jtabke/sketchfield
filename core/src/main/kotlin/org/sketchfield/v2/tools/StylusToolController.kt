@@ -395,18 +395,16 @@ class StylusToolController {
             if (liftedPointerId != g.pointerId) return StylusEffect.NONE
             gesture = StylusGesture.Idle
             val endPt = endSampleProvider(null)
-            val worldScale = ProductBrush.worldScaleForZoom(toolState.widthScale, camera.scale)
-            val strokeW = toolState.brush.widthAt(0.55f, worldScale).toDouble()
-            val strokes = ShapeGenerator.buildStrokes(shapeKind, g.start, endPt, angleSnap, lineStyle, strokeW)
+            val built = ShapeGenerator.buildForTool(shapeKind, g.start, endPt, angleSnap, lineStyle, toolState, camera.scale)
             var mutated = false
-            if (strokes.isNotEmpty()) {
-                val batches = ArrayList<PackedSamples>(strokes.size * if (symmetry.active) 4 else 1)
-                for (pts in strokes) {
+            if (built.strokes.isNotEmpty()) {
+                val batches = ArrayList<PackedSamples>(built.strokes.size * if (symmetry.active) 4 else 1)
+                for (pts in built.strokes) {
                     if (pts.isEmpty()) continue
                     batches.addAll(symmetry.mirrorBatches(PackedSamples.from(pts)))
                 }
                 if (batches.isNotEmpty()) {
-                    document.addStrokeBatch(toolState.brush, toolState.color, worldScale, batches)
+                    document.addStrokeBatch(toolState.brush, toolState.color, built.worldScale, batches)
                     mutated = true
                 }
             }

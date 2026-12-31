@@ -322,6 +322,96 @@ internal fun LinearLayout.addChipOption(
     )
 }
 
+/** Framed white (or tinted) preview box with consistent E Ink corner radius and crisp divider stroke. */
+internal fun Context.einkPreviewFrame(bgColor: Int = Color.WHITE): GradientDrawable = GradientDrawable().apply {
+    cornerRadius = dp(8).toFloat()
+    setColor(bgColor)
+    setStroke(dp(1.5f).coerceAtLeast(2), getColor(R.color.editor_divider))
+}
+
+/** Equal-width horizontal segmented chip selector with consistent E Ink active-bold styling. */
+internal class SegmentedChipGroup(private val buttons: List<TextView>) {
+    fun setActive(predicate: (Int) -> Boolean) {
+        buttons.forEachIndexed { idx, btn ->
+            val active = predicate(idx)
+            btn.markActive(active)
+            btn.typeface = if (active) Typeface.DEFAULT_BOLD else Typeface.DEFAULT
+        }
+    }
+}
+
+internal fun LinearLayout.addSegmentedChips(
+    labels: List<String>,
+    heightDp: Int = 36,
+    textSizeSp: Float = 12f,
+    gapDp: Int = 5,
+    bottomMarginDp: Int = 6,
+    onSelect: (Int) -> Unit,
+): SegmentedChipGroup {
+    val row = LinearLayout(context).apply { orientation = LinearLayout.HORIZONTAL }
+    val btns = ArrayList<TextView>(labels.size)
+    labels.forEachIndexed { idx, label ->
+        val btn = context.chipButton(label) { onSelect(idx) }.apply { textSize = textSizeSp }
+        btns.add(btn)
+        row.addView(btn, LinearLayout.LayoutParams(0, context.dp(heightDp), 1f).apply {
+            if (idx > 0) marginStart = context.dp(gapDp)
+        })
+    }
+    addView(row, LinearLayout.LayoutParams(-1, -2).apply { bottomMargin = context.dp(bottomMarginDp) })
+    return SegmentedChipGroup(btns)
+}
+
+/** Shared 4-row Kaleido 3 color swatch grid used by Brush Tune and Selection Recolor popovers. */
+internal fun LinearLayout.addPaletteGrid(
+    selectedColor: PaletteColor? = null,
+    swatchHeightDp: Int = 44,
+    rowMarginBottomDp: Int = 3,
+    onPick: (PaletteColor) -> Unit,
+) {
+    for (group in listOf(PaletteColor.grayscaleRow, PaletteColor.coolRow, PaletteColor.warmRow, PaletteColor.earthRow)) {
+        val row = LinearLayout(context).apply { orientation = LinearLayout.HORIZONTAL }
+        for (c in group) {
+            val sw = ImageButton(context).apply {
+                contentDescription = c.label
+                setBackgroundResource(R.drawable.editor_action_background)
+                stateListAnimator = null
+                scaleType = ImageView.ScaleType.CENTER
+                if (selectedColor != null) markActive(c == selectedColor)
+                setImageDrawable(context.colorSwatch(c, context.dp(22)))
+                setOnClickListener { onPick(c) }
+            }
+            row.addView(sw, LinearLayout.LayoutParams(context.dp(48), context.dp(swatchHeightDp)).apply {
+                marginEnd = context.dp(6)
+            })
+        }
+        addView(row, LinearLayout.LayoutParams(-1, -2).apply { bottomMargin = context.dp(rowMarginBottomDp) })
+    }
+}
+
+/** Present a tool popover anchored beside the left/right rail. */
+internal fun StudioActivity.showRailPopover(content: View, maxWidthDp: Int, anchorView: View? = null) {
+    val grav = (if (railOnRight) Gravity.END else Gravity.START) or Gravity.TOP
+    overlayHost.showCard(
+        content,
+        gravity = grav,
+        maxWidthDp = maxWidthDp,
+        marginStartDp = if (railOnRight) 12 else 66,
+        marginEndDp = if (railOnRight) 66 else 12,
+        anchorView = anchorView,
+    )
+}
+
+/** Present a top-right workspace sheet aligned below the 48 dp top bar. */
+internal fun StudioActivity.showTopEndSheet(content: View, maxWidthDp: Int) {
+    overlayHost.showCard(
+        content,
+        gravity = Gravity.END or Gravity.TOP,
+        maxWidthDp = maxWidthDp,
+        marginTopDp = 54,
+        marginEndDp = 10,
+    )
+}
+
 internal fun Activity.hideKeyboard() {
     val imm = getSystemService(Context.INPUT_METHOD_SERVICE) as? InputMethodManager ?: return
     val token = currentFocus?.windowToken ?: window.decorView.windowToken

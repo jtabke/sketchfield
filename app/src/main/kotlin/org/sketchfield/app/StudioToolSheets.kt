@@ -61,7 +61,7 @@ internal fun StudioActivity.showBrushTuneOverlay(anchorView: View? = null) {
     val previewView = ImageView(this).apply { scaleType = ImageView.ScaleType.FIT_XY }
     val sizeLabel = sectionHint("")
     val sizePresets = listOf("Fine" to 0.5f, "Med" to 1.0f, "Bold" to 2.2f, "XL" to 3.8f)
-    val presetBtns = ArrayList<TextView>(4)
+    lateinit var presetChips: SegmentedChipGroup
     lateinit var sizeSlider: SeekBar
 
     // Perceptual exponential mapping (0..40 -> 0.35x..5.0x) so both fine & bold strokes feel unmistakable.
@@ -79,15 +79,11 @@ internal fun StudioActivity.showBrushTuneOverlay(anchorView: View? = null) {
     fun refreshPreview() {
         val midPx = brush.widthAt(0.55f, curScale)
         sizeLabel.text = "Size: ${"%.1f".format(midPx)} px (${"%.1f".format(curScale)}×)"
-        previewView.background = GradientDrawable().apply {
-            cornerRadius = dp(8).toFloat()
-            setColor(if (curColor == PaletteColor.WHITE) Color.rgb(180, 180, 180) else Color.WHITE)
-            setStroke(dp(1.5f).coerceAtLeast(2), getColor(R.color.editor_divider))
-        }
+        previewView.background = einkPreviewFrame(
+            bgColor = if (curColor == PaletteColor.WHITE) Color.rgb(180, 180, 180) else Color.WHITE,
+        )
         previewView.setImageDrawable(SquigglePreviewDrawable(this, brush, curColor, curScale))
-        sizePresets.forEachIndexed { i, (_, presetScale) ->
-            if (i < presetBtns.size) presetBtns[i].markActive(abs(curScale - presetScale) / presetScale < 0.14f)
-        }
+        presetChips.setActive { i -> abs(curScale - sizePresets[i].second) / sizePresets[i].second < 0.14f }
     }
 
     fun applyScale(nextScale: Float, syncSlider: Boolean) {
@@ -102,13 +98,9 @@ internal fun StudioActivity.showBrushTuneOverlay(anchorView: View? = null) {
     box.addView(sizeLabel)
     box.addView(previewView, LinearLayout.LayoutParams(-1, dp(56)).apply { bottomMargin = dp(6) })
 
-    val sizeRow = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
-    sizePresets.forEachIndexed { idx, (label, presetScale) ->
-        val btn = chipButton(label) { applyScale(presetScale, syncSlider = true) }.apply { textSize = 12f }
-        presetBtns.add(btn)
-        sizeRow.addView(btn, LinearLayout.LayoutParams(0, dp(34), 1f).apply { if (idx > 0) marginStart = dp(5) })
+    presetChips = box.addSegmentedChips(sizePresets.map { it.first }, heightDp = 34) { idx ->
+        applyScale(sizePresets[idx].second, syncSlider = true)
     }
-    box.addView(sizeRow, LinearLayout.LayoutParams(-1, -2).apply { bottomMargin = dp(6) })
 
     sizeSlider = einkSlider(max = 40, progress = scaleToProgress(curScale)) { v, fromUser ->
         curScale = progressToScale(v)
@@ -124,70 +116,38 @@ internal fun StudioActivity.showBrushTuneOverlay(anchorView: View? = null) {
 
     val colorHeading = sectionHint("Color: ${curColor.label}")
     box.addView(colorHeading)
-    for (group in listOf(PaletteColor.grayscaleRow, PaletteColor.coolRow, PaletteColor.warmRow, PaletteColor.earthRow)) {
-        val row = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
-        for (c in group) {
-            val sw = ImageButton(this).apply {
-                contentDescription = c.label
-                setBackgroundResource(R.drawable.editor_action_background)
-                stateListAnimator = null
-                scaleType = ImageView.ScaleType.CENTER
-                markActive(c == curColor)
-                setImageDrawable(colorSwatch(c, dp(22)))
-                setOnClickListener {
-                    curColor = c
-                    colorHeading.text = "Color: ${c.label}"
-                    selectColor(c)
-                    refreshPreview()
-                    overlayHost.dismiss()
-                }
-            }
-            row.addView(sw, LinearLayout.LayoutParams(dp(48), dp(44)).apply { marginEnd = dp(6) })
-        }
-        box.addView(row, LinearLayout.LayoutParams(-1, -2).apply { bottomMargin = dp(3) })
+    box.addPaletteGrid(selectedColor = curColor) { c ->
+        curColor = c
+        colorHeading.text = "Color: ${c.label}"
+        selectColor(c)
+        refreshPreview()
+        overlayHost.dismiss()
     }
 
-    val grav = (if (railOnRight) Gravity.END else Gravity.START) or Gravity.TOP
-    overlayHost.showCard(
-        box,
-        gravity = grav,
-        maxWidthDp = 320,
-        marginStartDp = if (railOnRight) 12 else 66,
-        marginEndDp = if (railOnRight) 66 else 12,
-        anchorView = anchorView,
-    )
+    showRailPopover(box, maxWidthDp = 320, anchorView = anchorView)
 }
 
 internal fun StudioActivity.showEraserTuneOverlay(anchorView: View? = null) {
     val box = einkSheetColumn()
     var curStyle = canvasView.toolState.eraserStyle
     var curRadius = canvasView.toolState.eraserRadiusPx.coerceIn(6f, 64f)
+    val styles = listOf(EraserStyle.PARTIAL, EraserStyle.STROKE)
 
     box.addView(sheetTitle("Eraser"))
     box.addView(sectionHint("Mode"))
-    val modeRow = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
-    val modeBtns = ArrayList<TextView>(2)
     var previewView: View? = null
+    lateinit var modeChips: SegmentedChipGroup
     fun refreshModeUi() {
-        modeBtns.forEachIndexed { i, b ->
-            val active = (i == 0 && curStyle == EraserStyle.PARTIAL) || (i == 1 && curStyle == EraserStyle.STROKE)
-            b.markActive(active)
-            b.typeface = if (active) Typeface.DEFAULT_BOLD else Typeface.DEFAULT
-        }
+        modeChips.setActive { i -> styles[i] == curStyle }
         previewView?.invalidate()
     }
-    for ((idx, style) in listOf(EraserStyle.PARTIAL, EraserStyle.STROKE).withIndex()) {
-        val btn = chipButton(style.label) {
-            curStyle = style
-            canvasView.toolState = canvasView.toolState.copy(eraserStyle = style)
-            prefs.edit().putInt("eraser_style", style.wire).apply()
-            refreshModeUi()
-        }
-        modeBtns.add(btn)
-        modeRow.addView(btn, LinearLayout.LayoutParams(0, dp(38), 1f).apply { if (idx > 0) marginStart = dp(6) })
+    modeChips = box.addSegmentedChips(styles.map { it.label }, heightDp = 38, textSizeSp = 13f, gapDp = 6, bottomMarginDp = 10) { idx ->
+        curStyle = styles[idx]
+        canvasView.toolState = canvasView.toolState.copy(eraserStyle = curStyle)
+        prefs.edit().putInt("eraser_style", curStyle.wire).apply()
+        refreshModeUi()
     }
     refreshModeUi()
-    box.addView(modeRow, LinearLayout.LayoutParams(-1, -2).apply { bottomMargin = dp(10) })
 
     val sizeLabel = sectionHint("Size: ${curRadius.roundToInt()} px")
     box.addView(sizeLabel)
@@ -231,40 +191,24 @@ internal fun StudioActivity.showEraserTuneOverlay(anchorView: View? = null) {
             canvas.drawCircle(cx, cy, r, ringFillPaint)
             canvas.drawCircle(cx, cy, r, ringStrokePaint)
         }
-    }.apply {
-        background = GradientDrawable().apply {
-            cornerRadius = dp(8).toFloat()
-            setColor(Color.WHITE)
-            setStroke(dp(1.5f).coerceAtLeast(2), getColor(R.color.editor_divider))
-        }
-    }
+    }.apply { background = einkPreviewFrame() }
     box.addView(previewView, LinearLayout.LayoutParams(-1, dp(76)).apply { bottomMargin = dp(8) })
 
     val presets = listOf("S" to 10f, "M" to 18f, "L" to 30f, "XL" to 48f)
     lateinit var slider: SeekBar
-    val presetBtns = ArrayList<TextView>(presets.size)
+    lateinit var presetChips: SegmentedChipGroup
     fun refreshSizeUi() {
         sizeLabel.text = "Size: ${curRadius.roundToInt()} px"
         previewView?.invalidate()
-        presetBtns.forEachIndexed { idx, b ->
-            val active = abs(curRadius - presets[idx].second) <= 3f
-            b.markActive(active)
-            b.typeface = if (active) Typeface.DEFAULT_BOLD else Typeface.DEFAULT
-        }
+        presetChips.setActive { idx -> abs(curRadius - presets[idx].second) <= 3f }
     }
-    val presetRow = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
-    presets.forEachIndexed { idx, (label, rPx) ->
-        val btn = chipButton(label) {
-            curRadius = rPx
-            slider.progress = (curRadius - 6f).roundToInt().coerceIn(0, 58)
-            canvasView.toolState = canvasView.toolState.copy(eraserRadiusPx = curRadius)
-            prefs.edit().putFloat("eraser_radius_px", curRadius).apply()
-            refreshSizeUi()
-        }
-        presetBtns.add(btn)
-        presetRow.addView(btn, LinearLayout.LayoutParams(0, dp(34), 1f).apply { if (idx > 0) marginStart = dp(5) })
+    presetChips = box.addSegmentedChips(presets.map { it.first }, heightDp = 34) { idx ->
+        curRadius = presets[idx].second
+        slider.progress = (curRadius - 6f).roundToInt().coerceIn(0, 58)
+        canvasView.toolState = canvasView.toolState.copy(eraserRadiusPx = curRadius)
+        prefs.edit().putFloat("eraser_radius_px", curRadius).apply()
+        refreshSizeUi()
     }
-    box.addView(presetRow, LinearLayout.LayoutParams(-1, -2).apply { bottomMargin = dp(6) })
 
     slider = einkSlider(max = 58, progress = (curRadius - 6f).roundToInt().coerceIn(0, 58)) { v, fromUser ->
         curRadius = (6 + v).toFloat()
@@ -277,15 +221,7 @@ internal fun StudioActivity.showEraserTuneOverlay(anchorView: View? = null) {
     box.addView(slider, LinearLayout.LayoutParams(-1, dp(40)))
     refreshSizeUi()
 
-    val grav = (if (railOnRight) Gravity.END else Gravity.START) or Gravity.TOP
-    overlayHost.showCard(
-        box,
-        gravity = grav,
-        maxWidthDp = 300,
-        marginStartDp = if (railOnRight) 12 else 66,
-        marginEndDp = if (railOnRight) 66 else 12,
-        anchorView = anchorView,
-    )
+    showRailPopover(box, maxWidthDp = 300, anchorView = anchorView)
 }
 
 internal fun StudioActivity.showShapePickerOverlay(anchorView: View? = null) {
@@ -296,13 +232,9 @@ internal fun StudioActivity.showShapePickerOverlay(anchorView: View? = null) {
     box.addView(sectionHint("Line style"))
     var curStyle = canvasView.lineStyle
     lateinit var stylePreview: View
-    val styleBtns = ArrayList<TextView>(LineStyle.entries.size)
+    lateinit var styleChips: SegmentedChipGroup
     fun refreshStyleUi() {
-        styleBtns.forEachIndexed { idx, btn ->
-            val active = LineStyle.entries[idx] == curStyle
-            btn.markActive(active)
-            btn.typeface = if (active) Typeface.DEFAULT_BOLD else Typeface.DEFAULT
-        }
+        styleChips.setActive { idx -> LineStyle.entries[idx] == curStyle }
         stylePreview.invalidate()
     }
     stylePreview = object : View(this) {
@@ -341,28 +273,16 @@ internal fun StudioActivity.showShapePickerOverlay(anchorView: View? = null) {
                 }
             }
         }
-    }.apply {
-        background = GradientDrawable().apply {
-            cornerRadius = dp(8).toFloat()
-            setColor(Color.WHITE)
-            setStroke(dp(1.5f).coerceAtLeast(2), getColor(R.color.editor_divider))
-        }
-    }
+    }.apply { background = einkPreviewFrame() }
     box.addView(stylePreview, LinearLayout.LayoutParams(-1, dp(36)).apply { bottomMargin = dp(6) })
 
-    val styleRow = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
-    LineStyle.entries.forEachIndexed { idx, style ->
-        val btn = chipButton(style.label) {
-            curStyle = style
-            canvasView.lineStyle = style
-            prefs.edit().putInt("line_style", style.wire).apply()
-            refreshStyleUi()
-        }.apply { textSize = 12f }
-        styleBtns.add(btn)
-        styleRow.addView(btn, LinearLayout.LayoutParams(0, dp(36), 1f).apply { if (idx > 0) marginStart = dp(5) })
+    styleChips = box.addSegmentedChips(LineStyle.entries.map { it.label }, heightDp = 36, bottomMarginDp = 10) { idx ->
+        curStyle = LineStyle.entries[idx]
+        canvasView.lineStyle = curStyle
+        prefs.edit().putInt("line_style", curStyle.wire).apply()
+        refreshStyleUi()
     }
     refreshStyleUi()
-    box.addView(styleRow, LinearLayout.LayoutParams(-1, -2).apply { bottomMargin = dp(10) })
 
     box.addView(sectionHint("Shape"))
     for (kind in ShapeKind.entries) {
@@ -379,37 +299,17 @@ internal fun StudioActivity.showShapePickerOverlay(anchorView: View? = null) {
         showShapePickerOverlay(anchorView = anchorView)
     }.apply { markActive(canvasView.angleSnap) }, LinearLayout.LayoutParams(-1, dp(40)).apply { topMargin = dp(4) })
 
-    val grav = (if (railOnRight) Gravity.END else Gravity.START) or Gravity.TOP
-    overlayHost.showCard(
-        box,
-        gravity = grav,
-        maxWidthDp = 268,
-        marginStartDp = if (railOnRight) 12 else 66,
-        marginEndDp = if (railOnRight) 66 else 12,
-        anchorView = anchorView,
-    )
+    showRailPopover(box, maxWidthDp = 268, anchorView = anchorView)
 }
 
 internal fun StudioActivity.showRecolorSelectionOverlay() {
     val box = einkSheetColumn()
     box.addView(sheetTitle("Recolor Selection"))
-    for (group in listOf(PaletteColor.grayscaleRow, PaletteColor.coolRow, PaletteColor.warmRow, PaletteColor.earthRow)) {
-        val row = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
-        for (c in group) {
-            val sw = ImageButton(this).apply {
-                setBackgroundResource(R.drawable.editor_action_background)
-                stateListAnimator = null
-                setImageDrawable(colorSwatch(c, dp(22)))
-                setOnClickListener {
-                    if (canvasView.document.recolorObjects(canvasView.selectedIds.toSet(), c)) {
-                        canvasView.notifyExternalEdit()
-                    }
-                    overlayHost.dismiss()
-                }
-            }
-            row.addView(sw, LinearLayout.LayoutParams(dp(48), dp(46)).apply { marginEnd = dp(6) })
+    box.addPaletteGrid(swatchHeightDp = 46, rowMarginBottomDp = 4) { c ->
+        if (canvasView.document.recolorObjects(canvasView.selectedIds.toSet(), c)) {
+            canvasView.notifyExternalEdit()
         }
-        box.addView(row, LinearLayout.LayoutParams(-1, -2).apply { bottomMargin = dp(4) })
+        overlayHost.dismiss()
     }
     val selRect = canvasView.selectionScreenRect()
     val loc = IntArray(2)

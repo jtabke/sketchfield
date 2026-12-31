@@ -5,11 +5,9 @@ import android.graphics.Color
 import android.graphics.DashPathEffect
 import android.graphics.Paint
 import android.graphics.Typeface
-import android.graphics.drawable.GradientDrawable
 import android.view.Gravity
 import android.view.MotionEvent
 import android.view.View
-import android.widget.ImageButton
 import android.widget.ImageView
 import android.widget.LinearLayout
 import android.widget.SeekBar
@@ -60,8 +58,8 @@ internal fun StudioActivity.showBrushTuneOverlay(anchorView: View? = null) {
 
     val previewView = ImageView(this).apply { scaleType = ImageView.ScaleType.FIT_XY }
     val sizeLabel = sectionHint("")
-    val sizePresets = listOf("Fine" to 0.5f, "Med" to 1.0f, "Bold" to 2.2f, "XL" to 3.8f)
-    lateinit var presetChips: SegmentedChipGroup
+    val sizePresets = listOf(0.5f, 1.0f, 2.2f, 3.8f)
+    lateinit var presetChips: VisualChipGroup
     lateinit var sizeSlider: SeekBar
 
     // Perceptual exponential mapping (0..40 -> 0.35x..5.0x) so both fine & bold strokes feel unmistakable.
@@ -83,7 +81,7 @@ internal fun StudioActivity.showBrushTuneOverlay(anchorView: View? = null) {
             bgColor = if (curColor == PaletteColor.WHITE) Color.rgb(180, 180, 180) else Color.WHITE,
         )
         previewView.setImageDrawable(SquigglePreviewDrawable(this, brush, curColor, curScale))
-        presetChips.setActive { i -> abs(curScale - sizePresets[i].second) / sizePresets[i].second < 0.14f }
+        presetChips.setActive { i -> abs(curScale - sizePresets[i]) / sizePresets[i] < 0.14f }
     }
 
     fun applyScale(nextScale: Float, syncSlider: Boolean) {
@@ -98,8 +96,8 @@ internal fun StudioActivity.showBrushTuneOverlay(anchorView: View? = null) {
     box.addView(sizeLabel)
     box.addView(previewView, LinearLayout.LayoutParams(-1, dp(56)).apply { bottomMargin = dp(6) })
 
-    presetChips = box.addSegmentedChips(sizePresets.map { it.first }, heightDp = 34) { idx ->
-        applyScale(sizePresets[idx].second, syncSlider = true)
+    presetChips = box.addDotSizeRow(listOf(2.2f, 3.8f, 5.8f, 8.2f)) { idx ->
+        applyScale(sizePresets[idx], syncSlider = true)
     }
 
     sizeSlider = einkSlider(max = 40, progress = scaleToProgress(curScale)) { v, fromUser ->
@@ -136,17 +134,76 @@ internal fun StudioActivity.showEraserTuneOverlay(anchorView: View? = null) {
     box.addView(sheetTitle("Eraser"))
     box.addView(sectionHint("Mode"))
     var previewView: View? = null
-    lateinit var modeChips: SegmentedChipGroup
+    val modeRow = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
+    val modeTiles = ArrayList<View>(styles.size)
+    val modeLabels = ArrayList<TextView>(styles.size)
+    val inkColor = getColor(R.color.editor_ink)
+    lateinit var modeChips: VisualChipGroup
+
     fun refreshModeUi() {
         modeChips.setActive { i -> styles[i] == curStyle }
+        modeLabels.forEachIndexed { i, tv ->
+            tv.typeface = if (styles[i] == curStyle) Typeface.DEFAULT_BOLD else Typeface.DEFAULT
+        }
         previewView?.invalidate()
     }
-    modeChips = box.addSegmentedChips(styles.map { it.label }, heightDp = 38, textSizeSp = 13f, gapDp = 6, bottomMarginDp = 10) { idx ->
-        curStyle = styles[idx]
-        canvasView.toolState = canvasView.toolState.copy(eraserStyle = curStyle)
-        studioPrefs.eraserStyle = curStyle
-        refreshModeUi()
+
+    styles.forEachIndexed { idx, style ->
+        val icon = object : View(this) {
+            private val p = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+                color = inkColor
+                strokeWidth = dp(2.2f).toFloat()
+                strokeCap = Paint.Cap.ROUND
+                this.style = Paint.Style.STROKE
+            }
+            override fun onDraw(canvas: Canvas) {
+                super.onDraw(canvas)
+                val cx = width * 0.5f
+                val cy = height * 0.5f
+                val padX = dp(4).toFloat()
+                if (style == EraserStyle.PARTIAL) {
+                    val gapHalf = dp(7).toFloat()
+                    p.alpha = 255
+                    canvas.drawLine(padX, cy, (cx - gapHalf).coerceAtLeast(padX), cy, p)
+                    canvas.drawLine((cx + gapHalf).coerceAtMost(width - padX), cy, width - padX, cy, p)
+                } else {
+                    p.alpha = 65
+                    canvas.drawLine(padX, cy, width - padX, cy, p)
+                    p.alpha = 255
+                    val arm = dp(5.5f).toFloat()
+                    canvas.drawLine(cx - arm, cy - arm, cx + arm, cy + arm, p)
+                    canvas.drawLine(cx - arm, cy + arm, cx + arm, cy - arm, p)
+                }
+            }
+        }
+        val label = TextView(this).apply {
+            text = style.label
+            textSize = 11.5f
+            setTextColor(inkColor)
+            gravity = Gravity.CENTER
+        }
+        modeLabels.add(label)
+        val tile = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            gravity = Gravity.CENTER
+            setBackgroundResource(R.drawable.editor_pill_background)
+            setPadding(dp(6), dp(6), dp(6), dp(5))
+            addView(icon, LinearLayout.LayoutParams(dp(48), dp(22)))
+            addView(label, LinearLayout.LayoutParams(-2, -2).apply { topMargin = dp(2) })
+            setOnClickListener {
+                curStyle = style
+                canvasView.toolState = canvasView.toolState.copy(eraserStyle = curStyle)
+                studioPrefs.eraserStyle = curStyle
+                refreshModeUi()
+            }
+        }
+        modeTiles.add(tile)
+        modeRow.addView(tile, LinearLayout.LayoutParams(0, dp(52), 1f).apply {
+            if (idx > 0) marginStart = dp(6)
+        })
     }
+    modeChips = VisualChipGroup(modeTiles)
+    box.addView(modeRow, LinearLayout.LayoutParams(-1, -2).apply { bottomMargin = dp(10) })
     refreshModeUi()
 
     val sizeLabel = sectionHint("Size: ${curRadius.roundToInt()} px")
@@ -194,16 +251,16 @@ internal fun StudioActivity.showEraserTuneOverlay(anchorView: View? = null) {
     }.apply { background = einkPreviewFrame() }
     box.addView(previewView, LinearLayout.LayoutParams(-1, dp(76)).apply { bottomMargin = dp(8) })
 
-    val presets = listOf("S" to 10f, "M" to 18f, "L" to 30f, "XL" to 48f)
+    val presets = listOf(10f, 18f, 30f, 48f)
     lateinit var slider: SeekBar
-    lateinit var presetChips: SegmentedChipGroup
+    lateinit var presetChips: VisualChipGroup
     fun refreshSizeUi() {
         sizeLabel.text = "Size: ${curRadius.roundToInt()} px"
         previewView?.invalidate()
-        presetChips.setActive { idx -> abs(curRadius - presets[idx].second) <= 3f }
+        presetChips.setActive { idx -> abs(curRadius - presets[idx]) <= 3f }
     }
-    presetChips = box.addSegmentedChips(presets.map { it.first }, heightDp = 34) { idx ->
-        curRadius = presets[idx].second
+    presetChips = box.addDotSizeRow(listOf(2.2f, 3.8f, 5.8f, 8.2f)) { idx ->
+        curRadius = presets[idx]
         slider.progress = (curRadius - 6f).roundToInt().coerceIn(0, 58)
         canvasView.toolState = canvasView.toolState.copy(eraserRadiusPx = curRadius)
         studioPrefs.eraserRadiusPx = curRadius
@@ -226,100 +283,176 @@ internal fun StudioActivity.showEraserTuneOverlay(anchorView: View? = null) {
 
 internal fun StudioActivity.showShapePickerOverlay(anchorView: View? = null) {
     val box = einkSheetColumn()
-    box.addView(sheetTitle("Shape Tool"))
-
-    // Line style & stroke size selector (Solid / Dashed / Dotted + Fine/Med/Bold/XL) with live preview
     val brush = canvasView.toolState.brush
     var curScale = canvasView.toolState.widthScale
     var curStyle = canvasView.lineStyle
-    val sizePresets = listOf("Fine" to 0.5f, "Med" to 1.0f, "Bold" to 2.2f, "XL" to 3.8f)
+    val sizePresets = listOf(0.5f, 1.0f, 2.2f, 3.8f)
+    val inkColor = getColor(R.color.editor_ink)
 
-    val styleLabel = sectionHint("")
-    box.addView(styleLabel)
-    lateinit var stylePreview: View
-    lateinit var styleChips: SegmentedChipGroup
-    lateinit var sizeChips: SegmentedChipGroup
-    fun refreshStyleUi() {
-        val px = brush.widthAt(0.65f, curScale)
-        styleLabel.text = "Line style  ·  ${"%.1f".format(px)} px"
-        styleChips.setActive { idx -> LineStyle.entries[idx] == curStyle }
-        sizeChips.setActive { idx -> abs(curScale - sizePresets[idx].second) / sizePresets[idx].second < 0.14f }
-        stylePreview.invalidate()
+    val header = LinearLayout(this).apply {
+        orientation = LinearLayout.HORIZONTAL
+        gravity = Gravity.CENTER_VERTICAL
     }
-    stylePreview = object : View(this) {
-        private val p = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-            color = getColor(R.color.editor_ink)
-            strokeCap = Paint.Cap.ROUND
-            style = Paint.Style.STROKE
-        }
-        override fun onDraw(canvas: Canvas) {
-            super.onDraw(canvas)
-            val cy = height * 0.5f
-            val padX = dp(18).toFloat()
-            val endX = (width - padX).coerceAtLeast(padX)
-            val w = brush.widthAt(0.65f, curScale).coerceIn(dp(1.5f).toFloat(), dp(14).toFloat())
-            p.strokeWidth = w
-            when (curStyle) {
-                LineStyle.SOLID -> {
-                    p.pathEffect = null
-                    canvas.drawLine(padX, cy, endX, cy, p)
-                }
-                LineStyle.DASHED -> {
-                    val dash = maxOf(dp(10).toFloat(), w * 3.2f)
-                    val gap = maxOf(dp(7).toFloat(), w * 2.2f)
-                    p.pathEffect = DashPathEffect(floatArrayOf(dash, gap), 0f)
-                    canvas.drawLine(padX, cy, endX, cy, p)
-                    p.pathEffect = null
-                }
-                LineStyle.DOTTED -> {
-                    p.pathEffect = null
-                    val step = maxOf(dp(8).toFloat(), w * 2.3f)
-                    val r = (w * 0.5f).coerceAtLeast(dp(1.4f).toFloat())
-                    p.style = Paint.Style.FILL
-                    var x = padX
-                    while (x <= endX + 0.5f) {
-                        canvas.drawCircle(x, cy, r, p)
-                        x += step
-                    }
-                    p.style = Paint.Style.STROKE
+    header.addView(sheetTitle("Shapes"), LinearLayout.LayoutParams(0, -2, 1f))
+    header.addView(iconActionButton(R.drawable.ic_close, "Close") { overlayHost.dismiss() }, LinearLayout.LayoutParams(dp(34), dp(34)))
+    box.addView(header, LinearLayout.LayoutParams(-1, -2).apply { bottomMargin = dp(8) })
+
+    // 3x2 visual shape tile grid — icons refresh live when curStyle changes.
+    val shapeIcons = ArrayList<Pair<ShapeKind, ImageView>>(ShapeKind.entries.size)
+    fun shortShapeLabel(kind: ShapeKind): String = when (kind) {
+        ShapeKind.LINE -> "Line"
+        ShapeKind.ARROW -> "Arrow"
+        ShapeKind.RECTANGLE -> "Rect"
+        ShapeKind.ROUNDED_RECT -> "Box"
+        ShapeKind.ELLIPSE -> "Oval"
+        ShapeKind.DIAMOND -> "Diamond"
+    }
+    val allKinds = ShapeKind.entries
+    for (rowIdx in 0..1) {
+        val row = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
+        for (colIdx in 0..2) {
+            val kind = allKinds[rowIdx * 3 + colIdx]
+            val active = canvasView.shapeKind == kind
+            val iconView = ImageView(this).apply {
+                scaleType = ImageView.ScaleType.FIT_CENTER
+                setImageDrawable(buildShapeBadge(kind, curStyle))
+            }
+            shapeIcons.add(kind to iconView)
+            val labelView = TextView(this).apply {
+                text = shortShapeLabel(kind)
+                textSize = 10.5f
+                setTextColor(inkColor)
+                typeface = if (active) Typeface.DEFAULT_BOLD else Typeface.DEFAULT
+                gravity = Gravity.CENTER
+            }
+            val tile = LinearLayout(this).apply {
+                orientation = LinearLayout.VERTICAL
+                gravity = Gravity.CENTER
+                setBackgroundResource(R.drawable.editor_pill_background)
+                markActive(active)
+                contentDescription = kind.label
+                setPadding(dp(4), dp(6), dp(4), dp(4))
+                addView(iconView, LinearLayout.LayoutParams(dp(28), dp(28)))
+                addView(labelView, LinearLayout.LayoutParams(-2, -2).apply { topMargin = dp(2) })
+                setOnClickListener {
+                    canvasView.shapeKind = kind
+                    canvasView.mode = EditorMode.SHAPE
+                    syncRailVisuals()
+                    overlayHost.dismiss()
                 }
             }
+            row.addView(tile, LinearLayout.LayoutParams(0, dp(56), 1f).apply {
+                if (colIdx > 0) marginStart = dp(6)
+            })
         }
-    }.apply { background = einkPreviewFrame() }
-    box.addView(stylePreview, LinearLayout.LayoutParams(-1, dp(40)).apply { bottomMargin = dp(6) })
-
-    styleChips = box.addSegmentedChips(LineStyle.entries.map { it.label }, heightDp = 36, bottomMarginDp = 6) { idx ->
-        curStyle = LineStyle.entries[idx]
-        canvasView.lineStyle = curStyle
-        studioPrefs.lineStyle = curStyle
-        syncRailVisuals()
-        refreshStyleUi()
+        box.addView(row, LinearLayout.LayoutParams(-1, -2).apply {
+            bottomMargin = dp(if (rowIdx == 0) 6 else 10)
+        })
     }
-    sizeChips = box.addSegmentedChips(sizePresets.map { it.first }, heightDp = 34, bottomMarginDp = 10) { idx ->
-        curScale = sizePresets[idx].second
+
+    // 3 visual line-style tiles drawing actual SOLID / DASHED / DOTTED patterns scaled to active width.
+    val styleRow = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
+    val styleTiles = ArrayList<View>(LineStyle.entries.size)
+    lateinit var styleChips: VisualChipGroup
+    lateinit var sizeChips: VisualChipGroup
+    val sizeHint = sectionHint("")
+
+    fun refreshStyleAndSizeUi() {
+        val px = brush.widthAt(0.65f, curScale)
+        sizeHint.text = "${"%.1f".format(px)} px"
+        shapeIcons.forEach { (kind, iv) -> iv.setImageDrawable(buildShapeBadge(kind, curStyle)) }
+        styleChips.setActive { idx -> LineStyle.entries[idx] == curStyle }
+        sizeChips.setActive { idx -> abs(curScale - sizePresets[idx]) / sizePresets[idx] < 0.14f }
+    }
+
+    LineStyle.entries.forEachIndexed { idx, style ->
+        val tile = object : View(this) {
+            private val p = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+                color = inkColor
+                strokeCap = Paint.Cap.ROUND
+                this.style = Paint.Style.STROKE
+            }
+            override fun onDraw(canvas: Canvas) {
+                super.onDraw(canvas)
+                val cy = height * 0.5f
+                val padX = dp(12).toFloat()
+                val endX = (width - padX).coerceAtLeast(padX)
+                val w = brush.widthAt(0.65f, curScale).coerceIn(dp(1.6f).toFloat(), dp(10).toFloat())
+                p.strokeWidth = w
+                when (style) {
+                    LineStyle.SOLID -> {
+                        p.pathEffect = null
+                        canvas.drawLine(padX, cy, endX, cy, p)
+                    }
+                    LineStyle.DASHED -> {
+                        val dash = maxOf(dp(8).toFloat(), w * 2.2f)
+                        val gap = maxOf(dp(5.5f).toFloat(), w * 1.7f)
+                        p.pathEffect = DashPathEffect(floatArrayOf(dash, gap), 0f)
+                        canvas.drawLine(padX, cy, endX, cy, p)
+                        p.pathEffect = null
+                    }
+                    LineStyle.DOTTED -> {
+                        p.pathEffect = null
+                        val step = maxOf(dp(7).toFloat(), w * 2.1f)
+                        val r = (w * 0.5f).coerceAtLeast(dp(1.5f).toFloat())
+                        p.style = Paint.Style.FILL
+                        var x = padX
+                        while (x <= endX + 0.5f) {
+                            canvas.drawCircle(x, cy, r, p)
+                            x += step
+                        }
+                        p.style = Paint.Style.STROKE
+                    }
+                }
+            }
+        }.apply {
+            contentDescription = style.label
+            setBackgroundResource(R.drawable.editor_pill_background)
+            isClickable = true
+            isFocusable = true
+            setOnClickListener {
+                curStyle = style
+                canvasView.lineStyle = curStyle
+                studioPrefs.lineStyle = curStyle
+                syncRailVisuals()
+                refreshStyleAndSizeUi()
+            }
+        }
+        styleTiles.add(tile)
+        styleRow.addView(tile, LinearLayout.LayoutParams(0, dp(42), 1f).apply {
+            if (idx > 0) marginStart = dp(6)
+        })
+    }
+    styleChips = VisualChipGroup(styleTiles)
+    box.addView(styleRow, LinearLayout.LayoutParams(-1, -2).apply { bottomMargin = dp(6) })
+
+    // 4-dot visual size row with compact px hint.
+    box.addView(sizeHint)
+    sizeChips = box.addDotSizeRow(listOf(2.2f, 3.8f, 5.8f, 8.2f), bottomMarginDp = 8) { idx ->
+        curScale = sizePresets[idx]
         brushScales[brush] = curScale
         studioPrefs.setBrushScale(brush, curScale)
         canvasView.toolState = canvasView.toolState.copy(widthScale = curScale)
-        refreshStyleUi()
+        refreshStyleAndSizeUi()
     }
-    refreshStyleUi()
+    refreshStyleAndSizeUi()
 
-    box.addView(sectionHint("Shape"))
-    for (kind in ShapeKind.entries) {
-        val row = sheetActionButton(kind.label, active = canvasView.shapeKind == kind) {
-            canvasView.shapeKind = kind
-            canvasView.mode = EditorMode.SHAPE
-            syncRailVisuals()
-            overlayHost.dismiss()
-        }
-        box.addView(row, LinearLayout.LayoutParams(-1, dp(40)).apply { bottomMargin = dp(5) })
+    // Compact bottom toggle pill for 15° Snap.
+    lateinit var snapPill: TextView
+    fun syncSnapPill() {
+        val active = canvasView.angleSnap
+        snapPill.text = if (active) "15° Snap · On" else "15° Snap"
+        snapPill.markActive(active)
+        snapPill.typeface = if (active) Typeface.DEFAULT_BOLD else Typeface.DEFAULT
     }
-    box.addView(chipButton(if (canvasView.angleSnap) "15° Angle snap: ON" else "15° Angle snap: OFF") {
+    snapPill = chipButton("") {
         canvasView.angleSnap = !canvasView.angleSnap
-        showShapePickerOverlay(anchorView = anchorView)
-    }.apply { markActive(canvasView.angleSnap) }, LinearLayout.LayoutParams(-1, dp(40)).apply { topMargin = dp(4) })
+        syncSnapPill()
+    }
+    syncSnapPill()
+    box.addView(snapPill, LinearLayout.LayoutParams(-1, dp(36)))
 
-    showRailPopover(box, maxWidthDp = 268, anchorView = anchorView)
+    showRailPopover(box, maxWidthDp = 286, anchorView = anchorView)
 }
 
 internal fun StudioActivity.showRecolorSelectionOverlay() {

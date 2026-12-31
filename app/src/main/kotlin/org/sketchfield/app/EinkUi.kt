@@ -439,6 +439,59 @@ internal fun Context.einkPreviewFrame(bgColor: Int = Color.WHITE): GradientDrawa
     setStroke(dp(1.5f).coerceAtLeast(2), getColor(R.color.editor_divider))
 }
 
+/** Equal-width horizontal visual chip selector with consistent E Ink active border styling. */
+internal class VisualChipGroup(private val views: List<View>) {
+    fun setActive(predicate: (Int) -> Boolean) {
+        views.forEachIndexed { idx, v ->
+            v.markActive(predicate(idx))
+            v.invalidate()
+        }
+    }
+}
+
+/**
+ * Equal-width horizontal row of crisp monochrome dot-size chips (Fine -> XL)
+ * communicating stroke/eraser thickness at a glance without text clutter.
+ */
+internal fun LinearLayout.addDotSizeRow(
+    dotRadiiDp: List<Float>,
+    heightDp: Int = 36,
+    gapDp: Int = 5,
+    bottomMarginDp: Int = 6,
+    onSelect: (Int) -> Unit,
+): VisualChipGroup {
+    val row = LinearLayout(context).apply { orientation = LinearLayout.HORIZONTAL }
+    val chips = ArrayList<View>(dotRadiiDp.size)
+    val inkColor = context.getColor(R.color.editor_ink)
+    val density = context.resources.displayMetrics.density
+    dotRadiiDp.forEachIndexed { idx, radiusDp ->
+        val radiusPx = radiusDp * density
+        val chip = object : View(context) {
+            private val dotPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+                style = Paint.Style.FILL
+                color = inkColor
+            }
+            override fun onDraw(canvas: Canvas) {
+                super.onDraw(canvas)
+                val maxR = (minOf(width, height) * 0.5f - 4f * density).coerceAtLeast(1.5f)
+                canvas.drawCircle(width * 0.5f, height * 0.5f, radiusPx.coerceIn(1.5f, maxR), dotPaint)
+            }
+        }.apply {
+            contentDescription = "Size ${idx + 1}"
+            setBackgroundResource(R.drawable.editor_pill_background)
+            isClickable = true
+            isFocusable = true
+            setOnClickListener { onSelect(idx) }
+        }
+        chips.add(chip)
+        row.addView(chip, LinearLayout.LayoutParams(0, context.dp(heightDp), 1f).apply {
+            if (idx > 0) marginStart = context.dp(gapDp)
+        })
+    }
+    addView(row, LinearLayout.LayoutParams(-1, -2).apply { bottomMargin = context.dp(bottomMarginDp) })
+    return VisualChipGroup(chips)
+}
+
 /** Equal-width horizontal segmented chip selector with consistent E Ink active-bold styling. */
 internal class SegmentedChipGroup(private val buttons: List<TextView>) {
     fun setActive(predicate: (Int) -> Boolean) {

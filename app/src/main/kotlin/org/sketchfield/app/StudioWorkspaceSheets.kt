@@ -1,7 +1,16 @@
 package org.sketchfield.app
 
+import android.content.Context
+import android.graphics.Canvas
+import android.graphics.Color
+import android.graphics.DashPathEffect
+import android.graphics.Paint
+import android.graphics.Path
+import android.graphics.RectF
 import android.graphics.Typeface
+import android.graphics.drawable.GradientDrawable
 import android.view.Gravity
+import android.view.View
 import android.widget.LinearLayout
 import android.widget.TextView
 import kotlin.math.roundToInt
@@ -70,28 +79,72 @@ internal fun StudioActivity.showOverflowOverlay() {
 
 internal fun StudioActivity.showSymmetryOverlay() {
     val box = einkSheetColumn()
-    box.addView(sheetTitle("Symmetry Mirror"))
-    for (m in SymmetryGuide.Mode.entries) {
-        box.addChipOption(m.label, active = canvasView.symmetry.mode == m, heightDp = 42, bottomMarginDp = 6) {
-            canvasView.setSymmetryMode(m)
-            overlayHost.dismiss()
+    box.addView(sheetTitle("Symmetry Mirror"), LinearLayout.LayoutParams(-1, -2).apply { bottomMargin = dp(8) })
+
+    val rows = SymmetryGuide.Mode.entries.chunked(2)
+    rows.forEachIndexed { rowIdx, pair ->
+        val row = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
+        pair.forEachIndexed { colIdx, mode ->
+            val active = canvasView.symmetry.mode == mode
+            val tile = LinearLayout(this).apply {
+                orientation = LinearLayout.VERTICAL
+                gravity = Gravity.CENTER
+                contentDescription = mode.label
+                setBackgroundResource(R.drawable.editor_pill_background)
+                markActive(active)
+                setPadding(dp(6), dp(6), dp(6), dp(5))
+                addView(
+                    SymmetryDiagramView(this@showSymmetryOverlay, mode),
+                    LinearLayout.LayoutParams(dp(34), dp(28)).apply { bottomMargin = dp(4) },
+                )
+                addView(TextView(this@showSymmetryOverlay).apply {
+                    text = mode.shortLabel()
+                    textSize = 11f
+                    typeface = if (active) Typeface.DEFAULT_BOLD else Typeface.DEFAULT
+                    setTextColor(getColor(R.color.editor_ink))
+                    gravity = Gravity.CENTER
+                    maxLines = 1
+                })
+                setOnClickListener {
+                    canvasView.setSymmetryMode(mode)
+                    overlayHost.dismiss()
+                }
+            }
+            row.addView(tile, LinearLayout.LayoutParams(0, dp(64), 1f).apply {
+                if (colIdx > 0) marginStart = dp(6)
+            })
         }
+        box.addView(row, LinearLayout.LayoutParams(-1, -2).apply {
+            if (rowIdx < rows.lastIndex) bottomMargin = dp(6)
+        })
     }
+
     if (canvasView.symmetry.active) {
         box.addView(einkDivider(), LinearLayout.LayoutParams(-1, dp(1.5f).coerceAtLeast(2)).apply {
-            topMargin = dp(4); bottomMargin = dp(8)
+            topMargin = dp(8); bottomMargin = dp(8)
         })
-        box.addMenuRow("Lock axis", if (canvasView.symmetry.locked) "Locked" else "Movable", canvasView.symmetry.locked, heightDp = 40, bottomMarginDp = 6) {
+        val actions = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
+        val lockBtn = chipButton("Lock axis") {
             canvasView.symmetry.locked = !canvasView.symmetry.locked
             canvasView.requestRedraw(null)
             showSymmetryOverlay()
+        }.apply {
+            textSize = 12.5f
+            markActive(canvasView.symmetry.locked)
+            typeface = if (canvasView.symmetry.locked) Typeface.DEFAULT_BOLD else Typeface.DEFAULT
         }
-        box.addChipOption("Recenter in view", bottomMarginDp = 0) {
+        val recenterBtn = chipButton("Recenter") {
             canvasView.recenterSymmetry()
             overlayHost.dismiss()
+        }.apply {
+            textSize = 12.5f
         }
+        actions.addView(lockBtn, LinearLayout.LayoutParams(0, dp(38), 1f).apply { marginEnd = dp(6) })
+        actions.addView(recenterBtn, LinearLayout.LayoutParams(0, dp(38), 1f))
+        box.addView(actions, LinearLayout.LayoutParams(-1, -2))
     }
-    showTopEndSheet(box, maxWidthDp = 260)
+
+    showTopEndSheet(box, maxWidthDp = 264)
 }
 
 internal fun StudioActivity.showLayersOverlay() {
@@ -191,23 +244,293 @@ internal fun StudioActivity.showLayerActionsOverlay(layer: Layer) {
 internal fun StudioActivity.showPaperOverlay() {
     val box = einkSheetColumn()
     box.addView(sheetTitle("Paper Tone & Drafting Grid"))
-    box.addView(sectionHint("Surface tone"))
+
+    box.addView(sectionHint("Paper tone"))
     val curTone = canvasView.toolState.paperTone
-    for (tone in PaperTone.entries) {
-        box.addChipOption(tone.label, active = tone == curTone) {
-            studioPrefs.paperTone = tone
-            canvasView.toolState = canvasView.toolState.copy(paperTone = tone)
-            overlayHost.dismiss()
+    val toneRow = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
+    PaperTone.entries.forEachIndexed { idx, tone ->
+        val active = tone == curTone
+        val card = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            gravity = Gravity.CENTER
+            contentDescription = tone.label
+            setBackgroundResource(R.drawable.editor_pill_background)
+            markActive(active)
+            setPadding(dp(4), dp(6), dp(4), dp(5))
+            val swatch = View(this@showPaperOverlay).apply {
+                background = GradientDrawable().apply {
+                    shape = GradientDrawable.RECTANGLE
+                    cornerRadius = dp(5).toFloat()
+                    setColor(tone.bgArgb)
+                    setStroke(dp(1.5f).coerceAtLeast(2), getColor(R.color.editor_ink))
+                }
+            }
+            addView(swatch, LinearLayout.LayoutParams(dp(34), dp(24)).apply { bottomMargin = dp(4) })
+            addView(TextView(this@showPaperOverlay).apply {
+                text = tone.shortLabel()
+                textSize = 11f
+                typeface = if (active) Typeface.DEFAULT_BOLD else Typeface.DEFAULT
+                setTextColor(getColor(R.color.editor_ink))
+                gravity = Gravity.CENTER
+                maxLines = 1
+            })
+            setOnClickListener {
+                studioPrefs.paperTone = tone
+                canvasView.toolState = canvasView.toolState.copy(paperTone = tone)
+                overlayHost.dismiss()
+            }
         }
+        toneRow.addView(card, LinearLayout.LayoutParams(0, dp(56), 1f).apply {
+            if (idx > 0) marginStart = dp(6)
+        })
     }
+    box.addView(toneRow, LinearLayout.LayoutParams(-1, -2).apply { bottomMargin = dp(6) })
+
     box.addView(sectionHint("Drafting pattern"))
     val curPat = canvasView.paperPattern
-    for (pat in PaperPattern.entries) {
-        box.addChipOption(pat.label, active = pat == curPat) {
-            studioPrefs.paperPattern = pat
-            canvasView.paperPattern = pat
-            overlayHost.dismiss()
+    val patRows = PaperPattern.entries.chunked(2)
+    patRows.forEachIndexed { rowIdx, pair ->
+        val row = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
+        pair.forEachIndexed { colIdx, pat ->
+            val active = pat == curPat
+            val tile = LinearLayout(this).apply {
+                orientation = LinearLayout.VERTICAL
+                gravity = Gravity.CENTER
+                contentDescription = pat.label
+                setBackgroundResource(R.drawable.editor_pill_background)
+                markActive(active)
+                setPadding(dp(8), dp(6), dp(8), dp(5))
+                addView(
+                    PatternPreviewView(this@showPaperOverlay, pat),
+                    LinearLayout.LayoutParams(-1, dp(36)).apply { bottomMargin = dp(4) },
+                )
+                addView(TextView(this@showPaperOverlay).apply {
+                    text = pat.shortLabel()
+                    textSize = 11f
+                    typeface = if (active) Typeface.DEFAULT_BOLD else Typeface.DEFAULT
+                    setTextColor(getColor(R.color.editor_ink))
+                    gravity = Gravity.CENTER
+                    maxLines = 1
+                })
+                setOnClickListener {
+                    studioPrefs.paperPattern = pat
+                    canvasView.paperPattern = pat
+                    overlayHost.dismiss()
+                }
+            }
+            row.addView(tile, LinearLayout.LayoutParams(0, dp(68), 1f).apply {
+                if (colIdx > 0) marginStart = dp(6)
+            })
+        }
+        box.addView(row, LinearLayout.LayoutParams(-1, -2).apply {
+            if (rowIdx < patRows.lastIndex) bottomMargin = dp(6)
+        })
+    }
+
+    showTopEndSheet(box, maxWidthDp = 290)
+}
+
+private fun SymmetryGuide.Mode.shortLabel(): String = when (this) {
+    SymmetryGuide.Mode.OFF -> "Off"
+    SymmetryGuide.Mode.VERTICAL -> "Vertical"
+    SymmetryGuide.Mode.HORIZONTAL -> "Horizontal"
+    SymmetryGuide.Mode.QUADRANT -> "4-Way"
+}
+
+private fun PaperTone.shortLabel(): String = when (this) {
+    PaperTone.WHITE -> "White"
+    PaperTone.WARM_CREAM -> "Warm"
+    PaperTone.COOL_GRAY -> "Cool"
+    PaperTone.DARK_SLATE -> "Dark"
+}
+
+private fun PaperPattern.shortLabel(): String = when (this) {
+    PaperPattern.NONE -> "Blank"
+    PaperPattern.DOTS -> "Dots"
+    PaperPattern.SQUARE -> "Square"
+    PaperPattern.ISOMETRIC_30 -> "Iso 30°"
+}
+
+/** Miniature vector diagram of a [SymmetryGuide.Mode] for crisp monochrome E Ink tiles. */
+private class SymmetryDiagramView(
+    context: Context,
+    private val mode: SymmetryGuide.Mode,
+) : View(context) {
+    private val d = resources.displayMetrics.density
+    private val ink = context.getColor(R.color.editor_ink)
+    private val frameColor = context.getColor(R.color.editor_divider)
+
+    private val outlinePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        style = Paint.Style.STROKE
+        color = frameColor
+        strokeWidth = 1.2f * d
+    }
+    private val axisPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        style = Paint.Style.STROKE
+        color = ink
+        strokeWidth = 1.2f * d
+        pathEffect = DashPathEffect(floatArrayOf(3f * d, 2.2f * d), 0f)
+    }
+    private val strokePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        style = Paint.Style.STROKE
+        color = ink
+        strokeWidth = 1.8f * d
+        strokeCap = Paint.Cap.ROUND
+        strokeJoin = Paint.Join.ROUND
+    }
+    private val boxRect = RectF()
+    private val path = Path()
+
+    override fun onDraw(canvas: Canvas) {
+        if (width <= 0 || height <= 0) return
+        val pad = 2.5f * d
+        val l = pad
+        val t = pad
+        val r = width - pad
+        val b = height - pad
+        val w = r - l
+        val h = b - t
+        val cx = width * 0.5f
+        val cy = height * 0.5f
+
+        when (mode) {
+            SymmetryGuide.Mode.OFF -> {
+                boxRect.set(l, t, r, b)
+                canvas.drawRoundRect(boxRect, 3f * d, 3f * d, outlinePaint)
+                canvas.drawLine(l + w * 0.22f, b - h * 0.22f, r - w * 0.22f, t + h * 0.22f, strokePaint)
+            }
+            SymmetryGuide.Mode.VERTICAL -> {
+                canvas.drawLine(cx, t, cx, b, axisPaint)
+                path.reset()
+                path.moveTo(cx - w * 0.16f, t + h * 0.16f)
+                path.cubicTo(cx - w * 0.44f, t + h * 0.30f, cx - w * 0.44f, b - h * 0.30f, cx - w * 0.16f, b - h * 0.16f)
+                path.moveTo(cx + w * 0.16f, t + h * 0.16f)
+                path.cubicTo(cx + w * 0.44f, t + h * 0.30f, cx + w * 0.44f, b - h * 0.30f, cx + w * 0.16f, b - h * 0.16f)
+                canvas.drawPath(path, strokePaint)
+            }
+            SymmetryGuide.Mode.HORIZONTAL -> {
+                canvas.drawLine(l, cy, r, cy, axisPaint)
+                path.reset()
+                path.moveTo(l + w * 0.16f, cy - h * 0.16f)
+                path.cubicTo(l + w * 0.32f, cy - h * 0.46f, r - w * 0.32f, cy - h * 0.46f, r - w * 0.16f, cy - h * 0.16f)
+                path.moveTo(l + w * 0.16f, cy + h * 0.16f)
+                path.cubicTo(l + w * 0.32f, cy + h * 0.46f, r - w * 0.32f, cy + h * 0.46f, r - w * 0.16f, cy + h * 0.16f)
+                canvas.drawPath(path, strokePaint)
+            }
+            SymmetryGuide.Mode.QUADRANT -> {
+                canvas.drawLine(cx, t, cx, b, axisPaint)
+                canvas.drawLine(l, cy, r, cy, axisPaint)
+                path.reset()
+                for (sx in intArrayOf(-1, 1)) {
+                    for (sy in intArrayOf(-1, 1)) {
+                        path.moveTo(cx + sx * w * 0.14f, cy + sy * h * 0.38f)
+                        path.quadTo(cx + sx * w * 0.38f, cy + sy * h * 0.38f, cx + sx * w * 0.38f, cy + sy * h * 0.14f)
+                    }
+                }
+                canvas.drawPath(path, strokePaint)
+            }
         }
     }
-    showTopEndSheet(box, maxWidthDp = 280)
+}
+
+/** Miniature vector preview of a [PaperPattern] inside a crisp white E Ink drafting card. */
+private class PatternPreviewView(
+    context: Context,
+    private val pattern: PaperPattern,
+) : View(context) {
+    private val d = resources.displayMetrics.density
+    private val ink = context.getColor(R.color.editor_ink)
+    private val frameColor = context.getColor(R.color.editor_divider)
+
+    private val fillPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        style = Paint.Style.FILL
+        color = Color.WHITE
+    }
+    private val borderPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        style = Paint.Style.STROKE
+        color = frameColor
+        strokeWidth = 1.2f * d
+    }
+    private val dotPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        style = Paint.Style.FILL
+        color = ink
+    }
+    private val gridPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        style = Paint.Style.STROKE
+        color = ink
+        strokeWidth = 0.9f * d
+    }
+    private val frameRect = RectF()
+    private val clipPath = Path()
+
+    override fun onDraw(canvas: Canvas) {
+        if (width <= 0 || height <= 0) return
+        val inset = 1f * d
+        val radius = 4f * d
+        frameRect.set(inset, inset, width - inset, height - inset)
+        canvas.drawRoundRect(frameRect, radius, radius, fillPaint)
+
+        if (pattern != PaperPattern.NONE) {
+            clipPath.reset()
+            clipPath.addRoundRect(frameRect, radius, radius, Path.Direction.CW)
+            canvas.save()
+            canvas.clipPath(clipPath)
+
+            val l = frameRect.left
+            val t = frameRect.top
+            val r = frameRect.right
+            val b = frameRect.bottom
+            val cx = frameRect.centerX()
+            val cy = frameRect.centerY()
+            val halfW = frameRect.width() * 0.5f
+            val halfH = frameRect.height() * 0.5f
+
+            when (pattern) {
+                PaperPattern.NONE -> Unit
+                PaperPattern.DOTS -> {
+                    val dotR = 1.5f * d
+                    for (row in 1..3) {
+                        val y = t + (b - t) * row / 4f
+                        for (col in 1..4) {
+                            val x = l + (r - l) * col / 5f
+                            canvas.drawCircle(x, y, dotR, dotPaint)
+                        }
+                    }
+                }
+                PaperPattern.SQUARE -> {
+                    val step = 10f * d
+                    val nx = (halfW / step).toInt()
+                    for (i in -nx..nx) {
+                        val x = cx + i * step
+                        canvas.drawLine(x, t, x, b, gridPaint)
+                    }
+                    val ny = (halfH / step).toInt()
+                    for (j in -ny..ny) {
+                        val y = cy + j * step
+                        canvas.drawLine(l, y, r, y, gridPaint)
+                    }
+                }
+                PaperPattern.ISOMETRIC_30 -> {
+                    val spacing = 14f * d
+                    val vStep = spacing * 0.8660254f
+                    val tan30 = 0.57735027f
+                    val nV = (halfW / vStep).toInt() + 1
+                    for (i in -nV..nV) {
+                        val x = cx + i * vStep
+                        canvas.drawLine(x, t, x, b, gridPaint)
+                    }
+                    val maxK = ((halfH + tan30 * halfW) / spacing).toInt() + 1
+                    val dy = tan30 * halfW
+                    for (k in -maxK..maxK) {
+                        val off = k * spacing
+                        canvas.drawLine(l, cy - dy + off, r, cy + dy + off, gridPaint)
+                        canvas.drawLine(l, cy + dy + off, r, cy - dy + off, gridPaint)
+                    }
+                }
+            }
+            canvas.restore()
+        }
+
+        canvas.drawRoundRect(frameRect, radius, radius, borderPaint)
+    }
 }

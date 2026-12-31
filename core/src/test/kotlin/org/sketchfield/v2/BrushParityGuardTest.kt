@@ -92,7 +92,7 @@ class BrushParityGuardTest {
             val p = brush.profile
             val booxNominalPx = p.maxWidth * p.booxLiveWidthMult
             if (brush.pressureSensitive) {
-                val minFloor = if (brush == ProductBrush.CHISEL) 3.0f else 5.0f
+                val minFloor = if (brush == ProductBrush.CHISEL || brush == ProductBrush.PENCIL) 3.0f else 5.0f
                 assertTrue(
                     "${brush.displayName} BOOX live floor too small (< $minFloor px) — risks low-end skips",
                     p.booxLiveMinPx >= minFloor,

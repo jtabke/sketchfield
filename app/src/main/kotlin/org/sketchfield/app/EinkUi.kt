@@ -379,7 +379,7 @@ internal class SquigglePreviewDrawable(
             val x = x0 + (x1 - x0) * t
             val y = cy - amp * sin(2.0 * PI * t).toFloat()
             val p = (0.20f + 0.75f * sin(PI * ((i - 0.5f) / steps)).toFloat()).coerceIn(0.15f, 1f)
-            paint.strokeWidth = (brush.widthAt(p, scale) * d).coerceIn(1.2f * d, maxW)
+            paint.strokeWidth = brush.widthAt(p, scale).coerceIn(1.0f, maxW)
             val a = when {
                 brush == ProductBrush.MARKER && color == PaletteColor.WHITE -> StylusCalibration.WHITE_MARKER_ALPHA
                 brush == ProductBrush.MARKER -> StylusCalibration.MARKER_ALPHA

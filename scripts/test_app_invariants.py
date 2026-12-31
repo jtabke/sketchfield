@@ -223,6 +223,12 @@ class AppArchitectureInvariantsTest(unittest.TestCase):
             compiler,
             "Ribbon start/end/joint caps must use Path.Direction.CCW to match appendRibbonToPath winding (prevents endpoint holes)",
         )
+        eink_ui = self._read("app/src/main/kotlin/org/sketchfield/app/EinkUi.kt")
+        self.assertNotIn(
+            "brush.widthAt(p, scale) * d",
+            eink_ui,
+            "SquigglePreviewDrawable must render 1:1 physical pixels (brush.widthAt without multiplying by density d)",
+        )
 
 
 if __name__ == "__main__":

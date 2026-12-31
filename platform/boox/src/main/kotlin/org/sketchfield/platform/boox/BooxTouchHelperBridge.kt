@@ -490,7 +490,7 @@ class BooxTouchHelperBridge : FastInkBridge {
         val mult = if (state.brush.pressureSensitive) profile.booxLiveWidthMult * curveScale * handComp else profile.booxLiveWidthMult
         // Constant screen-space brush width regardless of zoom: zooming in draws fine detail
         // (stored with worldScale = widthScale / camera.scale) while the nib stays true to the slider.
-        val scaledMinPx = (profile.booxLiveMinPx * state.widthScale.coerceAtMost(1.0f)).coerceAtLeast(2.6f)
+        val scaledMinPx = (profile.booxLiveMinPx * state.widthScale.coerceAtMost(1.0f)).coerceAtLeast(1.4f)
         val minLivePx = if (state.brush.pressureSensitive) scaledMinPx else 1.2f
         val w = (profile.maxWidth * state.widthScale * mult).coerceAtLeast(minLivePx)
         val argb = if (profile.booxLiveTintWhite > 0f) blendWhite(state.color.argb, profile.booxLiveTintWhite) else state.color.argb

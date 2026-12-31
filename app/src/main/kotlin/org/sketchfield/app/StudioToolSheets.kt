@@ -58,19 +58,19 @@ internal fun StudioActivity.showBrushTuneOverlay(anchorView: View? = null) {
 
     val previewView = ImageView(this).apply { scaleType = ImageView.ScaleType.FIT_XY }
     val sizeLabel = sectionHint("")
-    val sizePresets = listOf(0.5f, 1.0f, 2.2f, 3.8f)
+    val sizePresets = listOf(0.4f, 1.0f, 2.2f, 3.8f)
     lateinit var presetChips: VisualChipGroup
     lateinit var sizeSlider: SeekBar
 
-    // Perceptual exponential mapping (0..40 -> 0.35x..5.0x) so both fine & bold strokes feel unmistakable.
+    // Perceptual exponential mapping (0..40 -> 0.25x..5.0x) so both razor-fine & bold strokes feel unmistakable.
     fun progressToScale(v: Int): Float {
         val frac = (v.coerceIn(0, 40)) / 40.0
-        val raw = 0.35 * (5.0 / 0.35).pow(frac)
-        return ((raw * 20.0).roundToInt() / 20.0).toFloat().coerceIn(0.35f, 5.0f)
+        val raw = 0.25 * (5.0 / 0.25).pow(frac)
+        return ((raw * 20.0).roundToInt() / 20.0).toFloat().coerceIn(0.25f, 5.0f)
     }
     fun scaleToProgress(s: Float): Int {
-        val clamped = s.coerceIn(0.35f, 5.0f).toDouble()
-        val frac = ln(clamped / 0.35) / ln(5.0 / 0.35)
+        val clamped = s.coerceIn(0.25f, 5.0f).toDouble()
+        val frac = ln(clamped / 0.25) / ln(5.0 / 0.25)
         return (frac * 40.0).roundToInt().coerceIn(0, 40)
     }
 
@@ -85,7 +85,7 @@ internal fun StudioActivity.showBrushTuneOverlay(anchorView: View? = null) {
     }
 
     fun applyScale(nextScale: Float, syncSlider: Boolean) {
-        curScale = nextScale.coerceIn(0.35f, 5.0f)
+        curScale = nextScale.coerceIn(0.25f, 5.0f)
         brushScales[brush] = curScale
         studioPrefs.setBrushScale(brush, curScale)
         canvasView.toolState = canvasView.toolState.copy(widthScale = curScale)

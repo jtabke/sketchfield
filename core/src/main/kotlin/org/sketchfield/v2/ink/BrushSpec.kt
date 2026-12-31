@@ -7,7 +7,7 @@ import kotlin.math.pow
 import kotlin.math.sqrt
 
 /** Rendering blend pipeline shared across the brush engine. */
-enum class BlendKind { OPAQUE, GRAPHITE_GRAIN, MULTIPLY_BUILDUP }
+enum class BlendKind { OPAQUE, GRAPHITE_GRAIN, CHISEL_NIB, MULTIPLY_BUILDUP }
 
 /** Stroke line pattern for straight lines, geometric shapes, and vector strokes. */
 enum class LineStyle(val wire: Int, val label: String) {
@@ -39,8 +39,8 @@ data class BrushProfile(
 /**
  * Product-sketching brush lineup designed from Day 1 around E Ink physics and Wacom EMR.
  *
- * - Opaque line brushes (PENCIL, FINELINER, CONTOUR, BRUSH) use BOOX zero-flash raw ink on
- *   white paper for ~15 ms latency with zero post-lift repaint flash.
+ * - Opaque line brushes (PENCIL, FINELINER, CONTOUR, CHISEL, BRUSH) use BOOX zero-flash raw ink
+ *   on white paper for ~15 ms latency with zero post-lift repaint flash.
  * - MARKER (Copic multi-pass MULTIPLY wash) and WHITE highlight ink render on the hardware GPU
  *   backing layer with transient BSR ANIMATION_X for 100% WYSIWYG buildup with zero lift jump.
  */
@@ -67,7 +67,7 @@ enum class ProductBrush(
             tiltWidthMax = 2.4f,
             blendKind = BlendKind.GRAPHITE_GRAIN,
             baseAlpha = 230,
-            booxLiveWidthMult = 1.15f,
+            booxLiveWidthMult = 0.85f,
             booxLiveTintWhite = 0f,
             booxLiveMinPx = 5.4f,
         ),
@@ -111,22 +111,23 @@ enum class ProductBrush(
         translucent = false,
         tiltSensitive = false,
     ),
-    MARKER(
-        wire = 3,
-        shortLabel = "Marker",
-        displayName = "Marker",
-        roleLabel = "Copic wash",
+    CHISEL(
+        wire = 5,
+        shortLabel = "Chisel",
+        displayName = "Chisel",
+        roleLabel = "Calligraphy nib",
         profile = BrushProfile(
-            minWidth = 18.0f,
-            maxWidth = 18.0f,
-            blendKind = BlendKind.MULTIPLY_BUILDUP,
-            baseAlpha = 84,
+            minWidth = 2.0f,
+            maxWidth = 10.5f,
+            pressureExp = 1.35f,
+            blendKind = BlendKind.CHISEL_NIB,
             booxLiveWidthMult = 1.00f,
-            booxLiveTintWhite = 0.62f,
+            booxLiveTintWhite = 0f,
+            booxLiveMinPx = 3.2f,
         ),
         defaultScale = 1.0f,
-        pressureSensitive = false,
-        translucent = true,
+        pressureSensitive = true,
+        translucent = false,
         tiltSensitive = false,
     ),
     BRUSH(
@@ -145,6 +146,24 @@ enum class ProductBrush(
         defaultScale = 1.0f,
         pressureSensitive = true,
         translucent = false,
+        tiltSensitive = false,
+    ),
+    MARKER(
+        wire = 3,
+        shortLabel = "Marker",
+        displayName = "Marker",
+        roleLabel = "Copic wash",
+        profile = BrushProfile(
+            minWidth = 18.0f,
+            maxWidth = 18.0f,
+            blendKind = BlendKind.MULTIPLY_BUILDUP,
+            baseAlpha = 84,
+            booxLiveWidthMult = 1.00f,
+            booxLiveTintWhite = 0.62f,
+        ),
+        defaultScale = 1.0f,
+        pressureSensitive = false,
+        translucent = true,
         tiltSensitive = false,
     );
 
@@ -184,7 +203,7 @@ enum class ProductBrush(
 
     /**
      * True when this brush + color runs on BOOX ~15 ms zero-flash hardware raw ink.
-     * - Pencil, Fineliner, Contour, and Brush run on BOOX TouchHelper with zero lift flash.
+     * - Pencil, Fineliner, Contour, Chisel, and Brush run on BOOX TouchHelper with zero lift flash.
      * - Marker (Copic translucent MULTIPLY buildup) and White highlights render on the GPU View
      *   with BOOX BSR ANIMATION_X so washes stay translucent and darken naturally while drawing.
      */

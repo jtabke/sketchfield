@@ -47,7 +47,7 @@ class BrushParityGuardTest {
     }
 
     @Test fun booxLiveTintMatchesRerenderedDensityForAllBrushes() {
-        // PENCIL uses BOOX native STROKE_STYLE_CHARCOAL_V2 sparse stipple directly (no white tint).
+        // PENCIL uses BOOX native STROKE_STYLE_CHARCOAL sparse stipple directly (no white tint).
         assertEquals(0f, ProductBrush.PENCIL.profile.booxLiveTintWhite, 1e-5f)
         val lightMean = StylusCalibration.expectedPencilGrainMean(band = 0)
         val normalMean = StylusCalibration.expectedPencilGrainMean(band = 1)
@@ -61,7 +61,7 @@ class BrushParityGuardTest {
             if (brush == ProductBrush.PENCIL) continue
             val booxEffectiveDensity = 1f - brush.profile.booxLiveTintWhite
             val rerenderDensity = when (brush.profile.blendKind) {
-                BlendKind.OPAQUE -> 1.0f
+                BlendKind.OPAQUE, BlendKind.CHISEL_NIB -> 1.0f
                 BlendKind.GRAPHITE_GRAIN -> StylusCalibration.expectedPencilGrainMean(band = 1)
                 BlendKind.MULTIPLY_BUILDUP -> StylusCalibration.MARKER_ALPHA / 255f
             }
@@ -77,6 +77,8 @@ class BrushParityGuardTest {
         // Empirical BOOX Note Air 3 C TouchHelper response fractions across raw Wacom force.
         fun booxFountainFrac(raw: Float): Float = (0.16 + 0.84 * raw.toDouble().pow(0.85)).toFloat()
         fun booxNeoBrushFrac(raw: Float): Float = 0.10f + 0.90f * raw
+        fun booxCharcoalFrac(raw: Float): Float = (0.26 + 0.74 * raw.toDouble().pow(0.45)).toFloat()
+        fun booxSquarePenFrac(raw: Float): Float = (0.24 + 0.76 * raw.toDouble().pow(0.55)).toFloat()
 
         // BRUSH must be clearly distinct from CONTOUR in expressive width range.
         assertTrue(
@@ -89,14 +91,20 @@ class BrushParityGuardTest {
             val p = brush.profile
             val booxNominalPx = p.maxWidth * p.booxLiveWidthMult
             if (brush.pressureSensitive) {
+                val minFloor = if (brush == ProductBrush.CHISEL) 3.0f else 5.0f
                 assertTrue(
-                    "${brush.displayName} BOOX live floor too small (< 5 px) — risks low-end skips",
-                    p.booxLiveMinPx >= 5.0f,
+                    "${brush.displayName} BOOX live floor too small (< $minFloor px) — risks low-end skips",
+                    p.booxLiveMinPx >= minFloor,
                 )
                 for (raw in floatArrayOf(0.20f, 0.55f)) {
                     val cal = PressureFeel.BALANCED.calibrate(raw)
                     val rerenderW = brush.widthAt(cal)
-                    val liveFrac = if (brush == ProductBrush.BRUSH) booxNeoBrushFrac(raw) else booxFountainFrac(raw)
+                    val liveFrac = when (brush) {
+                        ProductBrush.PENCIL -> booxCharcoalFrac(raw)
+                        ProductBrush.CHISEL -> booxSquarePenFrac(raw)
+                        ProductBrush.BRUSH -> booxNeoBrushFrac(raw)
+                        else -> booxFountainFrac(raw)
+                    }
                     val booxLiveW = booxNominalPx * liveFrac
                     val relDiff = abs(rerenderW - booxLiveW) / rerenderW.coerceAtLeast(1f)
                     assertTrue(

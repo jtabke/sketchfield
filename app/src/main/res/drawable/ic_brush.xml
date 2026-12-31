@@ -3,17 +3,18 @@
     android:height="24dp"
     android:viewportWidth="24"
     android:viewportHeight="24">
+    <!-- Expressive curved calligraphic ink brush: flame-shaped bristle tuft, clean ferrule, tapered handle -->
     <path
         android:fillColor="@color/editor_ink"
-        android:pathData="M12.9,2.1 C10.0,4.5 8.2,7.6 8.4,10.6 C8.6,12.7 10.1,13.8 12,13.8 C13.9,13.8 15.6,12.5 15.6,10.4 C15.6,8.2 14.0,6.2 13.4,4.2 C13.1,3.3 13.2,2.5 12.9,2.1 Z" />
+        android:pathData="M13.2,2.0 C10.0,4.2 7.8,7.4 8.2,10.6 C8.5,12.8 10.1,13.8 12.0,13.8 C14.0,13.8 15.8,12.4 15.8,10.1 C15.8,7.9 14.0,6.0 13.5,4.0 C13.3,3.1 13.4,2.4 13.2,2.0 Z" />
     <path
-        android:pathData="M9.0,13.8 H15.0 V17.4 H9.0 Z"
+        android:pathData="M8.8,13.8 H15.2 V17.4 H8.8 Z"
         android:strokeColor="@color/editor_ink"
         android:strokeLineJoin="round"
-        android:strokeWidth="1.7" />
+        android:strokeWidth="1.8" />
     <path
-        android:pathData="M9.4,17.4 H14.6 L15.4,21.2 H8.6 Z"
+        android:pathData="M9.4,17.4 H14.6 L15.4,21.4 H8.6 Z"
         android:strokeColor="@color/editor_ink"
         android:strokeLineJoin="round"
-        android:strokeWidth="1.7" />
+        android:strokeWidth="1.8" />
 </vector>

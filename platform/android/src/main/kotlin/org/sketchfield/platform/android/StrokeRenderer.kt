@@ -5,6 +5,7 @@ import android.graphics.BitmapShader
 import android.graphics.BlendMode
 import android.graphics.Canvas
 import android.graphics.Color
+import android.graphics.Matrix
 import android.graphics.Paint
 import android.graphics.RectF
 import android.graphics.Shader
@@ -67,6 +68,7 @@ class StrokeRenderer {
         style = Paint.Style.FILL
     }
     private val fillDstRect = RectF()
+    private val grainShaderMatrix = Matrix()
     private var gridCoords = FloatArray(0)
 
     private fun ensureGridCoords(needed: Int): FloatArray {
@@ -444,7 +446,7 @@ class StrokeRenderer {
             drawObject(canvas, obj, camera, tone)
             return
         }
-        drawCompiledStroke(canvas, geometryCompiler.getOrCompile(obj), obj.color, camera, tone)
+        drawCompiledStroke(canvas, geometryCompiler.getOrCompile(obj), obj.color, camera, tone, strokeId = obj.id)
     }
 
     /**
@@ -472,7 +474,7 @@ class StrokeRenderer {
                 canvas.save()
                 canvas.translate((cached.originX - camLeft).toFloat(), (cached.originY - camTop).toFloat())
                 try {
-                    drawCompiledStrokeGeometry(canvas, cached, obj.color, tone, fastLivePreview = false)
+                    drawCompiledStrokeGeometry(canvas, cached, obj.color, tone, fastLivePreview = false, strokeId = obj.id)
                 } finally {
                     canvas.restore()
                 }
@@ -482,6 +484,14 @@ class StrokeRenderer {
         }
     }
 
+    private fun previewStrokeId(originX: Double, originY: Double): Long {
+        var h = originX.toBits() * 31L + originY.toBits()
+        h = h xor (h ushr 33)
+        h *= -0xae502812aa7333L
+        h = h xor (h ushr 33)
+        return h
+    }
+
     private fun drawCompiledStroke(
         canvas: Canvas,
         cached: StrokeGeometryCompiler.CachedStroke,
@@ -489,6 +499,7 @@ class StrokeRenderer {
         camera: Camera,
         tone: PaperTone,
         fastLivePreview: Boolean = false,
+        strokeId: Long = previewStrokeId(cached.originX, cached.originY),
     ) {
         val sx = camera.screenX(cached.originX, cached.originY)
         val sy = camera.screenY(cached.originX, cached.originY)
@@ -499,7 +510,7 @@ class StrokeRenderer {
         if (camera.angleRad != 0.0) canvas.rotate(Math.toDegrees(camera.angleRad).toFloat())
         canvas.scale(sc, sc)
         try {
-            drawCompiledStrokeGeometry(canvas, cached, color, tone, fastLivePreview)
+            drawCompiledStrokeGeometry(canvas, cached, color, tone, fastLivePreview, strokeId)
         } finally {
             canvas.restore()
         }
@@ -511,6 +522,7 @@ class StrokeRenderer {
         color: PaletteColor,
         tone: PaperTone,
         fastLivePreview: Boolean,
+        strokeId: Long = 0L,
     ) {
         val argb = resolveArgb(color, tone)
         when (cached) {
@@ -553,12 +565,18 @@ class StrokeRenderer {
             }
             is StrokeGeometryCompiler.CachedStroke.PencilRuns -> {
                 fillPaint.color = argb
+                grainShaderMatrix.setTranslate(
+                    ((strokeId * 37L) and 127L).toFloat(),
+                    ((strokeId * 73L) and 127L).toFloat(),
+                )
                 var activeBand = -1
                 try {
                     for (run in cached.runs) {
                         fillPaint.alpha = run.alpha
                         if (run.band != activeBand) {
-                            fillPaint.shader = pencilGrainShaders[run.band]
+                            val shader = pencilGrainShaders[run.band]
+                            shader.setLocalMatrix(grainShaderMatrix)
+                            fillPaint.shader = shader
                             activeBand = run.band
                         }
                         canvas.drawPath(run.path, fillPaint)
@@ -588,10 +606,16 @@ class StrokeRenderer {
                         }
                     }
                     ProductBrush.PENCIL -> {
+                        grainShaderMatrix.setTranslate(
+                            ((strokeId * 37L) and 127L).toFloat(),
+                            ((strokeId * 73L) and 127L).toFloat(),
+                        )
+                        val shader = pencilGrainShaders[cached.pencilBand]
+                        shader.setLocalMatrix(grainShaderMatrix)
                         if (cached.path != null) {
                             strokePaint.color = argb
                             strokePaint.alpha = cached.pencilAlpha
-                            strokePaint.shader = pencilGrainShaders[cached.pencilBand]
+                            strokePaint.shader = shader
                             strokePaint.strokeWidth = cached.strokeWidthWorld
                             try {
                                 canvas.drawPath(cached.path, strokePaint)
@@ -602,7 +626,7 @@ class StrokeRenderer {
                         } else {
                             fillPaint.color = argb
                             fillPaint.alpha = cached.pencilAlpha
-                            fillPaint.shader = pencilGrainShaders[cached.pencilBand]
+                            fillPaint.shader = shader
                             try {
                                 canvas.drawCircle(0f, 0f, cached.dotRadius, fillPaint)
                             } finally {
@@ -639,9 +663,15 @@ class StrokeRenderer {
                         canvas.drawPath(cached.path, markerFillPaint)
                     }
                     ProductBrush.PENCIL -> {
+                        grainShaderMatrix.setTranslate(
+                            ((strokeId * 37L) and 127L).toFloat(),
+                            ((strokeId * 73L) and 127L).toFloat(),
+                        )
+                        val shader = pencilGrainShaders[cached.pencilBand]
+                        shader.setLocalMatrix(grainShaderMatrix)
                         fillPaint.color = argb
                         fillPaint.alpha = cached.pencilAlpha
-                        fillPaint.shader = pencilGrainShaders[cached.pencilBand]
+                        fillPaint.shader = shader
                         try {
                             canvas.drawPath(cached.path, fillPaint)
                         } finally {
@@ -735,6 +765,7 @@ class StrokeRenderer {
             is StrokeObject -> drawStroke(
                 canvas, obj.samples, obj.brush, obj.color, obj.widthScale, camera, tone,
                 lineStyle = obj.lineStyle,
+                strokeId = obj.id,
             )
             is FillObject -> drawFillObject(canvas, obj, camera, tone)
             is TextObject -> {
@@ -767,6 +798,7 @@ class StrokeRenderer {
         tone: PaperTone,
         fastLivePreview: Boolean = false,
         lineStyle: LineStyle = LineStyle.SOLID,
+        strokeId: Long? = null,
         drawMirrors: ((() -> Unit) -> Unit)? = null,
     ) {
         if (samples.size == 0) return
@@ -775,10 +807,11 @@ class StrokeRenderer {
             fastLivePreview = fastLivePreview,
             lineStyle = lineStyle,
         )
+        val sid = strokeId ?: previewStrokeId(compiled.originX, compiled.originY)
         if (drawMirrors != null) {
-            drawMirrors { drawCompiledStroke(canvas, compiled, color, camera, tone, fastLivePreview = fastLivePreview) }
+            drawMirrors { drawCompiledStroke(canvas, compiled, color, camera, tone, fastLivePreview = fastLivePreview, strokeId = sid) }
         } else {
-            drawCompiledStroke(canvas, compiled, color, camera, tone, fastLivePreview = fastLivePreview)
+            drawCompiledStroke(canvas, compiled, color, camera, tone, fastLivePreview = fastLivePreview, strokeId = sid)
         }
     }
 

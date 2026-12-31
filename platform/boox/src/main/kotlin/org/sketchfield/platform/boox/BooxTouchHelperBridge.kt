@@ -480,10 +480,11 @@ class BooxTouchHelperBridge : FastInkBridge {
         val profile = state.brush.profile
         val handComp = if (state.brush.pressureSensitive) state.stylusProfile.booxHandCompensation() else 1f
         val sdkStyle = when (state.brush) {
-            ProductBrush.PENCIL -> TouchHelper.STROKE_STYLE_CHARCOAL_V2
-            ProductBrush.BRUSH -> TouchHelper.STROKE_STYLE_NEO_BRUSH
-            ProductBrush.CONTOUR -> TouchHelper.STROKE_STYLE_FOUNTAIN
+            ProductBrush.PENCIL -> TouchHelper.STROKE_STYLE_CHARCOAL
             ProductBrush.FINELINER -> TouchHelper.STROKE_STYLE_PENCIL
+            ProductBrush.CONTOUR -> TouchHelper.STROKE_STYLE_FOUNTAIN
+            ProductBrush.CHISEL -> TouchHelper.STROKE_STYLE_SQUARE_PEN
+            ProductBrush.BRUSH -> TouchHelper.STROKE_STYLE_NEO_BRUSH
             ProductBrush.MARKER -> TouchHelper.STROKE_STYLE_MARKER
         }
         val mult = if (state.brush.pressureSensitive) profile.booxLiveWidthMult * curveScale * handComp else profile.booxLiveWidthMult

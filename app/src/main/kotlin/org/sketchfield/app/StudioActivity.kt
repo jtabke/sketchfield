@@ -250,6 +250,7 @@ class StudioActivity : Activity() {
         when {
             isDebuggable && intent.getBooleanExtra(EXTRA_BENCH_HEAVY, false) -> debugHarness.openBenchHeavyFixture()
             isDebuggable && intent.getBooleanExtra(EXTRA_DEMO_SHOWCASE, false) -> debugHarness.openDemoShowcaseFixture()
+            isDebuggable && intent.getBooleanExtra(EXTRA_BENCH_BLANK, false) -> debugHarness.openBlankParityFixture()
             else -> openLastOrCreateNotebook()
         }
     }
@@ -687,6 +688,7 @@ class StudioActivity : Activity() {
         internal const val REQ_EXPORT_SVG = 102
         internal const val EXTRA_BENCH_HEAVY = "sketchfield.bench_heavy"
         internal const val EXTRA_DEMO_SHOWCASE = "sketchfield.demo_showcase"
+        internal const val EXTRA_BENCH_BLANK = "sketchfield.bench_blank"
         internal const val ACTION_BENCH_CMD = "org.sketchfield.BENCH_CMD"
     }
 }

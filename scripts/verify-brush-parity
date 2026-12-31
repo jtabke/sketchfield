@@ -1,0 +1,454 @@
+#!/usr/bin/env bash
+# On-device live-vs-rerender brush parity verification for Sketchfield (:app).
+# Launches StudioActivity with the disposable in-memory `sketchfield.bench_blank`
+# fixture (`currentNotebook = null`, zero SQLite writes) so user notebooks are
+# NEVER opened or modified.
+#
+# For each raw-ink brush (pencil, fineliner, contour, chisel, brush):
+#   1. Clears the active layer and selects the brush via BENCH_CMD.
+#   2. Draws a controlled diagonal + horizontal stylus stroke.
+#   3. Captures `live.png` BEFORE flush (BOOX raw-ink / live state).
+#   4. Sends `BENCH_CMD flush`, waits 0.6s, and captures `rerender.png`.
+#   5. Measures ink bounding width/height (px), horizontal stroke thickness,
+#      and mean ink darkness in the stroke ROI for both captures.
+#   6. Prints a comparison table and writes a visual grid to captures/brush_parity.png.
+#
+# Usage:
+#   ./scripts/verify-brush-parity [--build] [--out captures/brush_parity.png]
+
+set -euo pipefail
+
+PKG="org.sketchfield.prototype.editor"
+ACT="org.sketchfield.app.StudioActivity"
+BUILD=false
+OUT_PATH="captures/brush_parity.png"
+
+while [[ $# -gt 0 ]]; do
+  case "$1" in
+    --build) BUILD=true; shift ;;
+    --out) OUT_PATH="$2"; shift 2 ;;
+    *) echo "Usage: $0 [--build] [--out captures/brush_parity.png]" >&2; exit 2 ;;
+  esac
+done
+
+if ! adb get-state >/dev/null 2>&1; then
+  echo "ERROR: No ADB device connected." >&2
+  exit 1
+fi
+
+if [[ "$BUILD" == "true" ]]; then
+  echo "[build] Building BOOX debug APK..."
+  ./scripts/lab-build -PbooxApp=true :app:assembleDebug >/dev/null
+  echo "[install] Installing in-place (preserving user notebooks)..."
+  adb install -r app/build/outputs/apk/debug/app-debug.apk >/dev/null
+fi
+
+TMPDIR="$(mktemp -d)"
+trap 'rm -rf "$TMPDIR"; adb shell am force-stop "$PKG" >/dev/null 2>&1 || true' EXIT
+
+mkdir -p "$(dirname "$OUT_PATH")"
+
+python3 - "$TMPDIR" "$OUT_PATH" <<'PY'
+import os
+import re
+import shutil
+import struct
+import subprocess
+import sys
+import time
+import zlib
+
+TMPDIR = sys.argv[1]
+OUT_PATH = sys.argv[2]
+PKG = "org.sketchfield.prototype.editor"
+ACT = "org.sketchfield.app.StudioActivity"
+BRUSHES = ["pencil", "fineliner", "contour", "chisel", "brush"]
+INK_LUMA_THRESHOLD = 235
+HAS_FFMPEG = shutil.which("ffmpeg") is not None
+
+
+def adb(*args, binary=False):
+    if binary:
+        return subprocess.check_output(["adb", *args])
+    return subprocess.check_output(["adb", *args], text=True)
+
+
+def bench_cmd(cmd, arg=None):
+    args = ["shell", "am", "broadcast", "-a", "org.sketchfield.BENCH_CMD", "-p", PKG, "--es", "cmd", cmd]
+    if arg is not None:
+        args += ["--es", "arg", arg]
+    adb(*args)
+
+
+def stylus_swipe(x0, y0, x1, y1, dur_ms):
+    try:
+        adb("shell", "input", "stylus", "swipe", str(x0), str(y0), str(x1), str(y1), str(dur_ms))
+    except subprocess.CalledProcessError:
+        adb("shell", "input", "swipe", str(x0), str(y0), str(x1), str(y1), str(dur_ms))
+
+
+def screencap(path):
+    data = adb("exec-out", "screencap", "-p", binary=True)
+    with open(path, "wb") as f:
+        f.write(data)
+
+
+# ── PNG decoding (fast ffmpeg ROI path + pure-Python zlib/struct fallback) ───
+
+def _paeth(a, b, c):
+    p = a + b - c
+    pa = abs(p - a)
+    pb = abs(p - b)
+    pc = abs(p - c)
+    if pa <= pb and pa <= pc:
+        return a
+    return b if pb <= pc else c
+
+
+def decode_png_gray_roi_py(path, rx, ry, rw, rh):
+    with open(path, "rb") as f:
+        raw = f.read()
+    if raw[:8] != b"\x89PNG\r\n\x1a\n":
+        raise ValueError(f"Not a PNG file: {path}")
+    pos = 8
+    width = height = bit_depth = color_type = 0
+    idat = bytearray()
+    while pos < len(raw):
+        length = struct.unpack(">I", raw[pos:pos + 4])[0]
+        ctype = raw[pos + 4:pos + 8]
+        chunk = raw[pos + 8:pos + 8 + length]
+        pos += 12 + length
+        if ctype == b"IHDR":
+            width, height, bit_depth, color_type, _, _, interlace = struct.unpack(">IIBBBBB", chunk)
+            if bit_depth != 8 or interlace != 0:
+                raise ValueError(f"Unsupported PNG format (depth={bit_depth}, interlace={interlace})")
+        elif ctype == b"IDAT":
+            idat.extend(chunk)
+        elif ctype == b"IEND":
+            break
+
+    bpp = {0: 1, 2: 3, 4: 2, 6: 4}.get(color_type)
+    if bpp is None:
+        raise ValueError(f"Unsupported PNG color_type={color_type}")
+    stride = width * bpp
+    buf = zlib.decompress(bytes(idat))
+
+    prev = bytearray(stride)
+    out = bytearray(rw * rh)
+    idx = 0
+    rx_end = min(width, rx + rw)
+    ry_end = min(height, ry + rh)
+    for y in range(ry_end):
+        ftype = buf[idx]
+        idx += 1
+        row = bytearray(buf[idx:idx + stride])
+        idx += stride
+        if ftype == 1:
+            for i in range(bpp, stride):
+                row[i] = (row[i] + row[i - bpp]) & 0xFF
+        elif ftype == 2:
+            for i in range(stride):
+                row[i] = (row[i] + prev[i]) & 0xFF
+        elif ftype == 3:
+            for i in range(stride):
+                left = row[i - bpp] if i >= bpp else 0
+                row[i] = (row[i] + ((left + prev[i]) >> 1)) & 0xFF
+        elif ftype == 4:
+            for i in range(stride):
+                left = row[i - bpp] if i >= bpp else 0
+                up_left = prev[i - bpp] if i >= bpp else 0
+                row[i] = (row[i] + _paeth(left, prev[i], up_left)) & 0xFF
+        if y >= ry:
+            dst_base = (y - ry) * rw
+            for x in range(rx, rx_end):
+                off = x * bpp
+                if bpp >= 3:
+                    luma = (row[off] * 77 + row[off + 1] * 150 + row[off + 2] * 29) >> 8
+                else:
+                    luma = row[off]
+                out[dst_base + (x - rx)] = luma
+        prev = row
+    return out
+
+
+def read_gray_roi(path, rx, ry, rw, rh):
+    if HAS_FFMPEG:
+        cmd = [
+            "ffmpeg", "-v", "error", "-i", path,
+            "-vf", f"crop={rw}:{rh}:{rx}:{ry}",
+            "-f", "rawvideo", "-pix_fmt", "gray", "-",
+        ]
+        raw = subprocess.check_output(cmd)
+        if len(raw) == rw * rh:
+            return raw
+    return bytes(decode_png_gray_roi_py(path, rx, ry, rw, rh))
+
+
+# ── Pure-Python PNG encoder + tiny 5x7 bitmap font for visual parity sheet ──
+
+FONT_5X7 = {
+    "A": ["01110", "10001", "10001", "11111", "10001", "10001", "10001"],
+    "B": ["11110", "10001", "10001", "11110", "10001", "10001", "11110"],
+    "C": ["01110", "10001", "10000", "10000", "10000", "10001", "01110"],
+    "D": ["11100", "10010", "10001", "10001", "10001", "10010", "11100"],
+    "E": ["11111", "10000", "10000", "11110", "10000", "10000", "11111"],
+    "F": ["11111", "10000", "10000", "11110", "10000", "10000", "10000"],
+    "G": ["01110", "10001", "10000", "10111", "10001", "10001", "01110"],
+    "H": ["10001", "10001", "10001", "11111", "10001", "10001", "10001"],
+    "I": ["01110", "00100", "00100", "00100", "00100", "00100", "01110"],
+    "L": ["10000", "10000", "10000", "10000", "10000", "10000", "11111"],
+    "M": ["10001", "11011", "10101", "10101", "10001", "10001", "10001"],
+    "N": ["10001", "11001", "10101", "10011", "10001", "10001", "10001"],
+    "O": ["01110", "10001", "10001", "10001", "10001", "10001", "01110"],
+    "P": ["11110", "10001", "10001", "11110", "10000", "10000", "10000"],
+    "R": ["11110", "10001", "10001", "11110", "10100", "10010", "10001"],
+    "S": ["01111", "10000", "10000", "01110", "00001", "00001", "11110"],
+    "T": ["11111", "00100", "00100", "00100", "00100", "00100", "00100"],
+    "U": ["10001", "10001", "10001", "10001", "10001", "10001", "01110"],
+    "V": ["10001", "10001", "10001", "10001", "10001", "01010", "00100"],
+    "W": ["10001", "10001", "10001", "10101", "10101", "11011", "10001"],
+    "X": ["10001", "10001", "01010", "00100", "01010", "10001", "10001"],
+    "0": ["01110", "10011", "10101", "10101", "11001", "10001", "01110"],
+    "1": ["00100", "01100", "00100", "00100", "00100", "00100", "01110"],
+    "2": ["01110", "10001", "00001", "00110", "01000", "10000", "11111"],
+    "3": ["11110", "00001", "00001", "01110", "00001", "00001", "11110"],
+    "4": ["00010", "00110", "01010", "10010", "11111", "00010", "00010"],
+    "5": ["11111", "10000", "11110", "00001", "00001", "10001", "01110"],
+    "6": ["01110", "10000", "11110", "10001", "10001", "10001", "01110"],
+    "7": ["11111", "00001", "00010", "00100", "01000", "01000", "01000"],
+    "8": ["01110", "10001", "10001", "01110", "10001", "10001", "01110"],
+    "9": ["01110", "10001", "10001", "01111", "00001", "00010", "01100"],
+    "-": ["00000", "00000", "00000", "11111", "00000", "00000", "00000"],
+    ":": ["00000", "00100", "00100", "00000", "00100", "00100", "00000"],
+    ".": ["00000", "00000", "00000", "00000", "00000", "01100", "01100"],
+    "/": ["00001", "00010", "00010", "00100", "01000", "01000", "10000"],
+    "(": ["00010", "00100", "01000", "01000", "01000", "00100", "00010"],
+    ")": ["01000", "00100", "00010", "00010", "00010", "00100", "01000"],
+    " ": ["00000", "00000", "00000", "00000", "00000", "00000", "00000"],
+}
+
+
+def draw_text(canvas, cw, ch, x, y, text, scale=2, color=20):
+    cx = x
+    for ch_sym in text.upper():
+        glyph = FONT_5X7.get(ch_sym, FONT_5X7[" "])
+        for gy, row_bits in enumerate(glyph):
+            for gx, bit in enumerate(row_bits):
+                if bit == "1":
+                    for sy in range(scale):
+                        py = y + gy * scale + sy
+                        if 0 <= py < ch:
+                            row_off = py * cw
+                            for sx in range(scale):
+                                px = cx + gx * scale + sx
+                                if 0 <= px < cw:
+                                    canvas[row_off + px] = color
+        cx += 6 * scale
+
+
+def write_gray_png(path, width, height, pixels):
+    def chunk(ctype, data):
+        return (
+            struct.pack(">I", len(data))
+            + ctype
+            + data
+            + struct.pack(">I", zlib.crc32(ctype + data) & 0xFFFFFFFF)
+        )
+
+    raw_rows = bytearray()
+    for y in range(height):
+        raw_rows.append(0)  # filter type 0 (None)
+        raw_rows.extend(pixels[y * width:(y + 1) * width])
+    ihdr = struct.pack(">IIBBBBB", width, height, 8, 0, 0, 0, 0)
+    png = (
+        b"\x89PNG\r\n\x1a\n"
+        + chunk(b"IHDR", ihdr)
+        + chunk(b"IDAT", zlib.compress(bytes(raw_rows), level=6))
+        + chunk(b"IEND", b"")
+    )
+    with open(path, "wb") as f:
+        f.write(png)
+
+
+def downsample_gray(buf, w, h, dst_w, dst_h):
+    out = bytearray(dst_w * dst_h)
+    for dy in range(dst_h):
+        sy0 = (dy * h) // dst_h
+        sy1 = max(sy0 + 1, ((dy + 1) * h) // dst_h)
+        for dx in range(dst_w):
+            sx0 = (dx * w) // dst_w
+            sx1 = max(sx0 + 1, ((dx + 1) * w) // dst_w)
+            acc = 0
+            cnt = 0
+            for sy in range(sy0, sy1):
+                base = sy * w
+                for sx in range(sx0, sx1):
+                    acc += buf[base + sx]
+                    cnt += 1
+            out[dy * dst_w + dx] = acc // cnt if cnt else 255
+    return out
+
+
+def analyze_roi(gray, rw, rh, horiz_y0, horiz_y1):
+    min_x, max_x = rw, -1
+    min_y, max_y = rh, -1
+    h_min_y, h_max_y = rh, -1
+    dark_sum = 0
+    ink_count = 0
+
+    for y in range(rh):
+        base = y * rw
+        in_horiz = horiz_y0 <= y < horiz_y1
+        for x in range(rw):
+            v = gray[base + x]
+            if v < INK_LUMA_THRESHOLD:
+                ink_count += 1
+                dark_sum += (255 - v)
+                if x < min_x:
+                    min_x = x
+                if x > max_x:
+                    max_x = x
+                if y < min_y:
+                    min_y = y
+                if y > max_y:
+                    max_y = y
+                if in_horiz:
+                    if y < h_min_y:
+                        h_min_y = y
+                    if y > h_max_y:
+                        h_max_y = y
+
+    if ink_count == 0:
+        return {"w": 0, "h": 0, "h_thick": 0, "mean_dark": 0.0, "pixels": 0}
+    return {
+        "w": max_x - min_x + 1,
+        "h": max_y - min_y + 1,
+        "h_thick": (h_max_y - h_min_y + 1) if h_max_y >= h_min_y else 0,
+        "mean_dark": dark_sum / ink_count,
+        "pixels": ink_count,
+    }
+
+
+# ── Main device capture flow ────────────────────────────────────────────────
+
+wm = adb("shell", "wm", "size")
+m = re.search(r"Physical size:\s*(\d+)x(\d+)", wm)
+W, H = (int(m.group(1)), int(m.group(2))) if m else (1860, 2480)
+
+# Stroke coordinates well inside the clean white canvas (away from top bar & side rail)
+DIAG_X0, DIAG_Y0 = int(W * 0.25), int(H * 0.30)
+DIAG_X1, DIAG_Y1 = int(W * 0.72), int(H * 0.50)
+HORIZ_X0, HORIZ_Y = int(W * 0.25), int(H * 0.60)
+HORIZ_X1 = int(W * 0.72)
+
+PAD_X, PAD_Y = int(W * 0.04), int(H * 0.04)
+ROI_X = max(int(W * 0.14), DIAG_X0 - PAD_X)
+ROI_Y = max(int(H * 0.12), DIAG_Y0 - PAD_Y)
+ROI_W = min(W - ROI_X - 20, (DIAG_X1 + PAD_X) - ROI_X)
+ROI_H = min(H - ROI_Y - 20, (HORIZ_Y + PAD_Y) - ROI_Y)
+HORIZ_REL_Y0 = max(0, (HORIZ_Y - ROI_Y) - PAD_Y)
+HORIZ_REL_Y1 = min(ROI_H, (HORIZ_Y - ROI_Y) + PAD_Y)
+
+print(f"[parity] Launching disposable blank parity fixture on {W}x{H} (ROI {ROI_W}x{ROI_H} @ {ROI_X},{ROI_Y})...")
+adb("shell", "input", "keyevent", "KEYCODE_WAKEUP")
+adb("shell", "wm", "dismiss-keyguard")
+time.sleep(0.3)
+adb("shell", "am", "force-stop", PKG)
+time.sleep(0.3)
+adb("shell", "am", "start", "-W", "-n", f"{PKG}/{ACT}", "--ez", "sketchfield.bench_blank", "true")
+time.sleep(1.5)
+
+results = []
+panels = []
+
+for idx, brush in enumerate(BRUSHES, 1):
+    print(f"[{idx}/{len(BRUSHES)}] Capturing {brush}...")
+    bench_cmd("clear")
+    time.sleep(0.35)
+    bench_cmd("brush", brush)
+    time.sleep(0.4)
+
+    stylus_swipe(DIAG_X0, DIAG_Y0, DIAG_X1, DIAG_Y1, 450)
+    time.sleep(0.15)
+    stylus_swipe(HORIZ_X0, HORIZ_Y, HORIZ_X1, HORIZ_Y, 400)
+    time.sleep(0.15)
+
+    live_path = os.path.join(TMPDIR, f"{brush}_live.png")
+    rerender_path = os.path.join(TMPDIR, f"{brush}_rerender.png")
+
+    screencap(live_path)
+    bench_cmd("flush")
+    time.sleep(0.6)
+    screencap(rerender_path)
+
+    live_gray = read_gray_roi(live_path, ROI_X, ROI_Y, ROI_W, ROI_H)
+    rerender_gray = read_gray_roi(rerender_path, ROI_X, ROI_Y, ROI_W, ROI_H)
+
+    m_live = analyze_roi(live_gray, ROI_W, ROI_H, HORIZ_REL_Y0, HORIZ_REL_Y1)
+    m_re = analyze_roi(rerender_gray, ROI_W, ROI_H, HORIZ_REL_Y0, HORIZ_REL_Y1)
+    results.append((brush, m_live, m_re))
+    panels.append((brush, live_gray, rerender_gray))
+
+print("\n=== Brush Live vs Re-render Parity (ROI px & mean ink darkness 0..255) ===")
+hdr = (
+    f"{'Brush':<10} | {'Live WxH':>11} | {'ReRn WxH':>11} | "
+    f"{'Live H-px':>9} | {'ReRn H-px':>9} | {'Live Dark':>9} | {'ReRn Dark':>9} | {'Dark d':>7}"
+)
+print(hdr)
+print("-" * len(hdr))
+for brush, ml, mr in results:
+    dark_delta = mr["mean_dark"] - ml["mean_dark"]
+    print(
+        f"{brush:<10} | {ml['w']:>4}x{ml['h']:<6} | {mr['w']:>4}x{mr['h']:<6} | "
+        f"{ml['h_thick']:>9d} | {mr['h_thick']:>9d} | {ml['mean_dark']:>9.1f} | "
+        f"{mr['mean_dark']:>9.1f} | {dark_delta:>+7.1f}"
+    )
+
+# ── Compose visual comparison sheet (captures/brush_parity.png) ─────────────
+CELL_W = 520
+CELL_H = max(140, int(CELL_W * ROI_H / max(1, ROI_W)))
+LABEL_W = 150
+HEADER_H = 38
+ROW_GAP = 8
+COL_GAP = 8
+SHEET_W = LABEL_W + CELL_W * 2 + COL_GAP * 3
+SHEET_H = HEADER_H + len(panels) * (CELL_H + ROW_GAP) + ROW_GAP
+
+sheet = bytearray([245] * (SHEET_W * SHEET_H))
+draw_text(sheet, SHEET_W, SHEET_H, 14, 12, "BRUSH", scale=2, color=15)
+draw_text(sheet, SHEET_W, SHEET_H, LABEL_W + COL_GAP + 10, 12, "LIVE (PRE-FLUSH)", scale=2, color=15)
+draw_text(sheet, SHEET_W, SHEET_H, LABEL_W + COL_GAP * 2 + CELL_W + 10, 12, "RE-RENDER (POST-FLUSH)", scale=2, color=15)
+
+for row_i, ((brush, live_gray, rerender_gray), (_, ml, mr)) in enumerate(zip(panels, results)):
+    y0 = HEADER_H + row_i * (CELL_H + ROW_GAP)
+    # Row divider
+    for x in range(SHEET_W):
+        sheet[(y0 - 2) * SHEET_W + x] = 180
+
+    draw_text(sheet, SHEET_W, SHEET_H, 14, y0 + 18, brush, scale=2, color=10)
+    draw_text(sheet, SHEET_W, SHEET_H, 14, y0 + 46, f"L:{ml['h_thick']}PX D:{ml['mean_dark']:.0f}", scale=1, color=40)
+    draw_text(sheet, SHEET_W, SHEET_H, 14, y0 + 62, f"R:{mr['h_thick']}PX D:{mr['mean_dark']:.0f}", scale=1, color=40)
+
+    live_small = downsample_gray(live_gray, ROI_W, ROI_H, CELL_W, CELL_H)
+    re_small = downsample_gray(rerender_gray, ROI_W, ROI_H, CELL_W, CELL_H)
+
+    x_live = LABEL_W + COL_GAP
+    x_re = LABEL_W + COL_GAP * 2 + CELL_W
+    for py in range(CELL_H):
+        dst_row = (y0 + py) * SHEET_W
+        src_row = py * CELL_W
+        sheet[dst_row + x_live:dst_row + x_live + CELL_W] = live_small[src_row:src_row + CELL_W]
+        sheet[dst_row + x_re:dst_row + x_re + CELL_W] = re_small[src_row:src_row + CELL_W]
+
+    # Subtle 1px border around each cell
+    for bx in (x_live, x_re):
+        for px in range(bx, bx + CELL_W):
+            sheet[y0 * SHEET_W + px] = 160
+            sheet[(y0 + CELL_H - 1) * SHEET_W + px] = 160
+        for py in range(y0, y0 + CELL_H):
+            sheet[py * SHEET_W + bx] = 160
+            sheet[py * SHEET_W + bx + CELL_W - 1] = 160
+
+write_gray_png(OUT_PATH, SHEET_W, SHEET_H, sheet)
+print(f"\nSaved visual comparison sheet to {OUT_PATH} ({SHEET_W}x{SHEET_H})")
+PY

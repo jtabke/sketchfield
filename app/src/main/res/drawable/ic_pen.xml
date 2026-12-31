@@ -3,17 +3,28 @@
     android:height="24dp"
     android:viewportWidth="24"
     android:viewportHeight="24">
-    <!-- Bold tapered Contour / Sharpie-style bullet nib -->
+    <!-- Sculpted fountain-pen nib (Contour): curved nib, crisp center slit, round breather hole, clean barrel collar -->
+    <path
+        android:pathData="M12,2.2 C10.0,5.2 7.4,8.6 7.4,12.2 L9.0,16.4 H15.0 L16.6,12.2 C16.6,8.6 14.0,5.2 12,2.2 Z"
+        android:strokeColor="@color/editor_ink"
+        android:strokeLineCap="round"
+        android:strokeLineJoin="round"
+        android:strokeWidth="1.8" />
+    <path
+        android:pathData="M12,2.6 V10.0"
+        android:strokeColor="@color/editor_ink"
+        android:strokeLineCap="round"
+        android:strokeWidth="1.6" />
     <path
         android:fillColor="@color/editor_ink"
-        android:pathData="M12,2.2 C10.4,4.2 9.4,6.4 9.2,8.8 H14.8 C14.6,6.4 13.6,4.2 12,2.2 Z" />
+        android:pathData="M12,10.05 A1.35,1.35 0 1,0 12,12.75 A1.35,1.35 0 1,0 12,10.05 Z" />
     <path
-        android:pathData="M8.4,8.8 H15.6 L16.8,13.0 V21.2 H7.2 V13.0 Z"
+        android:pathData="M8.4,16.4 H15.6 V21.4 H8.4 Z"
         android:strokeColor="@color/editor_ink"
         android:strokeLineJoin="round"
-        android:strokeWidth="1.75" />
+        android:strokeWidth="1.8" />
     <path
-        android:pathData="M7.4,13.2 H16.6"
+        android:pathData="M8.4,19.0 H15.6"
         android:strokeColor="@color/editor_ink"
-        android:strokeWidth="1.6" />
+        android:strokeWidth="1.5" />
 </vector>

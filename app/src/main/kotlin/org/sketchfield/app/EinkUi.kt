@@ -203,6 +203,7 @@ internal fun Context.buildBrushBadge(brush: ProductBrush, color: PaletteColor, s
         ProductBrush.PENCIL -> R.drawable.ic_pencil
         ProductBrush.FINELINER -> R.drawable.ic_fineliner
         ProductBrush.CONTOUR -> R.drawable.ic_pen
+        ProductBrush.CHISEL -> R.drawable.ic_chisel
         ProductBrush.MARKER -> R.drawable.ic_highlighter
         ProductBrush.BRUSH -> R.drawable.ic_brush
     }

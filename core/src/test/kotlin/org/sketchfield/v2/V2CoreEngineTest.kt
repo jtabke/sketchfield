@@ -62,7 +62,28 @@ class V2CoreEngineTest {
         assertFalse(ProductBrush.MARKER.supportsHardwareRawInk(PaletteColor.GRAY_LIGHT))
         assertFalse(ProductBrush.MARKER.supportsHardwareRawInk(PaletteColor.WHITE))
         assertFalse(ProductBrush.BRUSH.supportsHardwareRawInk(PaletteColor.WHITE))
+        assertFalse(ProductBrush.CHISEL.supportsHardwareRawInk(PaletteColor.WHITE))
         assertTrue(ProductBrush.CONTOUR.supportsHardwareRawInk(PaletteColor.BLACK))
+        assertTrue(ProductBrush.CHISEL.supportsHardwareRawInk(PaletteColor.BLACK))
+
+        // Wire IDs remain stable across saved notebooks, and CHISEL decodes from wire 5.
+        assertEquals(ProductBrush.PENCIL, ProductBrush.decode(0))
+        assertEquals(ProductBrush.FINELINER, ProductBrush.decode(1))
+        assertEquals(ProductBrush.CONTOUR, ProductBrush.decode(2))
+        assertEquals(ProductBrush.MARKER, ProductBrush.decode(3))
+        assertEquals(ProductBrush.BRUSH, ProductBrush.decode(4))
+        assertEquals(ProductBrush.CHISEL, ProductBrush.decode(5))
+        assertEquals(
+            listOf(
+                ProductBrush.PENCIL,
+                ProductBrush.FINELINER,
+                ProductBrush.CONTOUR,
+                ProductBrush.CHISEL,
+                ProductBrush.BRUSH,
+                ProductBrush.MARKER,
+            ),
+            ProductBrush.entries,
+        )
     }
 
     @Test fun packedSamplesRoundTripPreservesCoordinatesPressureAndTilt() {

@@ -4,6 +4,7 @@ import android.graphics.Path
 import kotlin.math.abs
 import kotlin.math.sqrt
 import org.sketchfield.v2.document.StrokeObject
+import org.sketchfield.v2.ink.BlendKind
 import org.sketchfield.v2.ink.LineStyle
 import org.sketchfield.v2.ink.PackedSamples
 import org.sketchfield.v2.ink.ProductBrush
@@ -191,7 +192,7 @@ internal class StrokeGeometryCompiler {
             return compileDottedPath(ox, oy, widthScale, flow, brush, samples)
         }
 
-        if (!brush.pressureSensitive) {
+        if (!brush.pressureSensitive && brush.profile.blendKind != BlendKind.CHISEL_NIB) {
             val w = brush.widthAt(0.5f, widthScale).coerceAtLeast(0.02f)
             if (brush == ProductBrush.MARKER) {
                 if (fastLivePreview) {
@@ -560,8 +561,10 @@ internal class StrokeGeometryCompiler {
         val n = samples.size
         var fx = 0f; var fy = 0f
         var fw = brush.widthAt(samples.pressure(0), widthScale, samples.tiltRad(0)).coerceAtLeast(0.02f)
-        out.addCircle(fx, fy, fw * 0.5f, Path.Direction.CW)
-        if (n == 1) return CachedStroke.RibbonPath(ox, oy, widthScale, flow, LineStyle.SOLID, out)
+        if (n == 1) {
+            out.addCircle(fx, fy, fw * 0.5f, Path.Direction.CW)
+            return CachedStroke.RibbonPath(ox, oy, widthScale, flow, LineStyle.SOLID, out)
+        }
 
         var ribN = 0
         fun push(x: Float, y: Float, r: Float) {
@@ -580,6 +583,33 @@ internal class StrokeGeometryCompiler {
             push(tx, ty, tw * 0.5f)
             fx = tx; fy = ty; fw = tw
         }
+        if (brush.profile.blendKind == BlendKind.CHISEL_NIB && ribN >= 2) {
+            // 40-degree calligraphy chisel axis unit vector.
+            val cx = 0.7660444f
+            val cy = -0.6427876f
+            var smoothFactor = 1f
+            var initialized = false
+            for (k in 1 until ribN) {
+                val dx = ribX[k] - ribX[k - 1]
+                val dy = ribY[k] - ribY[k - 1]
+                val len = sqrt(dx * dx + dy * dy)
+                if (len > 1e-4f) {
+                    val ux = dx / len
+                    val uy = dy / len
+                    val cross = abs(ux * cy - uy * cx)
+                    val chiselFactor = 0.24f + 0.76f * cross
+                    if (!initialized) {
+                        smoothFactor = chiselFactor
+                        ribR[0] = (ribR[0] * smoothFactor).coerceAtLeast(0.01f)
+                        initialized = true
+                    } else {
+                        smoothFactor = smoothFactor * 0.35f + chiselFactor * 0.65f
+                    }
+                }
+                ribR[k] = (ribR[k] * smoothFactor).coerceAtLeast(0.01f)
+            }
+        }
+        out.addCircle(ribX[0], ribY[0], ribR[0], Path.Direction.CW)
         appendRibbonToPath(out, ribX, ribY, ribR, ribLx, ribLy, ribRx, ribRy, ribN, addJointCaps = true)
         if (ribN >= 2 && ribR[ribN - 1] >= 0.02f) {
             out.addCircle(ribX[ribN - 1], ribY[ribN - 1], ribR[ribN - 1], Path.Direction.CW)

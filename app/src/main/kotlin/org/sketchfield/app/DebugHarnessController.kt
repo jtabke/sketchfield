@@ -7,6 +7,8 @@ import android.content.IntentFilter
 import android.os.Build
 import android.view.View
 import org.sketchfield.v2.canvas.PaperPattern
+import org.sketchfield.v2.canvas.PaperTone
+import org.sketchfield.v2.document.SceneDocument
 import org.sketchfield.v2.ink.PaletteColor
 import org.sketchfield.v2.ink.ProductBrush
 import org.sketchfield.v2.tools.EraserStyle
@@ -61,6 +63,27 @@ internal class DebugHarnessController(private val activity: StudioActivity) {
         registerBenchCommandReceiver()
     }
 
+    fun openBlankParityFixture() {
+        activity.currentNotebook = null
+        activity.titleButton.text = "[Bench Blank]"
+        activity.folderSubLabel.visibility = View.GONE
+        activity.canvasView.paperPattern = PaperPattern.NONE
+        activity.canvasView.document = SceneDocument()
+        activity.canvasView.toolState = activity.canvasView.toolState.copy(
+            brush = ProductBrush.PENCIL,
+            color = PaletteColor.BLACK,
+            widthScale = 1.0f,
+            paperTone = PaperTone.WHITE,
+            eraserMode = false,
+        )
+        activity.canvasView.setSymmetryMode(SymmetryGuide.Mode.OFF)
+        activity.canvasView.resetZoomAndRotation()
+        activity.canvasView.post { activity.canvasView.resetZoomAndRotation() }
+        activity.syncHeaderButtons()
+        activity.syncRailVisuals()
+        registerBenchCommandReceiver()
+    }
+
     fun registerBenchCommandReceiver() {
         unregister()
         val rx = object : BroadcastReceiver() {
@@ -88,6 +111,7 @@ internal class DebugHarnessController(private val activity: StudioActivity) {
                             "pencil" -> ProductBrush.PENCIL
                             "fineliner" -> ProductBrush.FINELINER
                             "contour" -> ProductBrush.CONTOUR
+                            "chisel" -> ProductBrush.CHISEL
                             "marker" -> ProductBrush.MARKER
                             "brush" -> ProductBrush.BRUSH
                             else -> null
@@ -97,6 +121,18 @@ internal class DebugHarnessController(private val activity: StudioActivity) {
                             activity.canvasView.toolState = activity.canvasView.toolState.copy(brush = b, eraserMode = false)
                             activity.syncRailVisuals()
                         }
+                    }
+                    "clear" -> {
+                        val doc = activity.canvasView.document
+                        if (doc.clearLayer(doc.activeLayerId)) {
+                            activity.canvasView.notifyExternalEdit()
+                        }
+                        activity.canvasView.fullRefresh()
+                        activity.canvasView.invalidate()
+                    }
+                    "flush" -> {
+                        activity.canvasView.fullRefresh()
+                        activity.canvasView.invalidate()
                     }
                     "symmetry" -> {
                         val mode = when (arg) {

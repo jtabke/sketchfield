@@ -3,23 +3,29 @@
     android:height="24dp"
     android:viewportWidth="24"
     android:viewportHeight="24">
+    <!-- Technical Micron fineliner: fine needle tip, stepped metal sleeve, sleek drafting barrel with cap ring -->
     <path
-        android:pathData="M12,2.2 V6.6"
+        android:pathData="M12,2.0 V6.4"
         android:strokeColor="@color/editor_ink"
         android:strokeLineCap="round"
         android:strokeWidth="1.8" />
     <path
-        android:pathData="M10.4,6.6 H13.6 V10.2 H10.4 Z"
+        android:pathData="M10.6,6.4 H13.4 V9.6 H10.6 Z"
         android:strokeColor="@color/editor_ink"
         android:strokeLineJoin="round"
-        android:strokeWidth="1.7" />
+        android:strokeWidth="1.8" />
     <path
-        android:pathData="M8.4,10.2 H15.6 L16.6,21.2 H7.4 Z"
+        android:pathData="M9.2,9.6 H14.8 V12.2 H9.2 Z"
         android:strokeColor="@color/editor_ink"
         android:strokeLineJoin="round"
-        android:strokeWidth="1.7" />
+        android:strokeWidth="1.8" />
     <path
-        android:pathData="M8.0,15.2 H16.0"
+        android:pathData="M8.2,12.2 H15.8 V21.4 H8.2 Z"
         android:strokeColor="@color/editor_ink"
-        android:strokeWidth="1.6" />
+        android:strokeLineJoin="round"
+        android:strokeWidth="1.8" />
+    <path
+        android:pathData="M8.2,16.4 H15.8"
+        android:strokeColor="@color/editor_ink"
+        android:strokeWidth="1.8" />
 </vector>

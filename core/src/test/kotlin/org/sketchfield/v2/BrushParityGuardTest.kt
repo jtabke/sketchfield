@@ -47,8 +47,8 @@ class BrushParityGuardTest {
     }
 
     @Test fun booxLiveTintMatchesRerenderedDensityForAllBrushes() {
-        // PENCIL uses BOOX native STROKE_STYLE_CHARCOAL sparse stipple directly (no white tint).
-        assertEquals(0f, ProductBrush.PENCIL.profile.booxLiveTintWhite, 1e-5f)
+        // PENCIL uses BOOX STROKE_STYLE_FOUNTAIN with Kaleido-3-safe graphite tint (0.20f) for exact width parity.
+        assertEquals(0.20f, ProductBrush.PENCIL.profile.booxLiveTintWhite, 1e-5f)
         val lightMean = StylusCalibration.expectedPencilGrainMean(band = 0)
         val normalMean = StylusCalibration.expectedPencilGrainMean(band = 1)
         val medMean = StylusCalibration.expectedPencilGrainMean(band = 2)
@@ -106,7 +106,6 @@ class BrushParityGuardTest {
                     val cal = PressureFeel.BALANCED.calibrate(raw)
                     val rerenderW = brush.widthAt(cal)
                     val liveFrac = when (brush) {
-                        ProductBrush.PENCIL -> booxCharcoalFrac(raw)
                         ProductBrush.CHISEL -> booxSquarePenFrac(raw)
                         ProductBrush.BRUSH -> booxNeoBrushFrac(raw)
                         else -> booxFountainFrac(raw)

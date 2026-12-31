@@ -564,6 +564,7 @@ class StrokeRenderer {
             }
             is StrokeGeometryCompiler.CachedStroke.PencilRuns -> {
                 fillPaint.color = argb
+                fillPaint.blendMode = if (color == PaletteColor.WHITE || fastLivePreview) null else BlendMode.MULTIPLY
                 val phase = (strokeId and 3L).toInt()
                 var activeBand = -1
                 try {
@@ -576,6 +577,7 @@ class StrokeRenderer {
                         canvas.drawPath(run.path, fillPaint)
                     }
                 } finally {
+                    fillPaint.blendMode = null
                     fillPaint.shader = null
                     fillPaint.alpha = 255
                 }
@@ -601,14 +603,17 @@ class StrokeRenderer {
                     }
                     ProductBrush.PENCIL -> {
                         val shader = pencilGrainShaders[cached.pencilBand][(strokeId and 3L).toInt()]
+                        val bm = if (color == PaletteColor.WHITE || fastLivePreview) null else BlendMode.MULTIPLY
                         if (cached.path != null) {
                             strokePaint.color = argb
                             strokePaint.alpha = cached.pencilAlpha
                             strokePaint.shader = shader
+                            strokePaint.blendMode = bm
                             strokePaint.strokeWidth = cached.strokeWidthWorld
                             try {
                                 canvas.drawPath(cached.path, strokePaint)
                             } finally {
+                                strokePaint.blendMode = null
                                 strokePaint.shader = null
                                 strokePaint.alpha = 255
                             }
@@ -616,9 +621,11 @@ class StrokeRenderer {
                             fillPaint.color = argb
                             fillPaint.alpha = cached.pencilAlpha
                             fillPaint.shader = shader
+                            fillPaint.blendMode = bm
                             try {
                                 canvas.drawCircle(0f, 0f, cached.dotRadius, fillPaint)
                             } finally {
+                                fillPaint.blendMode = null
                                 fillPaint.shader = null
                                 fillPaint.alpha = 255
                             }
@@ -656,9 +663,11 @@ class StrokeRenderer {
                         fillPaint.color = argb
                         fillPaint.alpha = cached.pencilAlpha
                         fillPaint.shader = shader
+                        fillPaint.blendMode = if (color == PaletteColor.WHITE || fastLivePreview) null else BlendMode.MULTIPLY
                         try {
                             canvas.drawPath(cached.path, fillPaint)
                         } finally {
+                            fillPaint.blendMode = null
                             fillPaint.shader = null
                             fillPaint.alpha = 255
                         }

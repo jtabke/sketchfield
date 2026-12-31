@@ -61,15 +61,15 @@ enum class ProductBrush(
         displayName = "Pencil",
         roleLabel = "Sketch & tilt shade",
         profile = BrushProfile(
-            minWidth = 1.6f,
-            maxWidth = 6.6f,
-            pressureExp = 1.15f,
+            minWidth = 1.4f,
+            maxWidth = 6.8f,
+            pressureExp = 1.25f,
             tiltWidthMax = 2.4f,
             blendKind = BlendKind.GRAPHITE_GRAIN,
-            baseAlpha = 230,
-            booxLiveWidthMult = 0.32f,
-            booxLiveTintWhite = 0f,
-            booxLiveMinPx = 0.8f,
+            baseAlpha = 200,
+            booxLiveWidthMult = 1.22f,
+            booxLiveTintWhite = 0.20f,
+            booxLiveMinPx = 1.6f,
         ),
         defaultScale = 1.0f,
         pressureSensitive = true,
@@ -374,16 +374,14 @@ object StylusCalibration {
 
     fun pencilAlpha(pressure: Float, tiltRad: Float = 0f, densityScale: Float = 1f): Int {
         val p = pressure.coerceIn(0f, 1f).toDouble()
-        // Calibrated with StrokeRenderer's graphite tooth (196..222) so effective re-rendered
-        // density stays tightly locked to BOOX TouchHelper's 0.205 white-tinted live preview
-        // across normal-to-firm pressure and Cool Gray / Black shades without lightening on flush.
-        val base = (206.0 + 24.0 * p.pow(0.45)) * densityScale.coerceIn(0.5f, 1.25f)
-        // Side-shading lowers density slightly so wide graphite strokes layer softly like a real 2B pencil.
+        // Calibrated for 2B graphite layering with BlendMode.MULTIPLY: a single pass lays down
+        // natural graphite tone (~145..195) so 2-3 overlapping passes visibly build to deep charcoal.
+        val base = (145.0 + 50.0 * p.pow(0.55)) * densityScale.coerceIn(0.5f, 1.25f)
         val tiltSoften = if (tiltRad > TILT_START_RAD) {
             val t = ((tiltRad - TILT_START_RAD) / (TILT_FULL_RAD - TILT_START_RAD)).coerceIn(0f, 1f)
-            1.0 - 0.25 * t
+            1.0 - 0.22 * t
         } else 1.0
-        return (base * tiltSoften).toInt().coerceIn(140, 236)
+        return (base * tiltSoften).toInt().coerceIn(110, 205)
     }
 
     const val MARKER_ALPHA = 84

@@ -25,7 +25,7 @@ internal fun StudioActivity.showOverflowOverlay() {
     box.addView(sectionHint("Drafting guides"))
     box.addMenuRow("Hold-to-Snap Shapes", if (canvasView.shapeRecognition) "On" else "Off", canvasView.shapeRecognition) {
         canvasView.shapeRecognition = !canvasView.shapeRecognition
-        prefs.edit().putBoolean("shape_recognition", canvasView.shapeRecognition).apply()
+        studioPrefs.shapeRecognition = canvasView.shapeRecognition
         showOverflowOverlay()
     }
     box.addMenuRow("Floating Ruler", if (canvasView.ruler.visible) "Active" else "Off", canvasView.ruler.visible) {
@@ -54,7 +54,7 @@ internal fun StudioActivity.showOverflowOverlay() {
     box.addView(sectionHint("Workspace"))
     box.addMenuRow("Canvas Rotation", if (canvasView.rotationLocked) "Locked" else "Two-finger spin", !canvasView.rotationLocked) {
         canvasView.rotationLocked = !canvasView.rotationLocked
-        prefs.edit().putBoolean("rotation_locked", canvasView.rotationLocked).apply()
+        studioPrefs.rotationLocked = canvasView.rotationLocked
         showOverflowOverlay()
     }
     box.addMenuRow("Stylus & Pressure", "${canvasView.toolState.pressureFeel.label}${if (stylusProfile.isDefault) "" else " · Custom"}", !stylusProfile.isDefault) {
@@ -195,7 +195,7 @@ internal fun StudioActivity.showPaperOverlay() {
     val curTone = canvasView.toolState.paperTone
     for (tone in PaperTone.entries) {
         box.addChipOption(tone.label, active = tone == curTone) {
-            prefs.edit().putInt("paper_tone", tone.wire).apply()
+            studioPrefs.paperTone = tone
             canvasView.toolState = canvasView.toolState.copy(paperTone = tone)
             overlayHost.dismiss()
         }
@@ -204,7 +204,7 @@ internal fun StudioActivity.showPaperOverlay() {
     val curPat = canvasView.paperPattern
     for (pat in PaperPattern.entries) {
         box.addChipOption(pat.label, active = pat == curPat) {
-            prefs.edit().putInt("paper_pattern", pat.wire).apply()
+            studioPrefs.paperPattern = pat
             canvasView.paperPattern = pat
             overlayHost.dismiss()
         }

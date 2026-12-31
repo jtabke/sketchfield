@@ -5,8 +5,11 @@ import android.content.Context
 import android.graphics.Canvas
 import android.graphics.Color
 import android.graphics.ColorFilter
+import android.graphics.DashPathEffect
 import android.graphics.Paint
+import android.graphics.Path
 import android.graphics.PixelFormat
+import android.graphics.RectF
 import android.graphics.Typeface
 import android.graphics.drawable.Drawable
 import android.graphics.drawable.GradientDrawable
@@ -28,6 +31,8 @@ import kotlin.math.sin
 import org.sketchfield.v2.ink.PaletteColor
 import org.sketchfield.v2.ink.ProductBrush
 import org.sketchfield.v2.ink.StylusCalibration
+import org.sketchfield.v2.tools.LineStyle
+import org.sketchfield.v2.tools.ShapeKind
 
 /**
  * Shared monochrome E Ink UI primitives and custom drawables used across [StudioActivity],
@@ -234,6 +239,110 @@ internal fun Context.buildBrushBadge(brush: ProductBrush, color: PaletteColor, s
         }
         override fun setAlpha(alpha: Int) { base.alpha = alpha }
         override fun setColorFilter(cf: ColorFilter?) { base.colorFilter = cf }
+        @Deprecated("Deprecated in Java")
+        override fun getOpacity(): Int = PixelFormat.TRANSLUCENT
+    }
+}
+
+internal fun Context.buildShapeBadge(kind: ShapeKind, style: LineStyle): Drawable {
+    val d = resources.displayMetrics.density
+    val sizePx = dp(24)
+    val ink = getColor(R.color.editor_ink)
+    val strokePx = dp(2.0f).toFloat()
+    val effect = when (style) {
+        LineStyle.SOLID -> null
+        LineStyle.DASHED -> DashPathEffect(floatArrayOf(4.5f * d, 3.2f * d), 0f)
+        LineStyle.DOTTED -> DashPathEffect(floatArrayOf(0.5f, 4.2f * d), 0f)
+    }
+    val strokePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        this.style = Paint.Style.STROKE
+        color = ink
+        strokeWidth = strokePx
+        strokeCap = Paint.Cap.ROUND
+        strokeJoin = Paint.Join.ROUND
+        pathEffect = effect
+    }
+    val solidPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        this.style = Paint.Style.STROKE
+        color = ink
+        strokeWidth = strokePx
+        strokeCap = Paint.Cap.ROUND
+        strokeJoin = Paint.Join.ROUND
+    }
+    val path = Path()
+    val headPath = Path()
+    val rect = RectF()
+    return object : Drawable() {
+        override fun getIntrinsicWidth(): Int = sizePx
+        override fun getIntrinsicHeight(): Int = sizePx
+
+        override fun draw(canvas: Canvas) {
+            val b = bounds
+            if (b.width() <= 0 || b.height() <= 0) return
+            val pad = minOf(4f * d, minOf(b.width(), b.height()) * 0.2f)
+            val left = b.left + pad
+            val top = b.top + pad
+            val right = b.right - pad
+            val bottom = b.bottom - pad
+            val cx = b.exactCenterX()
+            val cy = b.exactCenterY()
+            val vInset = minOf(1.5f * d, (bottom - top) * 0.12f)
+
+            path.reset()
+            when (kind) {
+                ShapeKind.LINE -> {
+                    path.moveTo(left, bottom)
+                    path.lineTo(right, top)
+                    canvas.drawPath(path, strokePaint)
+                }
+                ShapeKind.ARROW -> {
+                    path.moveTo(left, bottom)
+                    path.lineTo(right, top)
+                    canvas.drawPath(path, strokePaint)
+                    val head = minOf(6.2f * d, (right - left) * 0.42f)
+                    headPath.reset()
+                    headPath.moveTo(right - head, top)
+                    headPath.lineTo(right, top)
+                    headPath.lineTo(right, top + head)
+                    canvas.drawPath(headPath, solidPaint)
+                }
+                ShapeKind.RECTANGLE -> {
+                    rect.set(left, top + vInset, right, bottom - vInset)
+                    path.addRect(rect, Path.Direction.CW)
+                    canvas.drawPath(path, strokePaint)
+                }
+                ShapeKind.ROUNDED_RECT -> {
+                    rect.set(left, top + vInset, right, bottom - vInset)
+                    val r = 3.5f * d
+                    path.addRoundRect(rect, r, r, Path.Direction.CW)
+                    canvas.drawPath(path, strokePaint)
+                }
+                ShapeKind.ELLIPSE -> {
+                    rect.set(left, top + vInset, right, bottom - vInset)
+                    path.addOval(rect, Path.Direction.CW)
+                    canvas.drawPath(path, strokePaint)
+                }
+                ShapeKind.DIAMOND -> {
+                    path.moveTo(cx, top)
+                    path.lineTo(right, cy)
+                    path.lineTo(cx, bottom)
+                    path.lineTo(left, cy)
+                    path.close()
+                    canvas.drawPath(path, strokePaint)
+                }
+            }
+        }
+
+        override fun setAlpha(alpha: Int) {
+            strokePaint.alpha = alpha
+            solidPaint.alpha = alpha
+        }
+
+        override fun setColorFilter(cf: ColorFilter?) {
+            strokePaint.colorFilter = cf
+            solidPaint.colorFilter = cf
+        }
+
         @Deprecated("Deprecated in Java")
         override fun getOpacity(): Int = PixelFormat.TRANSLUCENT
     }

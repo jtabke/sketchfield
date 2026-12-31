@@ -1,18 +1,14 @@
 package org.sketchfield.app
 
 import android.app.Activity
-import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
-import android.content.IntentFilter
-import android.content.SharedPreferences
 import android.content.pm.ApplicationInfo
 import android.graphics.Bitmap
 import android.graphics.Color
 import android.graphics.Rect
 import android.graphics.drawable.Drawable
 import android.net.Uri
-import android.os.Build
 import android.os.Bundle
 import android.view.Gravity
 import android.view.View
@@ -22,20 +18,13 @@ import android.widget.LinearLayout
 import android.widget.TextView
 import android.widget.Toast
 import java.io.OutputStreamWriter
-import kotlin.math.abs
 import kotlin.math.roundToInt
 import org.sketchfield.platform.android.NotebookMeta
 import org.sketchfield.platform.android.SqliteNotebookStore
-import org.sketchfield.v2.canvas.PaperPattern
-import org.sketchfield.v2.canvas.PaperTone
 import org.sketchfield.v2.export.V2SvgExport
 import org.sketchfield.v2.ink.PaletteColor
-import org.sketchfield.v2.ink.PressureFeel
 import org.sketchfield.v2.ink.ProductBrush
 import org.sketchfield.v2.ink.StylusProfile
-import org.sketchfield.v2.tools.EraserStyle
-import org.sketchfield.v2.tools.LineStyle
-import org.sketchfield.v2.tools.SymmetryGuide
 import org.sketchfield.v2.tools.ToolState
 
 /**
@@ -50,7 +39,7 @@ class StudioActivity : Activity() {
     internal lateinit var directoryView: DirectoryView
     internal lateinit var overlayHost: OverlayHost
     private lateinit var sessionController: NotebookSessionController
-    private var benchReceiver: BroadcastReceiver? = null
+    private val debugHarness by lazy { DebugHarnessController(this) }
 
     private lateinit var topBar: LinearLayout
     private lateinit var topDivider: View
@@ -59,8 +48,8 @@ class StudioActivity : Activity() {
     private lateinit var railDivider: View
     private lateinit var focusExitBtn: ImageButton
     private lateinit var selectionBar: LinearLayout
-    private lateinit var titleButton: TextView
-    private lateinit var folderSubLabel: TextView
+    internal lateinit var titleButton: TextView
+    internal lateinit var folderSubLabel: TextView
     private lateinit var zoomHudPill: TextView
     private lateinit var undoBtn: ImageButton
     private lateinit var redoBtn: ImageButton
@@ -78,7 +67,9 @@ class StudioActivity : Activity() {
         data object Directory : ScreenState
     }
 
-    internal val prefs: SharedPreferences by lazy { getSharedPreferences("sketchfield-v2", Context.MODE_PRIVATE) }
+    internal val studioPrefs: StudioPreferences by lazy {
+        StudioPreferences(getSharedPreferences("sketchfield-v2", Context.MODE_PRIVATE))
+    }
 
     internal var currentNotebook: NotebookMeta? = null
     private var screenState: ScreenState = ScreenState.Canvas(focusMode = false)
@@ -90,14 +81,17 @@ class StudioActivity : Activity() {
 
     // Cached rail button state so tapping a brush never rebuilds unchanged drawables (zero UI lag!).
     private data class BrushVisualKey(val brush: ProductBrush, val color: PaletteColor, val selected: Boolean)
+    private data class ShapeVisualKey(val kind: org.sketchfield.v2.tools.ShapeKind, val style: org.sketchfield.v2.tools.LineStyle)
     private val lastBrushKey = HashMap<ProductBrush, BrushVisualKey>()
     private val cachedBrushDrawables = HashMap<BrushVisualKey, Drawable>()
+    private var lastShapeKey: ShapeVisualKey? = null
+    private val cachedShapeDrawables = HashMap<ShapeVisualKey, Drawable>()
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         store = SqliteNotebookStore(this)
         loadBrushPrefs()
-        railOnRight = prefs.getBoolean("rail_right", false)
+        railOnRight = studioPrefs.railOnRight
 
         val root = FrameLayout(this).apply { setBackgroundColor(Color.WHITE) }
 
@@ -105,8 +99,8 @@ class StudioActivity : Activity() {
         // rail sides NEVER shifts or resizes the canvas — it simply uncovers the area behind chrome.
         val canvasStage = FrameLayout(this)
         canvasView = SketchCanvasView(this, createFastInkBridge()).apply {
-            rotationLocked = prefs.getBoolean("rotation_locked", false)
-            shapeRecognition = prefs.getBoolean("shape_recognition", true)
+            rotationLocked = studioPrefs.rotationLocked
+            shapeRecognition = studioPrefs.shapeRecognition
             onDocumentMutated = {
                 syncHeaderButtons()
                 scheduleAutosave()
@@ -254,8 +248,8 @@ class StudioActivity : Activity() {
         applyInitialState()
         val isDebuggable = (applicationInfo.flags and ApplicationInfo.FLAG_DEBUGGABLE) != 0
         when {
-            isDebuggable && intent.getBooleanExtra(EXTRA_BENCH_HEAVY, false) -> openBenchHeavyFixture()
-            isDebuggable && intent.getBooleanExtra(EXTRA_DEMO_SHOWCASE, false) -> openDemoShowcaseFixture()
+            isDebuggable && intent.getBooleanExtra(EXTRA_BENCH_HEAVY, false) -> debugHarness.openBenchHeavyFixture()
+            isDebuggable && intent.getBooleanExtra(EXTRA_DEMO_SHOWCASE, false) -> debugHarness.openDemoShowcaseFixture()
             else -> openLastOrCreateNotebook()
         }
     }
@@ -276,7 +270,7 @@ class StudioActivity : Activity() {
 
     internal fun toggleRailSide() {
         railOnRight = !railOnRight
-        prefs.edit().putBoolean("rail_right", railOnRight).apply()
+        studioPrefs.railOnRight = railOnRight
         assembleWorkspace()
         syncChromeInsets()
         if (canvasView.hasSelection) syncSelectionBar()
@@ -326,8 +320,7 @@ class StudioActivity : Activity() {
     }
 
     override fun onDestroy() {
-        benchReceiver?.let { runCatching { unregisterReceiver(it) } }
-        benchReceiver = null
+        debugHarness.unregister()
         directoryView.clearThumbnailCache()
         canvasView.releaseResources()
         sessionController.shutdown()
@@ -379,36 +372,27 @@ class StudioActivity : Activity() {
                 ProductBrush.MARKER -> PaletteColor.GRAY_LIGHT
                 else -> PaletteColor.BLACK
             }
-            brushColors[b] = PaletteColor.decode(prefs.getInt("col_${b.wire}", defColor.wire))
-            brushScales[b] = prefs.getFloat("scale_${b.wire}", b.defaultScale).coerceIn(0.35f, 5.0f)
+            brushColors[b] = studioPrefs.brushColor(b, defColor)
+            brushScales[b] = studioPrefs.brushScale(b)
         }
-        stylusProfile = StylusProfile(
-            minForce = prefs.getFloat("stylus_min", StylusProfile.DEFAULT_MIN_FORCE),
-            midForce = prefs.getFloat("stylus_mid", StylusProfile.DEFAULT_MID_FORCE),
-            maxForce = prefs.getFloat("stylus_max", StylusProfile.DEFAULT_MAX_FORCE),
-        )
+        stylusProfile = studioPrefs.stylusProfile
     }
 
     private fun applyInitialState() {
-        val brush = ProductBrush.decode(prefs.getInt("active_brush", ProductBrush.PENCIL.wire))
-        val feel = PressureFeel.decode(prefs.getInt("pressure_feel", PressureFeel.BALANCED.wire))
-        val tone = PaperTone.decode(prefs.getInt("paper_tone", PaperTone.WHITE.wire))
-        val pattern = PaperPattern.decode(prefs.getInt("paper_pattern", PaperPattern.NONE.wire))
-        val eraserStyle = EraserStyle.decode(prefs.getInt("eraser_style", EraserStyle.PARTIAL.wire))
-        val eraserRadiusPx = prefs.getFloat("eraser_radius_px", 18f).coerceIn(6f, 64f)
-        canvasView.lineStyle = LineStyle.decode(prefs.getInt("line_style", LineStyle.SOLID.wire))
-        canvasView.paperPattern = pattern
+        val brush = studioPrefs.activeBrush
+        canvasView.lineStyle = studioPrefs.lineStyle
+        canvasView.paperPattern = studioPrefs.paperPattern
         canvasView.toolState = ToolState(
             brush = brush,
             color = brushColors[brush] ?: PaletteColor.BLACK,
             widthScale = brushScales[brush] ?: 1f,
             smoothing = defaultSmoothingFor(brush),
             flow = 1.0f,
-            pressureFeel = feel,
+            pressureFeel = studioPrefs.pressureFeel,
             stylusProfile = stylusProfile,
-            eraserStyle = eraserStyle,
-            eraserRadiusPx = eraserRadiusPx,
-            paperTone = tone,
+            eraserStyle = studioPrefs.eraserStyle,
+            eraserRadiusPx = studioPrefs.eraserRadiusPx,
+            paperTone = studioPrefs.paperTone,
         )
         syncRailVisuals()
         syncHeaderButtons()
@@ -432,7 +416,7 @@ class StudioActivity : Activity() {
         )
         syncRailVisuals()
         canvasView.pulseUiView(leftRail)
-        prefs.edit().putInt("active_brush", brush.wire).apply()
+        studioPrefs.activeBrush = brush
     }
 
     internal fun selectColor(color: PaletteColor) {
@@ -442,7 +426,7 @@ class StudioActivity : Activity() {
         canvasView.toolState = cur.copy(color = color, eraserMode = false)
         syncRailVisuals()
         canvasView.pulseUiView(leftRail)
-        prefs.edit().putInt("col_${cur.brush.wire}", color.wire).apply()
+        studioPrefs.setBrushColor(cur.brush, color)
     }
 
     internal fun performUndo() {
@@ -504,6 +488,12 @@ class StudioActivity : Activity() {
         eraserBtn.markActive(m == EditorMode.ERASER || st.eraserMode)
         lassoBtn.markActive(m == EditorMode.LASSO)
         shapeBtn.markActive(m == EditorMode.SHAPE)
+        val shapeKey = ShapeVisualKey(canvasView.shapeKind, canvasView.lineStyle)
+        if (lastShapeKey != shapeKey) {
+            lastShapeKey = shapeKey
+            shapeBtn.imageTintList = null
+            shapeBtn.setImageDrawable(cachedShapeDrawables.getOrPut(shapeKey) { buildShapeBadge(shapeKey.kind, shapeKey.style) })
+        }
         textBtn.markActive(m == EditorMode.TEXT)
         fillBtn.markActive(m == EditorMode.FILL)
 
@@ -512,7 +502,7 @@ class StudioActivity : Activity() {
         }
     }
 
-    private fun syncHeaderButtons() {
+    internal fun syncHeaderButtons() {
         val doc = canvasView.document
         undoBtn.isEnabled = doc.canUndo
         redoBtn.isEnabled = doc.canRedo
@@ -654,113 +644,9 @@ class StudioActivity : Activity() {
         }.onFailure { Toast.makeText(this, "SVG export failed", Toast.LENGTH_SHORT).show() }
     }
 
-    private fun openDemoShowcaseFixture() {
-        currentNotebook = null
-        titleButton.text = "Camera Concept"
-        folderSubLabel.visibility = View.GONE
-        canvasView.paperPattern = PaperPattern.DOTS
-        canvasView.document = DemoShowcaseFixture.buildDocument()
-        canvasView.toolState = canvasView.toolState.copy(
-            brush = ProductBrush.CONTOUR,
-            color = PaletteColor.BLACK,
-            eraserMode = false,
-            eraserStyle = EraserStyle.PARTIAL,
-        )
-        canvasView.setSymmetryMode(SymmetryGuide.Mode.OFF)
-        canvasView.fitToContent()
-        canvasView.post { canvasView.fitToContent() }
-        syncHeaderButtons()
-        syncRailVisuals()
-        registerBenchCommandReceiver()
-    }
-
-    private fun openBenchHeavyFixture() {
-        currentNotebook = null
-        titleButton.text = "[Bench Heavy]"
-        folderSubLabel.visibility = View.GONE
-        canvasView.document = BenchHeavyFixture.buildDocument()
-        canvasView.toolState = canvasView.toolState.copy(brush = ProductBrush.PENCIL, color = PaletteColor.BLACK, eraserMode = false)
-        canvasView.setSymmetryMode(SymmetryGuide.Mode.QUADRANT)
-        canvasView.fitToContent()
-        canvasView.post {
-            canvasView.fitToContent()
-            canvasView.recenterSymmetry()
-        }
-        syncHeaderButtons()
-        registerBenchCommandReceiver()
-    }
-
-    private fun registerBenchCommandReceiver() {
-        val rx = object : BroadcastReceiver() {
-            override fun onReceive(context: Context?, intent: Intent?) {
-                val cmd = intent?.getStringExtra("cmd") ?: return
-                val arg = intent.getStringExtra("arg")
-                when (cmd) {
-                    "zoom_100" -> canvasView.resetZoomAndRotation()
-                    "zoom_fit" -> canvasView.fitToContent()
-                    "recenter_symmetry" -> canvasView.recenterSymmetry()
-                    "undo" -> performUndo()
-                    "redo" -> performRedo()
-                    "mode" -> when (arg) {
-                        "draw" -> setEditorMode(EditorMode.DRAW)
-                        "eraser" -> setEditorMode(EditorMode.ERASER)
-                        "lasso" -> setEditorMode(EditorMode.LASSO)
-                        "fill" -> setEditorMode(EditorMode.FILL)
-                    }
-                    "eraser_style" -> {
-                        val style = if (arg == "stroke") EraserStyle.STROKE else EraserStyle.PARTIAL
-                        canvasView.toolState = canvasView.toolState.copy(eraserStyle = style)
-                    }
-                    "brush" -> {
-                        val b = when (arg) {
-                            "pencil" -> ProductBrush.PENCIL
-                            "fineliner" -> ProductBrush.FINELINER
-                            "contour" -> ProductBrush.CONTOUR
-                            "marker" -> ProductBrush.MARKER
-                            "brush" -> ProductBrush.BRUSH
-                            else -> null
-                        }
-                        if (b != null) {
-                            setEditorMode(EditorMode.DRAW)
-                            canvasView.toolState = canvasView.toolState.copy(brush = b, eraserMode = false)
-                            syncRailVisuals()
-                        }
-                    }
-                    "symmetry" -> {
-                        val mode = when (arg) {
-                            "quad" -> SymmetryGuide.Mode.QUADRANT
-                            "vertical" -> SymmetryGuide.Mode.VERTICAL
-                            "horizontal" -> SymmetryGuide.Mode.HORIZONTAL
-                            else -> SymmetryGuide.Mode.OFF
-                        }
-                        canvasView.setSymmetryMode(mode)
-                        canvasView.recenterSymmetry()
-                    }
-                    "overlay" -> when (arg) {
-                        "brush" -> showBrushTuneOverlay(anchorView = brushButtons[canvasView.toolState.brush])
-                        "eraser" -> {
-                            setEditorMode(EditorMode.ERASER)
-                            showEraserTuneOverlay(anchorView = eraserBtn)
-                        }
-                        "layers" -> showLayersOverlay()
-                        "dismiss" -> overlayHost.dismiss()
-                    }
-                }
-            }
-        }
-        benchReceiver = rx
-        val filter = IntentFilter(ACTION_BENCH_CMD)
-        if (Build.VERSION.SDK_INT >= 33) {
-            registerReceiver(rx, filter, RECEIVER_EXPORTED)
-        } else {
-            @Suppress("UnspecifiedRegisterReceiverFlag")
-            registerReceiver(rx, filter)
-        }
-    }
-
     private fun openLastOrCreateNotebook() {
         val list = store.listNotebooks()
-        val lastId = prefs.getString("last_notebook_id", null)
+        val lastId = studioPrefs.lastNotebookId
         val target = list.firstOrNull { it.id == lastId } ?: list.firstOrNull() ?: store.createNotebook("Product Sketch 1")
         openNotebook(target)
     }
@@ -774,7 +660,7 @@ class StudioActivity : Activity() {
 
     internal fun openNotebook(meta: NotebookMeta) {
         currentNotebook = meta
-        prefs.edit().putString("last_notebook_id", meta.id).apply()
+        studioPrefs.lastNotebookId = meta.id
         syncTitleDisplay()
         canvasView.document = store.loadDocument(meta.id)
         canvasView.fitToContent()

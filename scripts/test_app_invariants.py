@@ -169,6 +169,38 @@ class AppArchitectureInvariantsTest(unittest.TestCase):
         self.assertIn("CONFLICT_REPLACE", store)
         self.assertIn("saveExecutor.execute", session)
 
+    def test_studio_uses_typed_preferences_instead_of_raw_prefs(self) -> None:
+        self.assertTrue(
+            (ROOT / "app/src/main/kotlin/org/sketchfield/app/StudioPreferences.kt").exists(),
+            "StudioPreferences.kt must exist for typed studio preference access",
+        )
+        for rel in (
+            "app/src/main/kotlin/org/sketchfield/app/StudioActivity.kt",
+            "app/src/main/kotlin/org/sketchfield/app/StudioToolSheets.kt",
+            "app/src/main/kotlin/org/sketchfield/app/StudioWorkspaceSheets.kt",
+        ):
+            src = self._read(rel)
+            self.assertNotIn("prefs.edit()", src, f"Raw prefs.edit() found in {rel}")
+            self.assertIsNone(
+                re.search(r"\bprefs\.get(Boolean|Int|Long|Float|String|StringSet|All)\s*\(", src),
+                f"Raw SharedPreferences prefs.get*() call found in {rel}",
+            )
+
+    def test_canvas_delegates_fast_ink_to_coordinator_and_stays_compact(self) -> None:
+        coordinator_path = ROOT / "app/src/main/kotlin/org/sketchfield/app/FastInkCoordinator.kt"
+        self.assertTrue(
+            coordinator_path.exists(),
+            "FastInkCoordinator.kt must exist to isolate FastInkBridge lifecycle management",
+        )
+        canvas = self._read("app/src/main/kotlin/org/sketchfield/app/SketchCanvasView.kt")
+        self.assertIn("FastInkCoordinator", canvas)
+        loc = len(canvas.splitlines())
+        self.assertLess(
+            loc,
+            820,
+            f"SketchCanvasView.kt grew to {loc} LOC (limit: < 820 LOC); keep responsibilities delegated",
+        )
+
 
 if __name__ == "__main__":
     unittest.main()

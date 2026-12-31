@@ -89,7 +89,7 @@ internal fun StudioActivity.showBrushTuneOverlay(anchorView: View? = null) {
     fun applyScale(nextScale: Float, syncSlider: Boolean) {
         curScale = nextScale.coerceIn(0.35f, 5.0f)
         brushScales[brush] = curScale
-        prefs.edit().putFloat("scale_${brush.wire}", curScale).apply()
+        studioPrefs.setBrushScale(brush, curScale)
         canvasView.toolState = canvasView.toolState.copy(widthScale = curScale)
         if (syncSlider) sizeSlider.progress = scaleToProgress(curScale)
         refreshPreview()
@@ -107,7 +107,7 @@ internal fun StudioActivity.showBrushTuneOverlay(anchorView: View? = null) {
         refreshPreview()
         if (fromUser) {
             brushScales[brush] = curScale
-            prefs.edit().putFloat("scale_${brush.wire}", curScale).apply()
+            studioPrefs.setBrushScale(brush, curScale)
             canvasView.toolState = canvasView.toolState.copy(widthScale = curScale)
         }
     }
@@ -144,7 +144,7 @@ internal fun StudioActivity.showEraserTuneOverlay(anchorView: View? = null) {
     modeChips = box.addSegmentedChips(styles.map { it.label }, heightDp = 38, textSizeSp = 13f, gapDp = 6, bottomMarginDp = 10) { idx ->
         curStyle = styles[idx]
         canvasView.toolState = canvasView.toolState.copy(eraserStyle = curStyle)
-        prefs.edit().putInt("eraser_style", curStyle.wire).apply()
+        studioPrefs.eraserStyle = curStyle
         refreshModeUi()
     }
     refreshModeUi()
@@ -206,7 +206,7 @@ internal fun StudioActivity.showEraserTuneOverlay(anchorView: View? = null) {
         curRadius = presets[idx].second
         slider.progress = (curRadius - 6f).roundToInt().coerceIn(0, 58)
         canvasView.toolState = canvasView.toolState.copy(eraserRadiusPx = curRadius)
-        prefs.edit().putFloat("eraser_radius_px", curRadius).apply()
+        studioPrefs.eraserRadiusPx = curRadius
         refreshSizeUi()
     }
 
@@ -215,7 +215,7 @@ internal fun StudioActivity.showEraserTuneOverlay(anchorView: View? = null) {
         refreshSizeUi()
         if (fromUser) {
             canvasView.toolState = canvasView.toolState.copy(eraserRadiusPx = curRadius)
-            prefs.edit().putFloat("eraser_radius_px", curRadius).apply()
+            studioPrefs.eraserRadiusPx = curRadius
         }
     }
     box.addView(slider, LinearLayout.LayoutParams(-1, dp(40)))
@@ -279,7 +279,8 @@ internal fun StudioActivity.showShapePickerOverlay(anchorView: View? = null) {
     styleChips = box.addSegmentedChips(LineStyle.entries.map { it.label }, heightDp = 36, bottomMarginDp = 10) { idx ->
         curStyle = LineStyle.entries[idx]
         canvasView.lineStyle = curStyle
-        prefs.edit().putInt("line_style", curStyle.wire).apply()
+        studioPrefs.lineStyle = curStyle
+        syncRailVisuals()
         refreshStyleUi()
     }
     refreshStyleUi()
@@ -350,7 +351,7 @@ internal fun StudioActivity.showPenCalibrationOverlay() {
     PressureFeel.entries.forEachIndexed { idx, f ->
         val b = chipButton(f.label) {
             curFeel = f
-            prefs.edit().putInt("pressure_feel", f.wire).apply()
+            studioPrefs.pressureFeel = f
             canvasView.toolState = canvasView.toolState.copy(pressureFeel = f)
             refreshFeel()
         }
@@ -373,11 +374,7 @@ internal fun StudioActivity.showPenCalibrationOverlay() {
         val ready = padState as? CalibrationPadState.Ready ?: return@chipButton
         val fit = ready.profile
         stylusProfile = fit
-        prefs.edit()
-            .putFloat("stylus_min", fit.minForce)
-            .putFloat("stylus_mid", fit.midForce)
-            .putFloat("stylus_max", fit.maxForce)
-            .apply()
+        studioPrefs.stylusProfile = fit
         canvasView.toolState = canvasView.toolState.copy(stylusProfile = fit)
         Toast.makeText(this, "Pen calibrated for all brushes", Toast.LENGTH_SHORT).show()
         overlayHost.dismiss()
@@ -488,7 +485,7 @@ internal fun StudioActivity.showPenCalibrationOverlay() {
     val btns = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
     btns.addView(chipButton("Reset Default") {
         stylusProfile = StylusProfile.DEFAULT
-        prefs.edit().remove("stylus_min").remove("stylus_mid").remove("stylus_max").apply()
+        studioPrefs.resetStylusProfile()
         canvasView.toolState = canvasView.toolState.copy(stylusProfile = StylusProfile.DEFAULT)
         Toast.makeText(this, "Reset to default EMR calibration", Toast.LENGTH_SHORT).show()
         overlayHost.dismiss()

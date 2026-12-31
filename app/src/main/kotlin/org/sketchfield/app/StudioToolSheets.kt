@@ -2,6 +2,7 @@ package org.sketchfield.app
 
 import android.graphics.Canvas
 import android.graphics.Color
+import android.graphics.DashPathEffect
 import android.graphics.Paint
 import android.graphics.Typeface
 import android.graphics.drawable.GradientDrawable
@@ -22,6 +23,7 @@ import org.sketchfield.v2.ink.PaletteColor
 import org.sketchfield.v2.ink.PressureFeel
 import org.sketchfield.v2.ink.StylusProfile
 import org.sketchfield.v2.tools.EraserStyle
+import org.sketchfield.v2.tools.LineStyle
 import org.sketchfield.v2.tools.ShapeKind
 
 /**
@@ -289,6 +291,80 @@ internal fun StudioActivity.showEraserTuneOverlay(anchorView: View? = null) {
 internal fun StudioActivity.showShapePickerOverlay(anchorView: View? = null) {
     val box = einkSheetColumn()
     box.addView(sheetTitle("Shape Tool"))
+
+    // Line style selector (Solid / Dashed / Dotted) with crisp live visual preview
+    box.addView(sectionHint("Line style"))
+    var curStyle = canvasView.lineStyle
+    lateinit var stylePreview: View
+    val styleBtns = ArrayList<TextView>(LineStyle.entries.size)
+    fun refreshStyleUi() {
+        styleBtns.forEachIndexed { idx, btn ->
+            val active = LineStyle.entries[idx] == curStyle
+            btn.markActive(active)
+            btn.typeface = if (active) Typeface.DEFAULT_BOLD else Typeface.DEFAULT
+        }
+        stylePreview.invalidate()
+    }
+    stylePreview = object : View(this) {
+        private val p = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            color = getColor(R.color.editor_ink)
+            strokeWidth = dp(2.6f).toFloat()
+            strokeCap = Paint.Cap.ROUND
+            style = Paint.Style.STROKE
+        }
+        override fun onDraw(canvas: Canvas) {
+            super.onDraw(canvas)
+            val cy = height * 0.5f
+            val padX = dp(18).toFloat()
+            val endX = (width - padX).coerceAtLeast(padX)
+            when (curStyle) {
+                LineStyle.SOLID -> {
+                    p.pathEffect = null
+                    canvas.drawLine(padX, cy, endX, cy, p)
+                }
+                LineStyle.DASHED -> {
+                    p.pathEffect = DashPathEffect(floatArrayOf(dp(14).toFloat(), dp(9).toFloat()), 0f)
+                    canvas.drawLine(padX, cy, endX, cy, p)
+                    p.pathEffect = null
+                }
+                LineStyle.DOTTED -> {
+                    p.pathEffect = null
+                    val step = dp(11).toFloat()
+                    val r = dp(1.8f).toFloat()
+                    p.style = Paint.Style.FILL
+                    var x = padX
+                    while (x <= endX + 0.5f) {
+                        canvas.drawCircle(x, cy, r, p)
+                        x += step
+                    }
+                    p.style = Paint.Style.STROKE
+                }
+            }
+        }
+    }.apply {
+        background = GradientDrawable().apply {
+            cornerRadius = dp(8).toFloat()
+            setColor(Color.WHITE)
+            setStroke(dp(1.5f).coerceAtLeast(2), getColor(R.color.editor_divider))
+        }
+    }
+    box.addView(stylePreview, LinearLayout.LayoutParams(-1, dp(36)).apply { bottomMargin = dp(6) })
+
+    val styleRow = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
+    LineStyle.entries.forEachIndexed { idx, style ->
+        val btn = chipButton(style.label) {
+            curStyle = style
+            canvasView.lineStyle = style
+            prefs.edit().putInt("line_style", style.wire).apply()
+            refreshStyleUi()
+        }.apply { textSize = 12f }
+        styleBtns.add(btn)
+        styleRow.addView(btn, LinearLayout.LayoutParams(0, dp(36), 1f).apply { if (idx > 0) marginStart = dp(5) })
+    }
+    refreshStyleUi()
+    box.addView(styleRow, LinearLayout.LayoutParams(-1, -2).apply { bottomMargin = dp(10) })
+
+    box.addView(sectionHint("Shape"))
     for (kind in ShapeKind.entries) {
         val row = sheetActionButton(kind.label, active = canvasView.shapeKind == kind) {
             canvasView.shapeKind = kind
@@ -296,7 +372,7 @@ internal fun StudioActivity.showShapePickerOverlay(anchorView: View? = null) {
             syncRailVisuals()
             overlayHost.dismiss()
         }
-        box.addView(row, LinearLayout.LayoutParams(-1, dp(42)).apply { bottomMargin = dp(6) })
+        box.addView(row, LinearLayout.LayoutParams(-1, dp(40)).apply { bottomMargin = dp(5) })
     }
     box.addView(chipButton(if (canvasView.angleSnap) "15° Angle snap: ON" else "15° Angle snap: OFF") {
         canvasView.angleSnap = !canvasView.angleSnap
@@ -307,7 +383,7 @@ internal fun StudioActivity.showShapePickerOverlay(anchorView: View? = null) {
     overlayHost.showCard(
         box,
         gravity = grav,
-        maxWidthDp = 240,
+        maxWidthDp = 268,
         marginStartDp = if (railOnRight) 12 else 66,
         marginEndDp = if (railOnRight) 66 else 12,
         anchorView = anchorView,

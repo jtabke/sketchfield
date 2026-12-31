@@ -26,6 +26,7 @@ import org.sketchfield.v2.ink.ProductBrush
 import org.sketchfield.v2.tools.CanvasGestureEngine
 import org.sketchfield.v2.tools.GestureEffect
 import org.sketchfield.v2.tools.HoldSnapMachine
+import org.sketchfield.v2.tools.LineStyle
 import org.sketchfield.v2.tools.LiveSnapPreview
 import org.sketchfield.v2.tools.PointerAction
 import org.sketchfield.v2.tools.PointerSample
@@ -91,6 +92,7 @@ class SketchCanvasView(
         }
 
     var shapeKind: ShapeKind = ShapeKind.LINE
+    var lineStyle: LineStyle = LineStyle.SOLID
     var angleSnap: Boolean = false
     var shapeRecognition: Boolean = true
         set(value) {
@@ -595,6 +597,7 @@ class SketchCanvasView(
                     camera = camera,
                     document = document,
                     symmetry = symmetry,
+                    lineStyle = lineStyle,
                 ) { fh -> sampleFrom(event, idx, rulerState = fh) }
                 if (wasActive && stylusController.isIdle) {
                     lastStylusUpMs = event.eventTime
@@ -869,14 +872,18 @@ class SketchCanvasView(
         val shape = stylusController.gesture as? StylusGesture.ShapeDraw
         if (shape != null) {
             val sStart = shape.start; val sEnd = shape.end
-            val pts = ShapeGenerator.build(shapeKind, sStart, sEnd, angleSnap)
-            if (pts.size >= 2) {
-                val worldScale = ProductBrush.worldScaleForZoom(toolState.widthScale, camera.scale)
-                val packed = PackedSamples.from(pts)
-                renderer.drawStroke(
-                    canvas, packed, toolState.brush, toolState.color, worldScale, camera, toolState.paperTone,
-                    fastLivePreview = true,
-                ) { drawPrimary -> drawWithSymmetryMirrors(canvas, drawPrimary) }
+            val worldScale = ProductBrush.worldScaleForZoom(toolState.widthScale, camera.scale)
+            val strokeW = toolState.brush.widthAt(0.55f, worldScale).toDouble()
+            val strokes = ShapeGenerator.buildStrokes(shapeKind, sStart, sEnd, angleSnap, lineStyle, strokeW)
+            if (strokes.isNotEmpty()) {
+                for (pts in strokes) {
+                    if (pts.isEmpty()) continue
+                    val packed = PackedSamples.from(pts)
+                    renderer.drawStroke(
+                        canvas, packed, toolState.brush, toolState.color, worldScale, camera, toolState.paperTone,
+                        fastLivePreview = true,
+                    ) { drawPrimary -> drawWithSymmetryMirrors(canvas, drawPrimary) }
+                }
                 val dx = sEnd.x - sStart.x; val dy = sEnd.y - sStart.y
                 val len = hypot(dx, dy)
                 if (len > 12.0) {

@@ -182,4 +182,60 @@ class V2CoreEngineTest {
         val blueHex = String.format("#%06x", PaletteColor.BLUE.rgb)
         assertTrue(svg.contains("<svg") && svg.contains("Chamfer R3") && svg.contains(blueHex))
     }
+
+    @Test fun dashedAndDottedLineStylesGenerateBoundedAtomicStrokes() {
+        val a = InputPoint(0.0, 0.0, 1L, 0.6f)
+        val b = InputPoint(200.0, 0.0, 2L, 0.6f)
+
+        val solid = org.sketchfield.v2.tools.ShapeGenerator.buildStrokes(
+            org.sketchfield.v2.tools.ShapeKind.LINE, a, b, angleSnap = false,
+            lineStyle = org.sketchfield.v2.tools.LineStyle.SOLID, strokeWidthWorld = 4.0,
+        )
+        assertEquals(1, solid.size)
+        assertEquals(2, solid[0].size)
+
+        val dashed = org.sketchfield.v2.tools.ShapeGenerator.buildStrokes(
+            org.sketchfield.v2.tools.ShapeKind.LINE, a, b, angleSnap = false,
+            lineStyle = org.sketchfield.v2.tools.LineStyle.DASHED, strokeWidthWorld = 4.0,
+        )
+        assertTrue("Expected multiple dash segments, got ${dashed.size}", dashed.size in 4..12)
+        assertTrue(dashed.all { it.size >= 2 })
+
+        val dotted = org.sketchfield.v2.tools.ShapeGenerator.buildStrokes(
+            org.sketchfield.v2.tools.ShapeKind.LINE, a, b, angleSnap = false,
+            lineStyle = org.sketchfield.v2.tools.LineStyle.DOTTED, strokeWidthWorld = 4.0,
+        )
+        assertTrue("Expected multiple dot points, got ${dotted.size}", dotted.size in 10..25)
+        assertTrue(dotted.all { it.size == 1 })
+
+        // Arrow keeps arrowhead solid (3 points) while shaft is dashed.
+        val dashedArrow = org.sketchfield.v2.tools.ShapeGenerator.buildStrokes(
+            org.sketchfield.v2.tools.ShapeKind.ARROW, a, b, angleSnap = false,
+            lineStyle = org.sketchfield.v2.tools.LineStyle.DASHED, strokeWidthWorld = 4.0,
+        )
+        assertTrue(dashedArrow.size >= 5)
+        assertEquals(3, dashedArrow.last().size)
+
+        // Giant zoomed-out line is capped safely so it never explodes object counts.
+        val huge = org.sketchfield.v2.tools.ShapeGenerator.buildStrokes(
+            org.sketchfield.v2.tools.ShapeKind.LINE,
+            InputPoint(0.0, 0.0, 1L, 0.6f),
+            InputPoint(100_000.0, 0.0, 2L, 0.6f),
+            angleSnap = false,
+            lineStyle = org.sketchfield.v2.tools.LineStyle.DOTTED,
+            strokeWidthWorld = 4.0,
+        )
+        assertTrue("Segment count should be bounded, got ${huge.size}", huge.size <= 185)
+
+        // Atomic commit + single-step undo in SceneDocument.
+        val doc = SceneDocument()
+        val batch = doc.addStrokeBatch(
+            ProductBrush.FINELINER, PaletteColor.BLACK, 1f,
+            dashed.map { PackedSamples.from(it) },
+        )
+        assertEquals(dashed.size, batch.size)
+        assertEquals(dashed.size, doc.objects.size)
+        assertTrue(doc.undo())
+        assertEquals(0, doc.objects.size)
+    }
 }

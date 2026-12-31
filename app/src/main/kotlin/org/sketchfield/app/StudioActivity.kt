@@ -34,6 +34,7 @@ import org.sketchfield.v2.ink.PressureFeel
 import org.sketchfield.v2.ink.ProductBrush
 import org.sketchfield.v2.ink.StylusProfile
 import org.sketchfield.v2.tools.EraserStyle
+import org.sketchfield.v2.tools.LineStyle
 import org.sketchfield.v2.tools.SymmetryGuide
 import org.sketchfield.v2.tools.ToolState
 
@@ -395,6 +396,7 @@ class StudioActivity : Activity() {
         val pattern = PaperPattern.decode(prefs.getInt("paper_pattern", PaperPattern.NONE.wire))
         val eraserStyle = EraserStyle.decode(prefs.getInt("eraser_style", EraserStyle.PARTIAL.wire))
         val eraserRadiusPx = prefs.getFloat("eraser_radius_px", 18f).coerceIn(6f, 64f)
+        canvasView.lineStyle = LineStyle.decode(prefs.getInt("line_style", LineStyle.SOLID.wire))
         canvasView.paperPattern = pattern
         canvasView.toolState = ToolState(
             brush = brush,

@@ -25,7 +25,20 @@ enum class ShapeKind(val label: String) {
     DIAMOND("Diamond");
 }
 
+/** Stroke line pattern for straight lines and geometric shapes. */
+enum class LineStyle(val wire: Int, val label: String) {
+    SOLID(0, "Solid"),
+    DASHED(1, "Dashed"),
+    DOTTED(2, "Dotted");
+
+    companion object {
+        fun decode(wire: Int): LineStyle = entries.firstOrNull { it.wire == wire } ?: SOLID
+    }
+}
+
 object ShapeGenerator {
+    private const val MAX_SEGMENTS = 180
+
     fun build(kind: ShapeKind, start: InputPoint, end: InputPoint, angleSnap: Boolean): List<InputPoint> {
         val tEnd = if (angleSnap && (kind == ShapeKind.LINE || kind == ShapeKind.ARROW)) snap15(start, end) else end
         val p = ((start.pressure + tEnd.pressure) * 0.5f).coerceIn(0.4f, 0.85f)
@@ -54,6 +67,162 @@ object ShapeGenerator {
                 )
             }
         }
+    }
+
+    /**
+     * Build one or more strokes for [kind] honoring [lineStyle].
+     * For [LineStyle.DASHED] and [LineStyle.DOTTED], dashes/dots are emitted as crisp sub-strokes
+     * spaced proportionally to [strokeWidthWorld] (with [ShapeKind.ARROW] keeping its arrowhead solid).
+     */
+    fun buildStrokes(
+        kind: ShapeKind,
+        start: InputPoint,
+        end: InputPoint,
+        angleSnap: Boolean,
+        lineStyle: LineStyle = LineStyle.SOLID,
+        strokeWidthWorld: Double = 4.0,
+    ): List<List<InputPoint>> {
+        if (lineStyle == LineStyle.SOLID) {
+            val pts = build(kind, start, end, angleSnap)
+            return if (pts.size >= 2) listOf(pts) else emptyList()
+        }
+        val tEnd = if (angleSnap && (kind == ShapeKind.LINE || kind == ShapeKind.ARROW)) snap15(start, end) else end
+        val p = ((start.pressure + tEnd.pressure) * 0.5f).coerceIn(0.4f, 0.85f)
+        val t = tEnd.timeMs
+        val w = strokeWidthWorld.coerceAtLeast(1.0)
+        if (kind == ShapeKind.ARROW) {
+            val shaft = listOf(start.copy(pressure = p), tEnd.copy(pressure = p))
+            val styledShaft = stylePolyline(shaft, lineStyle, w)
+            val head = buildArrowHead(start, tEnd, p, t)
+            return styledShaft + listOf(head)
+        }
+        val pts = build(kind, start, end, angleSnap)
+        if (pts.size < 2) return emptyList()
+        return stylePolyline(pts, lineStyle, w)
+    }
+
+    private fun stylePolyline(pts: List<InputPoint>, style: LineStyle, strokeWidthWorld: Double): List<List<InputPoint>> {
+        val total = polylineLength(pts)
+        if (!total.isFinite() || total < 1e-3) return listOf(pts)
+        return when (style) {
+            LineStyle.SOLID -> listOf(pts)
+            LineStyle.DASHED -> {
+                var dash = maxOf(14.0, strokeWidthWorld * 4.5)
+                var gap = maxOf(10.0, strokeWidthWorld * 3.0)
+                val period = dash + gap
+                if (total / period > MAX_SEGMENTS) {
+                    val scale = (total / period) / MAX_SEGMENTS
+                    dash *= scale
+                    gap *= scale
+                }
+                splitDashed(pts, dash, gap)
+            }
+            LineStyle.DOTTED -> {
+                var spacing = maxOf(9.0, strokeWidthWorld * 2.6)
+                if (total / spacing > MAX_SEGMENTS) {
+                    spacing = total / MAX_SEGMENTS
+                }
+                splitDotted(pts, spacing)
+            }
+        }
+    }
+
+    private fun polylineLength(pts: List<InputPoint>): Double {
+        var total = 0.0
+        for (i in 1 until pts.size) {
+            total += hypot(pts[i].x - pts[i - 1].x, pts[i].y - pts[i - 1].y)
+        }
+        return total
+    }
+
+    private fun splitDashed(pts: List<InputPoint>, dashLen: Double, gapLen: Double): List<List<InputPoint>> {
+        val out = ArrayList<List<InputPoint>>()
+        var drawing = true
+        var rem = dashLen
+        var current = ArrayList<InputPoint>().apply { add(pts[0]) }
+        var cx = pts[0].x
+        var cy = pts[0].y
+        val p = pts[0].pressure
+        val t = pts[0].timeMs
+
+        for (i in 1 until pts.size) {
+            val tx = pts[i].x
+            val ty = pts[i].y
+            var segRem = hypot(tx - cx, ty - cy)
+            if (segRem <= 1e-6) continue
+            val ux = (tx - cx) / segRem
+            val uy = (ty - cy) / segRem
+            while (segRem > 1e-6) {
+                if (segRem >= rem) {
+                    cx += ux * rem
+                    cy += uy * rem
+                    segRem -= rem
+                    if (drawing) {
+                        current.add(InputPoint(cx, cy, t, p))
+                        if (current.size >= 2) out.add(current)
+                        current = ArrayList()
+                        drawing = false
+                        rem = gapLen
+                    } else {
+                        current = ArrayList<InputPoint>().apply { add(InputPoint(cx, cy, t, p)) }
+                        drawing = true
+                        rem = dashLen
+                    }
+                } else {
+                    cx = tx
+                    cy = ty
+                    rem -= segRem
+                    segRem = 0.0
+                    if (drawing) current.add(InputPoint(cx, cy, t, p))
+                }
+            }
+        }
+        if (drawing && current.size >= 2) out.add(current)
+        return if (out.isEmpty()) listOf(pts) else out
+    }
+
+    private fun splitDotted(pts: List<InputPoint>, spacing: Double): List<List<InputPoint>> {
+        val out = ArrayList<List<InputPoint>>()
+        val p = pts[0].pressure
+        val t = pts[0].timeMs
+        out.add(listOf(InputPoint(pts[0].x, pts[0].y, t, p)))
+        var distToNext = spacing
+        var cx = pts[0].x
+        var cy = pts[0].y
+        for (i in 1 until pts.size) {
+            val tx = pts[i].x
+            val ty = pts[i].y
+            var segRem = hypot(tx - cx, ty - cy)
+            if (segRem <= 1e-6) continue
+            val ux = (tx - cx) / segRem
+            val uy = (ty - cy) / segRem
+            while (segRem >= distToNext - 1e-6) {
+                cx += ux * distToNext
+                cy += uy * distToNext
+                segRem -= distToNext
+                out.add(listOf(InputPoint(cx, cy, t, p)))
+                distToNext = spacing
+            }
+            distToNext -= segRem
+            cx = tx
+            cy = ty
+        }
+        return out
+    }
+
+    private fun buildArrowHead(a: InputPoint, b: InputPoint, p: Float, t: Long): List<InputPoint> {
+        val dx = b.x - a.x; val dy = b.y - a.y
+        val len = hypot(dx, dy).coerceAtLeast(1.0)
+        val head = (len * 0.18).coerceIn(10.0, 36.0)
+        val ang = atan2(dy, dx)
+        val wing = Math.toRadians(28.0)
+        val lx = b.x - head * cos(ang - wing); val ly = b.y - head * sin(ang - wing)
+        val rx = b.x - head * cos(ang + wing); val ry = b.y - head * sin(ang + wing)
+        return listOf(
+            InputPoint(lx, ly, t, p),
+            InputPoint(b.x, b.y, t, p),
+            InputPoint(rx, ry, t, p),
+        )
     }
 
     private fun snap15(a: InputPoint, b: InputPoint): InputPoint {

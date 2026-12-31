@@ -137,6 +137,19 @@ internal class DebugHarnessController(private val activity: StudioActivity) {
                         activity.canvasView.invalidate()
                     }
                     "draw_test_strokes" -> drawParityTestStrokes()
+                    "draw_palette_matrix" -> drawPaletteParityMatrix()
+                    "paper_tone" -> {
+                        val tone = when (arg) {
+                            "dark" -> PaperTone.DARK_SLATE
+                            "warm" -> PaperTone.WARM_CREAM
+                            "cool" -> PaperTone.COOL_GRAY
+                            else -> PaperTone.WHITE
+                        }
+                        activity.canvasView.toolState = activity.canvasView.toolState.copy(paperTone = tone)
+                        activity.canvasView.notifyExternalEdit(null)
+                        activity.canvasView.fullRefresh()
+                        activity.canvasView.invalidate()
+                    }
                     "move_canvas" -> applyCanvasMove(arg ?: "")
                     "symmetry" -> {
                         val mode = when (arg) {
@@ -216,6 +229,56 @@ internal class DebugHarnessController(private val activity: StudioActivity) {
         cv.document.addStroke(st.brush, st.color, worldScale, PackedSamples.from(zig))
         commitLine(x0 + (x1 - x0) * 0.2, zy0, x0 + (x1 - x0) * 0.8, zy1, 0.40f, steps = 28)
         commitLine(x0 + (x1 - x0) * 0.2, zy1, x0 + (x1 - x0) * 0.8, zy0, 0.40f, steps = 28)
+        cv.notifyExternalEdit(null)
+    }
+
+    private fun drawPaletteParityMatrix() {
+        val cv = activity.canvasView
+        val w = cv.width.coerceAtLeast(1000)
+        val h = cv.height.coerceAtLeast(1200)
+        val cam = cv.camera
+        val worldScale = ProductBrush.worldScaleForZoom(1.4f, cam.scale)
+        val colors = PaletteColor.entries
+        val topY = h * 0.16
+        val botY = h * 0.86
+        val rowStep = (botY - topY) / (colors.size - 1).coerceAtLeast(1)
+
+        // 3 columns: Opaque Contour (0.20..0.38), Pencil (0.44..0.62), Marker over Black crossbar (0.68..0.86)
+        val c1x0 = w * 0.20; val c1x1 = w * 0.38
+        val c2x0 = w * 0.44; val c2x1 = w * 0.62
+        val c3x0 = w * 0.68; val c3x1 = w * 0.86
+        val crossX = (c3x0 + c3x1) * 0.5
+
+        fun commitLine(
+            brush: ProductBrush,
+            color: PaletteColor,
+            sx0: Double,
+            sy0: Double,
+            sx1: Double,
+            sy1: Double,
+            p: Float,
+            scale: Float = worldScale,
+            steps: Int = 20,
+        ) {
+            val pts = ArrayList<InputPoint>(steps + 1)
+            for (i in 0..steps) {
+                val t = i.toDouble() / steps
+                val sx = sx0 + (sx1 - sx0) * t
+                val sy = sy0 + (sy1 - sy0) * t
+                pts.add(InputPoint(cam.worldX(sx, sy), cam.worldY(sx, sy), i * 8L, p, 0f))
+            }
+            cv.document.addStroke(brush, color, scale, PackedSamples.from(pts))
+        }
+
+        // Vertical Black crossbar underneath Column 3 to test Marker BlendMode.MULTIPLY
+        commitLine(ProductBrush.CONTOUR, PaletteColor.BLACK, crossX, topY - 24.0, crossX, botY + 24.0, p = 0.90f, steps = 40)
+
+        for ((idx, color) in colors.withIndex()) {
+            val sy = topY + idx * rowStep
+            commitLine(ProductBrush.CONTOUR, color, c1x0, sy, c1x1, sy, p = 0.95f)
+            commitLine(ProductBrush.PENCIL, color, c2x0, sy, c2x1, sy, p = 0.70f)
+            commitLine(ProductBrush.MARKER, color, c3x0, sy, c3x1, sy, p = 0.65f, scale = ProductBrush.worldScaleForZoom(1.0f, cam.scale))
+        }
         cv.notifyExternalEdit(null)
     }
 

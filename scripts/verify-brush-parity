@@ -171,6 +171,19 @@ def decode_png_gray_roi_py(path, rx, ry, rw, rh):
     return out
 
 
+def read_rgb_roi(path, rx, ry, rw, rh):
+    if HAS_FFMPEG:
+        cmd = [
+            "ffmpeg", "-v", "error", "-i", path,
+            "-vf", f"crop={rw}:{rh}:{rx}:{ry}",
+            "-f", "rawvideo", "-pix_fmt", "rgb24", "-",
+        ]
+        raw = subprocess.check_output(cmd)
+        if len(raw) == rw * rh * 3:
+            return raw
+    raise RuntimeError("ffmpeg is required for RGB palette parity decoding")
+
+
 def read_gray_roi(path, rx, ry, rw, rh):
     if HAS_FFMPEG:
         cmd = [
@@ -576,10 +589,209 @@ for row_i, ((brush, init_gray, after_gray, zoom_gray), (_, mi, ma)) in enumerate
 write_gray_png(OUT_PATH, SHEET_W, SHEET_H, sheet)
 print(f"\nSaved visual comparison sheet to {OUT_PATH} ({SHEET_W}x{SHEET_H})")
 
+# ── Full 13-Color RGB Palette Parity Pass (White paper + Canvas Move + Dark paper) ──
+PALETTE = [
+    ("BLACK",      (0x00, 0x00, 0x00), False),
+    ("GRAY_DARK",  (0x58, 0x58, 0x58), False),
+    ("GRAY_LIGHT", (0xA6, 0xA6, 0xA6), False),
+    ("WHITE",      (0xFF, 0xFF, 0xFF), False),
+    ("BLUE",       (0x16, 0x46, 0xC8), True),
+    ("TEAL",       (0x0A, 0x9B, 0xA6), True),
+    ("GREEN",      (0x1E, 0x9B, 0x4B), True),
+    ("PURPLE",     (0xA0, 0x28, 0xD8), True),
+    ("RED",        (0xC8, 0x18, 0x26), True),
+    ("ORANGE",     (0xF5, 0x84, 0x00), True),
+    ("YELLOW",     (0xE8, 0xB8, 0x00), True),
+    ("PINK",       (0xD8, 0x28, 0x94), True),
+    ("BROWN",      (0x8E, 0x52, 0x28), True),
+]
+
+print("\n[palette] Verifying full 13-color RGB palette (Opaque Contour, Pencil, Marker MULTIPLY, Canvas Move, Dark Paper)...")
+bench_cmd("clear")
+bench_cmd("paper_tone", "white")
+bench_cmd("move_canvas", "reset")
+time.sleep(0.25)
+bench_cmd("draw_palette_matrix")
+bench_cmd("flush")
+time.sleep(0.6)
+
+pal_init_path = os.path.join(TMPDIR, "palette_init.png")
+screencap(pal_init_path)
+
+bench_cmd("move_canvas", "pan:150,-100")
+time.sleep(0.2)
+bench_cmd("move_canvas", "zoom:0.65")
+time.sleep(0.2)
+bench_cmd("move_canvas", "rotate:18")
+time.sleep(0.2)
+bench_cmd("move_canvas", "reset")
+bench_cmd("flush")
+time.sleep(0.55)
+
+pal_move_path = os.path.join(TMPDIR, "palette_move.png")
+screencap(pal_move_path)
+
+bench_cmd("paper_tone", "dark")
+bench_cmd("flush")
+time.sleep(0.55)
+
+pal_dark_path = os.path.join(TMPDIR, "palette_dark.png")
+screencap(pal_dark_path)
+bench_cmd("paper_tone", "white")
+
+pal_init_rgb = read_rgb_roi(pal_init_path, 0, 0, W, H)
+pal_move_rgb = read_rgb_roi(pal_move_path, 0, 0, W, H)
+pal_dark_rgb = read_rgb_roi(pal_dark_path, 0, 0, W, H)
+
+
+def sample_ink_rgb(rgb, x0, x1, y_center, half_y, bg_rgb, min_dist=22):
+    """Return median-like darkest/strongest ink RGB in box away from background."""
+    bg_r, bg_g, bg_b = bg_rgb
+    scored = []
+    for y in range(max(0, y_center - half_y), min(H, y_center + half_y + 1)):
+        row = y * W * 3
+        for x in range(max(0, x0), min(W, x1)):
+            off = row + x * 3
+            r, g, b = rgb[off], rgb[off + 1], rgb[off + 2]
+            dist = ((r - bg_r) ** 2 + (g - bg_g) ** 2 + (b - bg_b) ** 2) ** 0.5
+            if dist >= min_dist:
+                scored.append((dist, r, g, b))
+    if not scored:
+        return None
+    scored.sort(key=lambda t: t[0])
+    # Top 30% strongest ink pixels (center core of stroke, avoiding anti-aliased fringes)
+    core = scored[int(len(scored) * 0.70):]
+    n = len(core)
+    return (
+        sum(t[1] for t in core) / n,
+        sum(t[2] for t in core) / n,
+        sum(t[3] for t in core) / n,
+    )
+
+
+def sample_darkest_luma(rgb, x0, x1, y0, y1):
+    best = 255.0
+    for y in range(max(0, y0), min(H, y1)):
+        row = y * W * 3
+        for x in range(max(0, x0), min(W, x1)):
+            off = row + x * 3
+            luma = 0.299 * rgb[off] + 0.587 * rgb[off + 1] + 0.114 * rgb[off + 2]
+            if luma < best:
+                best = luma
+    return best
+
+
+def rgb_dist(a, b):
+    return ((a[0] - b[0]) ** 2 + (a[1] - b[1]) ** 2 + (a[2] - b[2]) ** 2) ** 0.5
+
+
+def ink_hue_cosine(a, b):
+    va = (255.0 - a[0], 255.0 - a[1], 255.0 - a[2])
+    vb = (255.0 - b[0], 255.0 - b[1], 255.0 - b[2])
+    na = (va[0] ** 2 + va[1] ** 2 + va[2] ** 2) ** 0.5
+    nb = (vb[0] ** 2 + vb[1] ** 2 + vb[2] ** 2) ** 0.5
+    if na < 1e-3 or nb < 1e-3:
+        return 0.0
+    return (va[0] * vb[0] + va[1] * vb[1] + va[2] * vb[2]) / (na * nb)
+
+
+# Auto-detect canvas vertical offset using the Black row (row 0) in Column 1
+c1_x0, c1_x1 = int(W * 0.23), int(W * 0.35)
+c2_x0, c2_x1 = int(W * 0.47), int(W * 0.59)
+c3_x0, c3_x1 = int(W * 0.70), int(W * 0.74)
+cross_x = int(W * 0.77)
+
+# Locate row 0 (BLACK) and row 12 (BROWN) in Column 1 to calibrate exact canvas Y coordinates
+row_ys = []
+col1_rows = []
+for y in range(int(H * 0.10), int(H * 0.94)):
+    row = y * W * 3
+    ink = 0
+    for x in range(c1_x0, c1_x1, 3):
+        off = row + x * 3
+        if pal_init_rgb[off] < 240 or pal_init_rgb[off + 1] < 240 or pal_init_rgb[off + 2] < 240:
+            ink += 1
+    if ink >= 15:
+        col1_rows.append(y)
+if col1_rows:
+    y_first = col1_rows[0] + 4
+    y_last = col1_rows[-1] - 4
+    step_y = (y_last - y_first) / (len(PALETTE) - 1)
+    row_ys = [int(round(y_first + i * step_y)) for i in range(len(PALETTE))]
+else:
+    failures.append("palette: failed to detect palette rows on white paper")
+    row_ys = [int(H * (0.16 + 0.70 * i / (len(PALETTE) - 1))) for i in range(len(PALETTE))]
+
+print("\n=== Full 13-Color RGB Palette Parity (Opaque RGB, Pencil Hue, Marker MULTIPLY, Move Drift, Dark Paper) ===")
+phdr = f"{'Color':<11} | {'Expected RGB':>13} | {'Opaque RGB':>13} | {'Err':>5} | {'Move d':>6} | {'PenCos':>6} | {'MrkBlk':>6}"
+print(phdr)
+print("-" * len(phdr))
+
+for i, (name, exp_rgb, is_chroma) in enumerate(PALETTE):
+    yc = row_ys[i]
+    if name == "WHITE":
+        # White is invisible on white paper; verify on DARK paper instead!
+        dark_bg = (0x18, 0x1A, 0x1B)
+        w_rgb = sample_ink_rgb(pal_dark_rgb, c1_x0, c1_x1, yc, 16, dark_bg, min_dist=40)
+        if w_rgb is None:
+            failures.append("palette WHITE: did not render on dark paper")
+            print(f"{name:<11} | (255,255,255) |      MISSING  |   N/A |    N/A |    N/A |    N/A")
+        else:
+            err = rgb_dist(w_rgb, exp_rgb)
+            # White marker uses SRC_OVER and must lighten the black crossbar on white paper
+            mrk_luma = sample_darkest_luma(pal_init_rgb, cross_x - 6, cross_x + 6, yc - 6, yc + 6)
+            if err > 20.0:
+                failures.append(f"palette WHITE on dark paper RGB err={err:.1f}")
+            if mrk_luma < 85.0:
+                failures.append(f"palette WHITE marker did not lighten black crossbar (luma={mrk_luma:.1f})")
+            print(
+                f"{name:<11} | (255,255,255) | ({w_rgb[0]:3.0f},{w_rgb[1]:3.0f},{w_rgb[2]:3.0f}) | "
+                f"{err:5.1f} |    0.0 |    N/A | {mrk_luma:6.1f}"
+            )
+        continue
+
+    op_init = sample_ink_rgb(pal_init_rgb, c1_x0, c1_x1, yc, 16, (255, 255, 255))
+    op_move = sample_ink_rgb(pal_move_rgb, c1_x0, c1_x1, yc, 16, (255, 255, 255))
+    pen_rgb = sample_ink_rgb(pal_init_rgb, c2_x0, c2_x1, yc, 16, (255, 255, 255))
+    mrk_blk = sample_darkest_luma(pal_init_rgb, cross_x - 6, cross_x + 6, yc - 6, yc + 6)
+
+    if op_init is None or op_move is None or pen_rgb is None:
+        failures.append(f"palette {name}: missing ink (op_init={op_init}, op_move={op_move}, pen={pen_rgb})")
+        print(f"{name:<11} | ({exp_rgb[0]:3d},{exp_rgb[1]:3d},{exp_rgb[2]:3d}) |      MISSING  |   N/A |    N/A |    N/A |    N/A")
+        continue
+
+    err = rgb_dist(op_init, exp_rgb)
+    op_cos = ink_hue_cosine(op_init, exp_rgb)
+    move_d = rgb_dist(op_init, op_move)
+    pen_cos = ink_hue_cosine(pen_rgb, op_init)
+    print(
+        f"{name:<11} | ({exp_rgb[0]:3d},{exp_rgb[1]:3d},{exp_rgb[2]:3d}) | "
+        f"({op_init[0]:3.0f},{op_init[1]:3.0f},{op_init[2]:3.0f}) | "
+        f"{err:5.1f} | {move_d:6.1f} | {pen_cos:6.3f} | {mrk_blk:6.1f}"
+    )
+
+    if not is_chroma and err > 10.0:
+        failures.append(f"palette {name}: neutral RGB error {err:.1f} > 10 (got {op_init}, exp {exp_rgb})")
+    if is_chroma and op_cos < 0.94:
+        failures.append(f"palette {name}: opaque hue cosine {op_cos:.3f} < 0.94 (got {op_init}, exp {exp_rgb})")
+    if move_d > 5.0:
+        failures.append(f"palette {name}: canvas-move RGB drift {move_d:.1f} > 5")
+    if is_chroma and pen_cos < 0.97:
+        failures.append(f"palette {name}: pencil-vs-opaque hue cosine {pen_cos:.3f} < 0.97 (pen={pen_rgb}, op={op_init})")
+    if mrk_blk > 45.0:
+        failures.append(f"palette {name}: marker MULTIPLY washed out black crossbar (luma={mrk_blk:.1f} > 45)")
+
+# Verify Dark Paper black-ink inversion (BLACK row 0 must invert to bright ~0xF2F2F2)
+blk_dark = sample_ink_rgb(pal_dark_rgb, c1_x0, c1_x1, row_ys[0], 16, (0x18, 0x1A, 0x1B), min_dist=40)
+if blk_dark is None or min(blk_dark) < 200.0:
+    failures.append(f"palette DARK PAPER: BLACK ink did not invert to bright light ink (got {blk_dark})")
+else:
+    print(f"DARK PAPER BLACK inversion: ({blk_dark[0]:.0f},{blk_dark[1]:.0f},{blk_dark[2]:.0f}) OK")
+
 if failures:
     print("\nFAILURES:")
     for f in failures:
         print(f"  - {f}")
     sys.exit(1)
-print("\nALL BRUSH PARITY & CANVAS-MOVE CHECKS PASSED.")
+print("\nALL BRUSH, OVERLAP, CANVAS-MOVE & 13-COLOR PALETTE PARITY CHECKS PASSED.")
 PY

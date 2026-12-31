@@ -703,6 +703,7 @@ class StrokeRenderer {
         try {
             canvas.drawBitmap(bmp, null, fillDstRect, fillPaint)
         } finally {
+            fillPaint.isFilterBitmap = true
             canvas.restore()
         }
     }

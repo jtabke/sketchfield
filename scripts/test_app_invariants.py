@@ -237,6 +237,22 @@ class AppArchitectureInvariantsTest(unittest.TestCase):
             sq_body,
             "SquigglePreviewDrawable must not fake brush strokes with canvas.drawLine",
         )
+        boox_bridge = self._read("platform/boox/src/main/kotlin/org/sketchfield/platform/boox/BooxTouchHelperBridge.kt")
+        self.assertNotIn(
+            ".smoothed(",
+            boox_bridge,
+            "BooxTouchHelperBridge must commit unsmoothed raw points so rerender aligns 1:1 with BOOX live raw ink",
+        )
+        self.assertIn(
+            "MotionEvent.AXIS_TILT",
+            boox_bridge,
+            "BooxTouchHelperBridge must capture AXIS_TILT for tilt-sensitive Pencil rerender parity",
+        )
+        self.assertNotIn(
+            "maxOf(0.55f,",
+            compiler,
+            "StrokeGeometryCompiler minStep must scale with stroke width (no fixed 0.55 world-unit floor that chords zoomed-in curves)",
+        )
 
 
 if __name__ == "__main__":

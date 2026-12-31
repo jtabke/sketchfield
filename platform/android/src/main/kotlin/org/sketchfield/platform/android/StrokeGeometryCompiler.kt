@@ -576,8 +576,8 @@ internal class StrokeGeometryCompiler {
             val tx = (samples.x(i) - ox).toFloat()
             val ty = (samples.y(i) - oy).toFloat()
             val tw = brush.widthAt(samples.pressure(i), widthScale, samples.tiltRad(i)).coerceAtLeast(0.02f)
-            val minStep = minOf(1.2f, maxOf(0.55f, fw * 0.25f)).coerceAtLeast(0.02f)
-            val minDw = minOf(0.5f, maxOf(0.25f, fw * 0.12f)).coerceAtLeast(0.01f)
+            val minStep = minOf(0.5f, fw * 0.22f).coerceAtLeast(0.01f)
+            val minDw = minOf(0.35f, fw * 0.12f).coerceAtLeast(0.005f)
             if (i < n - 1 && abs(tx - fx) < minStep && abs(ty - fy) < minStep && abs(tw - fw) < minDw) continue
             if (tx == fx && ty == fy) continue
             push(tx, ty, tw * 0.5f)
@@ -651,13 +651,14 @@ internal class StrokeGeometryCompiler {
             val tw = ProductBrush.PENCIL.widthAt(sp, widthScale, st).coerceAtLeast(0.02f)
             val nextBand = grainBandWithHysteresis(sp, runBand)
             val nextAlpha = quantizeAlphaWithHysteresis(StylusCalibration.pencilAlpha(sp, st, flow), runAlpha)
-            val minStep = minOf(1.2f, maxOf(0.55f, fw * 0.25f)).coerceAtLeast(0.02f)
-            val minDw = minOf(0.5f, maxOf(0.25f, fw * 0.12f)).coerceAtLeast(0.01f)
+            val minStep = minOf(0.5f, fw * 0.22f).coerceAtLeast(0.01f)
+            val minDw = minOf(0.35f, fw * 0.12f).coerceAtLeast(0.005f)
             if (i < n - 1 && abs(tx - fx) < minStep && abs(ty - fy) < minStep && abs(tw - fw) < minDw &&
                 nextBand == runBand && nextAlpha == runAlpha) continue
             if (tx == fx && ty == fy) continue
             if (nextBand != runBand || nextAlpha != runAlpha) {
                 appendRibbonToPath(curPath, ribX, ribY, ribR, ribLx, ribLy, ribRx, ribRy, ribN, addJointCaps = true)
+                if (fw * 0.5f >= 0.02f) curPath.addCircle(fx, fy, fw * 0.5f, Path.Direction.CCW)
                 runs.add(CachedStroke.PencilRun(curPath, runBand, runAlpha))
                 ribN = 0
                 curPath = Path()
@@ -706,7 +707,7 @@ internal class StrokeGeometryCompiler {
                                 nx = ax * inv; ny = ay * inv
                             } else {
                                 nx = snx; ny = sny
-                                if (addJointCaps && rs[k] >= 1.2f) {
+                                if (addJointCaps && rs[k] >= 0.02f) {
                                     target.addCircle(xs[k], ys[k], rs[k], Path.Direction.CCW)
                                 }
                             }

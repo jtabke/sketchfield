@@ -169,6 +169,7 @@ class BooxTouchHelperBridge : FastInkBridge {
     @Volatile private var hasPendingRawInk = false
     @Volatile private var pendingRawWorldBounds: WorldBounds? = null
     private var pressureMax = 4096f
+    @Volatile private var liveTiltRad = 0f
     private val chromeInsets = Rect()
     private val activeLimitRect = Rect()
     private var shapeRecognition = true
@@ -308,11 +309,18 @@ class BooxTouchHelperBridge : FastInkBridge {
     }
 
     override fun onExternalSceneEdit(bounds: WorldBounds?) {
+        val merged = when {
+            bounds == null -> null
+            pendingRawWorldBounds != null -> pendingRawWorldBounds!!.union(bounds)
+            else -> bounds
+        }
+        hasPendingRawInk = false
+        pendingRawWorldBounds = null
         if (activeHelper != null) {
             pauseHelper(flush = false)
             scheduleSync(delayMs = 120L)
         }
-        callbacks?.onRequestRepaint(bounds)
+        callbacks?.onRequestRepaint(merged)
     }
 
     override fun onNavigationChanged(active: Boolean, target: View) {
@@ -408,6 +416,10 @@ class BooxTouchHelperBridge : FastInkBridge {
                     }
                 }
             }
+            val tilt = event.getAxisValue(MotionEvent.AXIS_TILT, idx)
+            if (tilt.isFinite() && tilt >= 0f) {
+                liveTiltRad = if (action == MotionEvent.ACTION_DOWN) tilt else liveTiltRad * 0.7f + tilt * 0.3f
+            }
             open.helper.onTouchEvent(event)
             return true
         }
@@ -490,7 +502,7 @@ class BooxTouchHelperBridge : FastInkBridge {
         val mult = if (state.brush.pressureSensitive) profile.booxLiveWidthMult * curveScale * handComp else profile.booxLiveWidthMult
         // Constant screen-space brush width regardless of zoom: zooming in draws fine detail
         // (stored with worldScale = widthScale / camera.scale) while the nib stays true to the slider.
-        val scaledMinPx = (profile.booxLiveMinPx * state.widthScale.coerceAtMost(1.0f)).coerceAtLeast(1.4f)
+        val scaledMinPx = (profile.booxLiveMinPx * state.widthScale.coerceAtMost(1.0f)).coerceAtLeast(1.0f)
         val minLivePx = if (state.brush.pressureSensitive) scaledMinPx else 1.2f
         val w = (profile.maxWidth * state.widthScale * mult).coerceAtLeast(minLivePx)
         val argb = if (profile.booxLiveTintWhite > 0f) blendWhite(state.color.argb, profile.booxLiveTintWhite) else state.color.argb
@@ -513,6 +525,12 @@ class BooxTouchHelperBridge : FastInkBridge {
             return
         }
         val desired = desiredBrush(lastToolState)
+        val hostView = host
+        if (hostView != null && activeHelper != null && computeLimitRect(hostView) != activeLimitRect) {
+            closeHelper(flush = hasPendingRawInk)
+            openHelper(hostView, desired)
+            return
+        }
         when (val current = rawInkState) {
             is RawInkState.Unavailable -> return
             is RawInkState.Closed -> openHelper(checkNotNull(host), desired)
@@ -657,12 +675,15 @@ class BooxTouchHelperBridge : FastInkBridge {
             lastP = normP
         }
         if (outCount == 0) return null
+        val strokeTilt = if (st.brush.tiltSensitive) liveTiltRad.coerceIn(0f, 1.5f) else 0f
+        val tilts = FloatArray(outCount)
+        if (strokeTilt > 0.01f) tilts.fill(strokeTilt)
         return PackedSamples(
             xs = if (outCount == n) xs else xs.copyOf(outCount),
             ys = if (outCount == n) ys else ys.copyOf(outCount),
             times = if (outCount == n) ts else ts.copyOf(outCount),
             pressures = if (outCount == n) ps else ps.copyOf(outCount),
-            tilts = FloatArray(outCount),
+            tilts = tilts,
         )
     }
 
@@ -836,8 +857,9 @@ class BooxTouchHelperBridge : FastInkBridge {
         }
         if (raw.size == 0) return
 
-        val base = convertPoints(raw, cam, st) ?: return
-        val packed = if (st.smoothing > 0.01f && base.size >= 4) base.smoothed(st.smoothing) else base
+        // Commit unsmoothed raw hardware points so rerender aligns 1:1 with BOOX live raw ink
+        // (post-lift Laplacian smoothing shifts corners inward and pulls curves off the live trace).
+        val packed = convertPoints(raw, cam, st) ?: return
         val bounds = WorldBounds.ofPoints(packed, st.brush.maxRadius(worldScale))
         hasPendingRawInk = true
         pendingRawWorldBounds = pendingRawWorldBounds?.union(bounds) ?: bounds

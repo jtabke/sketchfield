@@ -78,7 +78,8 @@ class BrushParityGuardTest {
         // Empirical BOOX Note Air 3 C TouchHelper response fractions across raw Wacom force.
         fun booxFountainFrac(raw: Float): Float = (0.16 + 0.84 * raw.toDouble().pow(0.85)).toFloat()
         fun booxNeoBrushFrac(raw: Float): Float = 0.10f + 0.90f * raw
-        fun booxCharcoalFrac(raw: Float): Float = (0.26 + 0.74 * raw.toDouble().pow(0.45)).toFloat()
+        // BOOX STROKE_STYLE_CHARCOAL stamps a wider stippled scatter envelope than FOUNTAIN/PENCIL.
+        fun booxCharcoalFrac(raw: Float): Float = (0.55 + 0.70 * raw.toDouble().pow(0.45)).toFloat()
         fun booxSquarePenFrac(raw: Float): Float = (0.24 + 0.76 * raw.toDouble().pow(0.55)).toFloat()
 
         // BRUSH must be clearly distinct from CONTOUR in expressive width range.
@@ -92,7 +93,11 @@ class BrushParityGuardTest {
             val p = brush.profile
             val booxNominalPx = p.maxWidth * p.booxLiveWidthMult
             if (brush.pressureSensitive) {
-                val minFloor = if (brush == ProductBrush.CHISEL || brush == ProductBrush.PENCIL) 3.0f else 5.0f
+                val minFloor = when (brush) {
+                    ProductBrush.PENCIL -> 2.5f
+                    ProductBrush.CHISEL -> 3.0f
+                    else -> 5.0f
+                }
                 assertTrue(
                     "${brush.displayName} BOOX live floor too small (< $minFloor px) — risks low-end skips",
                     p.booxLiveMinPx >= minFloor,

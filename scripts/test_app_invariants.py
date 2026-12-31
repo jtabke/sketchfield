@@ -224,10 +224,18 @@ class AppArchitectureInvariantsTest(unittest.TestCase):
             "Ribbon start/end/joint caps must use Path.Direction.CCW to match appendRibbonToPath winding (prevents endpoint holes)",
         )
         eink_ui = self._read("app/src/main/kotlin/org/sketchfield/app/EinkUi.kt")
+        sq_idx = eink_ui.index("internal class SquigglePreviewDrawable")
+        sq_end = eink_ui.index("internal fun Context.einkSheetColumn", sq_idx)
+        sq_body = eink_ui[sq_idx:sq_end]
+        self.assertIn(
+            "previewStrokeRenderer.drawStroke(",
+            sq_body,
+            "SquigglePreviewDrawable must render through StrokeRenderer.drawStroke so popover previews match real canvas strokes",
+        )
         self.assertNotIn(
-            "brush.widthAt(p, scale) * d",
-            eink_ui,
-            "SquigglePreviewDrawable must render 1:1 physical pixels (brush.widthAt without multiplying by density d)",
+            "canvas.drawLine(",
+            sq_body,
+            "SquigglePreviewDrawable must not fake brush strokes with canvas.drawLine",
         )
 
 

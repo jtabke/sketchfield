@@ -589,6 +589,70 @@ for row_i, ((brush, init_gray, after_gray, zoom_gray), (_, mi, ma)) in enumerate
 write_gray_png(OUT_PATH, SHEET_W, SHEET_H, sheet)
 print(f"\nSaved visual comparison sheet to {OUT_PATH} ({SHEET_W}x{SHEET_H})")
 
+# ── Settings -> Drawn -> Rerendered Size-Ladder Parity (0.4x, 1.0x, 2.2x @ p=0.55) ──
+# Mirrors BrushSpec.kt widthAt(0.55f, scale) so any drift between brush settings and
+# actual rendered pixels (or floor clamping) fails hard.
+def expected_width_px(brush, scale, p=0.55):
+    specs = {
+        "pencil":    (1.2, 6.0, 1.30, True),
+        "fineliner": (2.2, 2.2, 1.00, False),
+        "contour":   (1.0, 8.5, 1.45, True),
+        "chisel":    (2.0, 6.5, 1.25, True),
+        "brush":     (1.5, 22.0, 1.55, True),
+        "marker":    (18.0, 18.0, 1.00, False),
+    }
+    min_w, max_w, exp, ps = specs[brush]
+    base = (min_w + (max_w - min_w) * (p ** exp)) if ps else max_w
+    # Chisel horizontal stroke has directional modulation (~0.64..0.85 of nominal width)
+    w = base * scale
+    if brush == "chisel":
+        w *= 0.78
+    return w
+
+
+print("\n[sizes] Verifying Settings -> Drawn -> Rerendered size ladder (0.4x, 1.0x, 2.2x @ p=0.55)...")
+shdr = f"{'Brush':<10} | {'0.4x Exp/Got':>13} | {'1.0x Exp/Got':>13} | {'2.2x Exp/Got':>13} | {'Mono':>4}"
+print(shdr)
+print("-" * len(shdr))
+for brush in BRUSHES:
+    bench_cmd("clear")
+    bench_cmd("paper_tone", "white")
+    bench_cmd("move_canvas", "reset")
+    time.sleep(0.18)
+    bench_cmd("brush", brush)
+    time.sleep(0.15)
+    bench_cmd("draw_size_ladder")
+    bench_cmd("flush")
+    time.sleep(0.45)
+
+    sz_path = os.path.join(TMPDIR, f"{brush}_sizes.png")
+    screencap(sz_path)
+    sz_gray = read_gray_roi(sz_path, ROI_X, ROI_Y, ROI_W, ROI_H)
+    ys = find_horizontal_line_ys(sz_gray, ROI_W, ROI_H, LINE_REL_X0, LINE_REL_X1)
+    if len(ys) != 3:
+        failures.append(f"size-ladder {brush}: expected 3 horizontal lines, detected {len(ys)}")
+        print(f"{brush:<10} |       MISSING |       MISSING |       MISSING | FAIL")
+        continue
+    scales = (0.4, 1.0, 2.2)
+    measured = []
+    expected = []
+    for s, yc in zip(scales, ys):
+        b = analyze_band_continuity(sz_gray, ROI_W, ROI_H, LINE_REL_X0, LINE_REL_X1, yc, half_band=36)
+        measured.append(b["thick"])
+        expected.append(expected_width_px(brush, s))
+    mono = measured[0] < measured[1] < measured[2]
+    print(
+        f"{brush:<10} | {expected[0]:5.1f}/{measured[0]:4d}px  | "
+        f"{expected[1]:5.1f}/{measured[1]:4d}px  | "
+        f"{expected[2]:5.1f}/{measured[2]:4d}px  | {'OK' if mono else 'FAIL'}"
+    )
+    if not mono:
+        failures.append(f"size-ladder {brush}: non-monotonic rendered widths {measured}")
+    for s, exp_w, got_w in zip(scales, expected, measured):
+        tol = max(3.0, exp_w * 0.30)
+        if abs(got_w - exp_w) > tol:
+            failures.append(f"size-ladder {brush} @ {s}x: rendered {got_w}px vs expected {exp_w:.1f}px (tol ±{tol:.1f}px)")
+
 # ── Full 13-Color RGB Palette Parity Pass (White paper + Canvas Move + Dark paper) ──
 PALETTE = [
     ("BLACK",      (0x00, 0x00, 0x00), False),

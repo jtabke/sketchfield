@@ -28,10 +28,14 @@ import android.widget.TextView
 import kotlin.math.PI
 import kotlin.math.roundToInt
 import kotlin.math.sin
+import org.sketchfield.platform.android.StrokeRenderer
+import org.sketchfield.v2.canvas.Camera
+import org.sketchfield.v2.canvas.PaperTone
+import org.sketchfield.v2.ink.InputPoint
+import org.sketchfield.v2.ink.LineStyle
+import org.sketchfield.v2.ink.PackedSamples
 import org.sketchfield.v2.ink.PaletteColor
 import org.sketchfield.v2.ink.ProductBrush
-import org.sketchfield.v2.ink.StylusCalibration
-import org.sketchfield.v2.tools.LineStyle
 import org.sketchfield.v2.tools.ShapeKind
 
 /**
@@ -349,6 +353,15 @@ internal fun Context.buildShapeBadge(kind: ShapeKind, style: LineStyle): Drawabl
     }
 }
 
+private val previewStrokeRenderer = StrokeRenderer()
+private val previewIdentityCamera = Camera(left = 0.0, top = 0.0, scale = 1.0, angleRad = 0.0)
+
+/**
+ * Renders the brush popover preview through the exact same [StrokeRenderer.drawStroke] pipeline
+ * used on the canvas (1:1 physical pixels at 100% zoom), so Pencil graphite tooth, Chisel 40°
+ * calligraphy nib, Contour/Brush pressure taper, Fineliner weight, and Marker opacity match
+ * what actually gets drawn on screen.
+ */
 internal class SquigglePreviewDrawable(
     context: Context,
     private val brush: ProductBrush,
@@ -356,40 +369,54 @@ internal class SquigglePreviewDrawable(
     private val scale: Float,
 ) : Drawable() {
     private val d = context.resources.displayMetrics.density
-    private val paint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-        style = Paint.Style.STROKE
-        strokeCap = if (brush == ProductBrush.MARKER) Paint.Cap.SQUARE else Paint.Cap.ROUND
-        strokeJoin = Paint.Join.ROUND
+    private var cachedW = -1
+    private var cachedH = -1
+    private var cachedSamples: PackedSamples? = null
+
+    private fun samplesFor(w: Int, h: Int, left: Int, top: Int): PackedSamples {
+        val existing = cachedSamples
+        if (existing != null && cachedW == w && cachedH == h) return existing
+        val padX = (18f * d).toDouble()
+        val x0 = left + padX
+        val x1 = (left + w - padX).coerceAtLeast(x0 + 8.0)
+        val cy = top + h * 0.5
+        val amp = minOf(10.0 * d, h * 0.24)
+        val steps = 48
+        val pts = ArrayList<InputPoint>(steps + 1)
+        for (i in 0..steps) {
+            val t = i.toDouble() / steps
+            val x = x0 + (x1 - x0) * t
+            val y = cy - amp * sin(2.0 * PI * t)
+            val p = (0.18 + 0.72 * sin(PI * t)).toFloat().coerceIn(0.15f, 0.95f)
+            pts.add(InputPoint(x, y, i * 8L, p, 0f))
+        }
+        return PackedSamples.from(pts).also {
+            cachedW = w
+            cachedH = h
+            cachedSamples = it
+        }
     }
 
     override fun draw(canvas: Canvas) {
         val b = bounds
         if (b.width() <= 0 || b.height() <= 0) return
-        val padX = 16f * d
-        val x0 = b.left + padX
-        val x1 = b.right - padX
-        val cy = b.exactCenterY()
-        val amp = minOf(10f * d, b.height() * 0.25f)
-        val maxW = (b.height() - 10f * d).coerceAtLeast(2f)
-        val steps = 28
-        var px = x0
-        var py = cy
-        for (i in 1..steps) {
-            val t = i.toFloat() / steps
-            val x = x0 + (x1 - x0) * t
-            val y = cy - amp * sin(2.0 * PI * t).toFloat()
-            val p = (0.20f + 0.75f * sin(PI * ((i - 0.5f) / steps)).toFloat()).coerceIn(0.15f, 1f)
-            paint.strokeWidth = brush.widthAt(p, scale).coerceIn(1.0f, maxW)
-            val a = when {
-                brush == ProductBrush.MARKER && color == PaletteColor.WHITE -> StylusCalibration.WHITE_MARKER_ALPHA
-                brush == ProductBrush.MARKER -> StylusCalibration.MARKER_ALPHA
-                brush == ProductBrush.PENCIL -> StylusCalibration.pencilAlpha(p)
-                else -> 255
-            }
-            paint.color = (a shl 24) or color.rgb
-            canvas.drawLine(px, py, x, y, paint)
-            px = x
-            py = y
+        val samples = samplesFor(b.width(), b.height(), b.left, b.top)
+        val saved = canvas.save()
+        canvas.clipRect(b)
+        try {
+            previewStrokeRenderer.drawStroke(
+                canvas = canvas,
+                samples = samples,
+                brush = brush,
+                color = color,
+                widthScale = scale,
+                camera = previewIdentityCamera,
+                tone = PaperTone.WHITE,
+                fastLivePreview = false,
+                strokeId = 42L,
+            )
+        } finally {
+            canvas.restoreToCount(saved)
         }
     }
 

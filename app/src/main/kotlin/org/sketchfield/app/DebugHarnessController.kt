@@ -137,6 +137,7 @@ internal class DebugHarnessController(private val activity: StudioActivity) {
                         activity.canvasView.invalidate()
                     }
                     "draw_test_strokes" -> drawParityTestStrokes()
+                    "draw_size_ladder" -> drawSizeLadderStrokes()
                     "draw_palette_matrix" -> drawPaletteParityMatrix()
                     "paper_tone" -> {
                         val tone = when (arg) {
@@ -229,6 +230,31 @@ internal class DebugHarnessController(private val activity: StudioActivity) {
         cv.document.addStroke(st.brush, st.color, worldScale, PackedSamples.from(zig))
         commitLine(x0 + (x1 - x0) * 0.2, zy0, x0 + (x1 - x0) * 0.8, zy1, 0.40f, steps = 28)
         commitLine(x0 + (x1 - x0) * 0.2, zy1, x0 + (x1 - x0) * 0.8, zy0, 0.40f, steps = 28)
+        cv.notifyExternalEdit(null)
+    }
+
+    /** Draw 3 horizontal strokes at fixed pressure p=0.55 across size settings (0.4x, 1.0x, 2.2x). */
+    private fun drawSizeLadderStrokes() {
+        val cv = activity.canvasView
+        val w = cv.width.coerceAtLeast(1000)
+        val h = cv.height.coerceAtLeast(1200)
+        val cam = cv.camera
+        val st = cv.toolState
+        val x0 = w * 0.28
+        val x1 = w * 0.72
+        val ys = doubleArrayOf(h * 0.32, h * 0.42, h * 0.52)
+        val scales = floatArrayOf(0.4f, 1.0f, 2.2f)
+        for (i in scales.indices) {
+            val worldScale = ProductBrush.worldScaleForZoom(scales[i], cam.scale)
+            val pts = ArrayList<InputPoint>(37)
+            for (k in 0..36) {
+                val t = k.toDouble() / 36.0
+                val sx = x0 + (x1 - x0) * t
+                val sy = ys[i]
+                pts.add(InputPoint(cam.worldX(sx, sy), cam.worldY(sx, sy), k * 8L, 0.55f, 0f))
+            }
+            cv.document.addStroke(st.brush, st.color, worldScale, PackedSamples.from(pts))
+        }
         cv.notifyExternalEdit(null)
     }
 

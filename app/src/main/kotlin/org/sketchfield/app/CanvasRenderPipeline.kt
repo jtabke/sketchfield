@@ -55,10 +55,17 @@ internal class CanvasRenderPipeline(
 
     private var lastPacedRedrawMs = 0L
     private var paceState: PaceState = PaceState.IDLE
-    private val pacedRedrawRunnable = Runnable {
-        paceState = PaceState.IDLE
-        lastPacedRedrawMs = SystemClock.uptimeMillis()
-        host.invalidate()
+    private val pacedRedrawRunnable: Runnable = object : Runnable {
+        override fun run() {
+            val now = SystemClock.uptimeMillis()
+            if (now - lastPacedRedrawMs < EINK_FRAME_PACE_MS - 4L) {
+                host.postOnAnimation(this)
+                return
+            }
+            paceState = PaceState.IDLE
+            lastPacedRedrawMs = now
+            host.invalidate()
+        }
     }
 
     private val planner = BackdropCachePlanner()
@@ -445,6 +452,6 @@ internal class CanvasRenderPipeline(
     }
 
     companion object {
-        const val EINK_FRAME_PACE_MS = 16L // ~60 Hz vsync-aligned fast BSR cadence
+        const val EINK_FRAME_PACE_MS = 32L // ~30 Hz physical EPD ceiling (vsync-aligned via postOnAnimation)
     }
 }

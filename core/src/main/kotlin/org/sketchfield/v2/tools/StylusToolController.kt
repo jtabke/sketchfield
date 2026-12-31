@@ -367,10 +367,13 @@ class StylusToolController {
             cursorBounds = cursorBounds?.union(curBounds) ?: curBounds
         }
         val hitDmg = dmg
+        // Only pass tight single-cursor bounds when symmetry is off; under 2/4-way symmetry,
+        // unioning opposite quadrant cursors creates a giant bounding box that bloats sceneBitmap
+        // clip damage (while the cursor ring itself is just an overlay, not committed scene damage).
         val dirty = when {
-            hitDmg != null && cursorBounds != null -> hitDmg.union(cursorBounds)
             hitDmg != null -> hitDmg
-            else -> cursorBounds
+            !symmetry.active -> cursorBounds
+            else -> null
         }
         return StylusEffect(
             interactiveRedraw = true,

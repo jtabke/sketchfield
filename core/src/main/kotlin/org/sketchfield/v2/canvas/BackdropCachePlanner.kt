@@ -57,7 +57,6 @@ class BackdropCachePlanner {
     private data class LowerBackdropKey(
         val viewport: ViewportKey,
         val backdropFingerprint: Long,
-        val hiddenIds: Set<Long>,
     )
 
     private var sceneKey: SceneKey? = null
@@ -176,7 +175,6 @@ class BackdropCachePlanner {
             val nextLower = LowerBackdropKey(
                 viewport = viewport,
                 backdropFingerprint = computeLowerBackdropFingerprint(document, hidden),
-                hiddenIds = nextKey.hiddenIds,
             )
             val prevLower = lowerBackdropKey
             val updateLower = prevLower != nextLower

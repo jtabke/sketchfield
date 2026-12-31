@@ -61,15 +61,15 @@ enum class ProductBrush(
         displayName = "Pencil",
         roleLabel = "Sketch & tilt shade",
         profile = BrushProfile(
-            minWidth = 1.4f,
-            maxWidth = 6.8f,
+            minWidth = 2.4f,
+            maxWidth = 9.0f,
             pressureExp = 1.25f,
             tiltWidthMax = 2.4f,
             blendKind = BlendKind.GRAPHITE_GRAIN,
-            baseAlpha = 200,
-            booxLiveWidthMult = 1.22f,
-            booxLiveTintWhite = 0.20f,
-            booxLiveMinPx = 1.6f,
+            baseAlpha = 220,
+            booxLiveWidthMult = 0.35f,
+            booxLiveTintWhite = 0f,
+            booxLiveMinPx = 0.8f,
         ),
         defaultScale = 1.0f,
         pressureSensitive = true,
@@ -374,24 +374,24 @@ object StylusCalibration {
 
     fun pencilAlpha(pressure: Float, tiltRad: Float = 0f, densityScale: Float = 1f): Int {
         val p = pressure.coerceIn(0f, 1f).toDouble()
-        // Calibrated for 2B graphite layering with BlendMode.MULTIPLY: a single pass lays down
-        // natural graphite tone (~145..195) so 2-3 overlapping passes visibly build to deep charcoal.
-        val base = (145.0 + 50.0 * p.pow(0.55)) * densityScale.coerceIn(0.5f, 1.25f)
+        // Calibrated for charcoal/graphite layering with BlendMode.MULTIPLY: crisp paper-tooth
+        // specks on pass 1 (~175..220) that fill in pores and deepen richly across 2-3 passes.
+        val base = (175.0 + 45.0 * p.pow(0.50)) * densityScale.coerceIn(0.5f, 1.25f)
         val tiltSoften = if (tiltRad > TILT_START_RAD) {
             val t = ((tiltRad - TILT_START_RAD) / (TILT_FULL_RAD - TILT_START_RAD)).coerceIn(0f, 1f)
-            1.0 - 0.22 * t
+            1.0 - 0.20 * t
         } else 1.0
-        return (base * tiltSoften).toInt().coerceIn(110, 205)
+        return (base * tiltSoften).toInt().coerceIn(135, 228)
     }
 
     const val MARKER_ALPHA = 84
     const val WHITE_MARKER_ALPHA = 150
 
-    /** Shared fine graphite tooth floors (bands 0..3) used by StrokeRenderer and parity tests. */
-    val PENCIL_GRAIN_FLOORS = intArrayOf(55, 95, 145, 195)
+    /** Shared fine charcoal/graphite tooth floors (bands 0..3): low pores keep grain visible even at firm pressure. */
+    val PENCIL_GRAIN_FLOORS = intArrayOf(18, 28, 42, 60)
 
-    /** Fine paper-tooth stipple mean alphas (bands 0..3): continuous on thin lines, builds up on overlap. */
-    private val PENCIL_GRAIN_MEANS = floatArrayOf(0.58f, 0.72f, 0.84f, 0.92f)
+    /** Fine paper-tooth stipple mean alphas (bands 0..3): crisp charcoal tooth on pass 1, builds up on overlap. */
+    private val PENCIL_GRAIN_MEANS = floatArrayOf(0.46f, 0.56f, 0.67f, 0.77f)
 
     /** Mean effective shader alpha in [0..1] for a given pressure band (0..3). */
     fun expectedPencilGrainMean(band: Int): Float =

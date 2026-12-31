@@ -47,15 +47,15 @@ class BrushParityGuardTest {
     }
 
     @Test fun booxLiveTintMatchesRerenderedDensityForAllBrushes() {
-        // PENCIL uses BOOX STROKE_STYLE_FOUNTAIN with Kaleido-3-safe graphite tint (0.20f) for exact width parity.
-        assertEquals(0.20f, ProductBrush.PENCIL.profile.booxLiveTintWhite, 1e-5f)
+        // PENCIL uses BOOX STROKE_STYLE_CHARCOAL_V2 directly (no white tint) for authentic charcoal live ink.
+        assertEquals(0f, ProductBrush.PENCIL.profile.booxLiveTintWhite, 1e-5f)
         val lightMean = StylusCalibration.expectedPencilGrainMean(band = 0)
         val normalMean = StylusCalibration.expectedPencilGrainMean(band = 1)
         val medMean = StylusCalibration.expectedPencilGrainMean(band = 2)
         val firmMean = StylusCalibration.expectedPencilGrainMean(band = 3)
-        assertTrue("Light Pencil grain mean should be 0.52..0.64, got $lightMean", lightMean in 0.52f..0.64f)
-        assertTrue("Firm Pencil grain mean should be 0.86..0.96, got $firmMean", firmMean in 0.86f..0.96f)
-        assertTrue("Pencil grain floors must stay > 0 so thin lines never break into gaps", StylusCalibration.PENCIL_GRAIN_FLOORS.all { it >= 45 })
+        assertTrue("Light Pencil grain mean should be 0.42..0.52, got $lightMean", lightMean in 0.42f..0.52f)
+        assertTrue("Firm Pencil grain mean should be 0.72..0.82, got $firmMean", firmMean in 0.72f..0.82f)
+        assertTrue("Pencil grain floors must stay > 0 so thin lines stay continuous", StylusCalibration.PENCIL_GRAIN_FLOORS.all { it >= 15 })
         assertTrue("Pencil grain mean must increase with pressure", lightMean < normalMean && normalMean < medMean && medMean < firmMean)
 
         for (brush in ProductBrush.entries) {
@@ -106,6 +106,7 @@ class BrushParityGuardTest {
                     val cal = PressureFeel.BALANCED.calibrate(raw)
                     val rerenderW = brush.widthAt(cal)
                     val liveFrac = when (brush) {
+                        ProductBrush.PENCIL -> booxCharcoalFrac(raw)
                         ProductBrush.CHISEL -> booxSquarePenFrac(raw)
                         ProductBrush.BRUSH -> booxNeoBrushFrac(raw)
                         else -> booxFountainFrac(raw)

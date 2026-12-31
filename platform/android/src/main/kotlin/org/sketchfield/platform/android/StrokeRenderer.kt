@@ -893,7 +893,7 @@ class StrokeRenderer {
             }
 
             val floors = StylusCalibration.PENCIL_GRAIN_FLOORS
-            val coverages = floatArrayOf(0.62f, 0.74f, 0.85f, 0.93f)
+            val coverages = floatArrayOf(0.48f, 0.58f, 0.68f, 0.78f)
             val phaseOffsets = arrayOf(0f to 0f, 37f to 73f, 74f to 19f, 111f to 92f)
             Array(coverages.size) { band ->
                 val targetPores = ((1f - coverages[band]) * total).roundToInt()
@@ -917,7 +917,7 @@ class StrokeRenderer {
                         (floorVal * (0.75f + 0.25f * sub)).roundToInt().coerceIn(0, 255).toByte()
                     } else {
                         val norm = ((t - thresh) / span).coerceIn(0f, 1f)
-                        (185f + 70f * sqrt(norm)).roundToInt().coerceIn(0, 255).toByte()
+                        (205f + 50f * sqrt(norm)).roundToInt().coerceIn(0, 255).toByte()
                     }
                 }
                 bmp.copyPixelsFromBuffer(ByteBuffer.wrap(pixels))

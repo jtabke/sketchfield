@@ -149,6 +149,7 @@ class StylusToolController {
                 gesture = StylusGesture.Idle
                 eraserTool.onCancel()
                 StylusEffect(
+                    wysiwygContactChanged = false,
                     cancelHoldSnapTimer = true,
                     redrawNow = requestRedrawOnChange,
                 )
@@ -222,6 +223,7 @@ class StylusToolController {
                 gesture = StylusGesture.EraserSweep(pointerId)
                 val dmg = eraserTool.onDown(sampleProvider(null), toolState, camera, document, symmetry)
                 StylusEffect(
+                    wysiwygContactChanged = true,
                     redrawNow = dmg != null || clearedSelection,
                     redrawBounds = if (clearedSelection || symmetry.active) null else dmg,
                     syncFastInk = clearedSelection,
@@ -347,16 +349,43 @@ class StylusToolController {
         symmetry: SymmetryGuide,
     ): StylusEffect {
         if (gesture !is StylusGesture.EraserSweep) return StylusEffect.NONE
+        val prevCursor = eraserTool.activeCursorWorld
         var dmg: WorldBounds? = null
         for (pt in samples) {
             eraserTool.onMove(pt, toolState, camera, document, symmetry)?.let {
                 dmg = dmg?.union(it) ?: it
             }
         }
+        val curCursor = eraserTool.activeCursorWorld
+        val cursorPad = 4.0 / camera.scale.coerceAtLeast(0.05)
+        var cursorBounds: WorldBounds? = null
+        if (prevCursor != null) {
+            cursorBounds = cursorBoundsFor(prevCursor.first, prevCursor.second, prevCursor.third + cursorPad, symmetry)
+        }
+        if (curCursor != null) {
+            val curBounds = cursorBoundsFor(curCursor.first, curCursor.second, curCursor.third + cursorPad, symmetry)
+            cursorBounds = cursorBounds?.union(curBounds) ?: curBounds
+        }
+        val hitDmg = dmg
+        val dirty = when {
+            hitDmg != null && cursorBounds != null -> hitDmg.union(cursorBounds)
+            hitDmg != null -> hitDmg
+            else -> cursorBounds
+        }
         return StylusEffect(
             interactiveRedraw = true,
-            interactiveBounds = dmg,
+            interactiveBounds = dirty,
         )
+    }
+
+    private fun cursorBoundsFor(wx: Double, wy: Double, r: Double, symmetry: SymmetryGuide): WorldBounds {
+        if (!symmetry.active) return WorldBounds(wx - r, wy - r, wx + r, wy + r)
+        var acc: WorldBounds? = null
+        for ((mx, my) in symmetry.mirrorPoints(wx, wy)) {
+            val b = WorldBounds(mx - r, my - r, mx + r, my + r)
+            acc = acc?.union(b) ?: b
+        }
+        return acc ?: WorldBounds(wx - r, wy - r, wx + r, wy + r)
     }
 
     fun onUp(
@@ -493,6 +522,7 @@ class StylusToolController {
             val dmg = eraserTool.onUp(pt, toolState, camera, document, symmetry)
             val mutated = document.revision != before
             StylusEffect(
+                wysiwygContactChanged = false,
                 invalidateScene = mutated,
                 clearNavBackdrop = mutated,
                 documentMutated = mutated,

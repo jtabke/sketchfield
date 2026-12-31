@@ -65,6 +65,14 @@ class StrokeRenderer {
         style = Paint.Style.FILL
     }
     private val fillDstRect = RectF()
+    private var gridCoords = FloatArray(0)
+
+    private fun ensureGridCoords(needed: Int): FloatArray {
+        if (gridCoords.size < needed) {
+            gridCoords = FloatArray(maxOf(needed, gridCoords.size * 2))
+        }
+        return gridCoords
+    }
 
     private fun resolveArgb(color: PaletteColor, tone: PaperTone): Int =
         if (tone.invertBlackInk && color == PaletteColor.BLACK) 0xFFF2F2F2.toInt() else color.argb
@@ -85,18 +93,23 @@ class StrokeRenderer {
                 val x1 = floor(vis.right / spacing).toLong()
                 val y0 = floor(vis.top / spacing).toLong()
                 val y1 = floor(vis.bottom / spacing).toLong()
-                if ((x1 - x0 + 1L) * (y1 - y0 + 1L) > 6000L) return
-                fillPaint.shader = null
-                fillPaint.alpha = 255
-                fillPaint.color = tone.gridArgb
+                val nx = x1 - x0 + 1L
+                val ny = y1 - y0 + 1L
+                if (nx <= 0L || ny <= 0L || nx * ny > 6000L) return
                 val r = (1.6f * (camera.scale.coerceIn(0.6, 1.8)).toFloat()).coerceIn(1.1f, 2.8f)
+                gridPaint.strokeCap = Paint.Cap.ROUND
+                gridPaint.strokeWidth = r * 2f
+                val pts = ensureGridCoords((nx * ny).toInt() * 2)
+                var count = 0
                 for (iy in y0..y1) {
                     val wy = iy * spacing
                     for (ix in x0..x1) {
                         val wx = ix * spacing
-                        canvas.drawCircle(camera.screenX(wx, wy), camera.screenY(wx, wy), r, fillPaint)
+                        pts[count++] = camera.screenX(wx, wy)
+                        pts[count++] = camera.screenY(wx, wy)
                     }
                 }
+                if (count > 0) canvas.drawPoints(pts, 0, count, gridPaint)
             }
             PaperPattern.SQUARE -> {
                 val x0 = floor(vis.left / spacing).toLong()
@@ -104,22 +117,28 @@ class StrokeRenderer {
                 val y0 = floor(vis.top / spacing).toLong()
                 val y1 = floor(vis.bottom / spacing).toLong()
                 if ((x1 - x0) + (y1 - y0) > 400L) return
+                val nx = (x1 - x0 + 1L).coerceAtLeast(0L).toInt()
+                val ny = (y1 - y0 + 1L).coerceAtLeast(0L).toInt()
+                val totalLines = nx + ny
+                if (totalLines <= 0) return
+                gridPaint.strokeCap = Paint.Cap.BUTT
+                val pts = ensureGridCoords(totalLines * 4)
+                var count = 0
                 for (ix in x0..x1) {
                     val wx = ix * spacing
-                    canvas.drawLine(
-                        camera.screenX(wx, vis.top), camera.screenY(wx, vis.top),
-                        camera.screenX(wx, vis.bottom), camera.screenY(wx, vis.bottom),
-                        gridPaint,
-                    )
+                    pts[count++] = camera.screenX(wx, vis.top)
+                    pts[count++] = camera.screenY(wx, vis.top)
+                    pts[count++] = camera.screenX(wx, vis.bottom)
+                    pts[count++] = camera.screenY(wx, vis.bottom)
                 }
                 for (iy in y0..y1) {
                     val wy = iy * spacing
-                    canvas.drawLine(
-                        camera.screenX(vis.left, wy), camera.screenY(vis.left, wy),
-                        camera.screenX(vis.right, wy), camera.screenY(vis.right, wy),
-                        gridPaint,
-                    )
+                    pts[count++] = camera.screenX(vis.left, wy)
+                    pts[count++] = camera.screenY(vis.left, wy)
+                    pts[count++] = camera.screenX(vis.right, wy)
+                    pts[count++] = camera.screenY(vis.right, wy)
                 }
+                if (count > 0) canvas.drawLines(pts, 0, count, gridPaint)
             }
             PaperPattern.ISOMETRIC_30 -> {
                 // Classic industrial design 30-degree isometric axes: vertical + (+30 deg) + (-30 deg).
@@ -127,46 +146,52 @@ class StrokeRenderer {
                 val tan30 = 0.57735027
                 val vx0 = floor(vis.left / vStep).toLong()
                 val vx1 = floor(vis.right / vStep).toLong()
-                if (vx1 - vx0 <= 220L) {
-                    for (ix in vx0..vx1) {
-                        val wx = ix * vStep
-                        canvas.drawLine(
-                            camera.screenX(wx, vis.top), camera.screenY(wx, vis.top),
-                            camera.screenX(wx, vis.bottom), camera.screenY(wx, vis.bottom),
-                            gridPaint,
-                        )
-                    }
-                }
-                // Sloped lines: y - tan30 * x = k * spacing  and  y + tan30 * x = k * spacing
                 val spanX = vis.right - vis.left
                 val minC1 = floor((vis.top - tan30 * vis.right) / spacing).toLong()
                 val maxC1 = floor((vis.bottom - tan30 * vis.left) / spacing).toLong()
-                if (maxC1 - minC1 <= 260L) {
+                val minC2 = floor((vis.top + tan30 * vis.left) / spacing).toLong()
+                val maxC2 = floor((vis.bottom + tan30 * vis.right) / spacing).toLong()
+                val nV = if (vx1 >= vx0 && vx1 - vx0 <= 220L) (vx1 - vx0 + 1L).toInt() else 0
+                val n1 = if (maxC1 >= minC1 && maxC1 - minC1 <= 260L) (maxC1 - minC1 + 1L).toInt() else 0
+                val n2 = if (spanX > 0.0 && maxC2 >= minC2 && maxC2 - minC2 <= 260L) (maxC2 - minC2 + 1L).toInt() else 0
+                val totalLines = nV + n1 + n2
+                if (totalLines <= 0) return
+                gridPaint.strokeCap = Paint.Cap.BUTT
+                val pts = ensureGridCoords(totalLines * 4)
+                var count = 0
+                if (nV > 0) {
+                    for (ix in vx0..vx1) {
+                        val wx = ix * vStep
+                        pts[count++] = camera.screenX(wx, vis.top)
+                        pts[count++] = camera.screenY(wx, vis.top)
+                        pts[count++] = camera.screenX(wx, vis.bottom)
+                        pts[count++] = camera.screenY(wx, vis.bottom)
+                    }
+                }
+                // Sloped lines: y - tan30 * x = k * spacing  and  y + tan30 * x = k * spacing
+                if (n1 > 0) {
                     for (k in minC1..maxC1) {
                         val c = k * spacing
                         val yL = c + tan30 * vis.left
                         val yR = c + tan30 * vis.right
-                        canvas.drawLine(
-                            camera.screenX(vis.left, yL), camera.screenY(vis.left, yL),
-                            camera.screenX(vis.right, yR), camera.screenY(vis.right, yR),
-                            gridPaint,
-                        )
+                        pts[count++] = camera.screenX(vis.left, yL)
+                        pts[count++] = camera.screenY(vis.left, yL)
+                        pts[count++] = camera.screenX(vis.right, yR)
+                        pts[count++] = camera.screenY(vis.right, yR)
                     }
                 }
-                val minC2 = floor((vis.top + tan30 * vis.left) / spacing).toLong()
-                val maxC2 = floor((vis.bottom + tan30 * vis.right) / spacing).toLong()
-                if (maxC2 - minC2 <= 260L && spanX > 0.0) {
+                if (n2 > 0) {
                     for (k in minC2..maxC2) {
                         val c = k * spacing
                         val yL = c - tan30 * vis.left
                         val yR = c - tan30 * vis.right
-                        canvas.drawLine(
-                            camera.screenX(vis.left, yL), camera.screenY(vis.left, yL),
-                            camera.screenX(vis.right, yR), camera.screenY(vis.right, yR),
-                            gridPaint,
-                        )
+                        pts[count++] = camera.screenX(vis.left, yL)
+                        pts[count++] = camera.screenY(vis.left, yL)
+                        pts[count++] = camera.screenX(vis.right, yR)
+                        pts[count++] = camera.screenY(vis.right, yR)
                     }
                 }
+                if (count > 0) canvas.drawLines(pts, 0, count, gridPaint)
             }
         }
     }
@@ -306,11 +331,38 @@ class StrokeRenderer {
             return true
         }
 
+        val layerL: Float
+        val layerT: Float
+        val layerR: Float
+        val layerB: Float
+        if (clipWorldBounds != null) {
+            val x0 = camera.screenX(clipWorldBounds.left, clipWorldBounds.top)
+            val y0 = camera.screenY(clipWorldBounds.left, clipWorldBounds.top)
+            val x1 = camera.screenX(clipWorldBounds.right, clipWorldBounds.top)
+            val y1 = camera.screenY(clipWorldBounds.right, clipWorldBounds.top)
+            val x2 = camera.screenX(clipWorldBounds.left, clipWorldBounds.bottom)
+            val y2 = camera.screenY(clipWorldBounds.left, clipWorldBounds.bottom)
+            val x3 = camera.screenX(clipWorldBounds.right, clipWorldBounds.bottom)
+            val y3 = camera.screenY(clipWorldBounds.right, clipWorldBounds.bottom)
+            layerL = minOf(x0, x1, x2, x3).coerceIn(0f, viewW.toFloat())
+            layerT = minOf(y0, y1, y2, y3).coerceIn(0f, viewH.toFloat())
+            layerR = maxOf(x0, x1, x2, x3).coerceIn(layerL, viewW.toFloat())
+            layerB = maxOf(y0, y1, y2, y3).coerceIn(layerT, viewH.toFloat())
+        } else {
+            layerL = 0f
+            layerT = 0f
+            layerR = viewW.toFloat()
+            layerB = viewH.toFloat()
+        }
+
         if (doc.layers.size == 1) {
             val layer = doc.layers[0]
             if (!layer.visible) return
             val alpha = (layer.opacity * 255f).roundToInt().coerceIn(0, 255)
-            val saved = if (alpha < 255) canvas.saveLayerAlpha(0f, 0f, viewW.toFloat(), viewH.toFloat(), alpha) else -1
+            val saved = if (alpha < 255) {
+                if (layerR <= layerL || layerB <= layerT) return
+                canvas.saveLayerAlpha(layerL, layerT, layerR, layerB, alpha)
+            } else -1
             try {
                 for (obj in visibleCandidates) {
                     if (!shouldDraw(layer.id, obj)) continue
@@ -328,7 +380,10 @@ class StrokeRenderer {
             if (onlyTopLayerNonFills && layer.id != topVisibleLayerId) continue
             val items = byLayer[layer.id] ?: continue
             val alpha = (layer.opacity * 255f).roundToInt().coerceIn(0, 255)
-            val saved = if (alpha < 255) canvas.saveLayerAlpha(0f, 0f, viewW.toFloat(), viewH.toFloat(), alpha) else -1
+            val saved = if (alpha < 255) {
+                if (layerR <= layerL || layerB <= layerT) continue
+                canvas.saveLayerAlpha(layerL, layerT, layerR, layerB, alpha)
+            } else -1
             try {
                 for (obj in items) {
                     if (!shouldDraw(layer.id, obj)) continue
@@ -516,7 +571,9 @@ class StrokeRenderer {
         paperTone: PaperTone,
         paperPattern: PaperPattern,
         maxDim: Int = 2400,
+        docIdentity: Int = 0,
     ): Bitmap {
+        if (docIdentity != 0) syncCacheForObjects(docIdentity, snap.objects)
         val b = snap.totalBounds()?.expand(28.0)
             ?: camera.visibleWorldBounds(viewW.coerceAtLeast(800), viewH.coerceAtLeast(600))
         val scale = minOf(maxDim / b.width.coerceAtLeast(1.0), maxDim / b.height.coerceAtLeast(1.0), 2.5).coerceAtLeast(0.05)
@@ -534,7 +591,10 @@ class StrokeRenderer {
             val alpha = (layer.opacity * 255f).roundToInt().coerceIn(0, 255)
             val saved = if (alpha < 255) c.saveLayerAlpha(0f, 0f, outW.toFloat(), outH.toFloat(), alpha) else -1
             try {
-                for (obj in items) drawObject(c, obj, expCam, paperTone)
+                for (obj in items) {
+                    if (docIdentity != 0) drawCachedObject(c, obj, expCam, paperTone)
+                    else drawObject(c, obj, expCam, paperTone)
+                }
             } finally {
                 if (saved >= 0) c.restoreToCount(saved)
             }

@@ -156,6 +156,8 @@ class EraserTool : CanvasTool {
         class Sweeping(
             val style: EraserStyle,
             val worldRadius: Double,
+            var prevX: Double,
+            var prevY: Double,
             var lastX: Double,
             var lastY: Double,
             val markedIds: LinkedHashSet<Long> = LinkedHashSet(),
@@ -179,6 +181,13 @@ class EraserTool : CanvasTool {
             return out
         }
 
+    /** Previous world-space eraser cursor `(wx, wy, worldRadius)` while sweeping, or `null` when idle. */
+    val prevCursorWorld: Triple<Double, Double, Double>?
+        get() {
+            val s = state as? State.Sweeping ?: return null
+            return Triple(s.prevX, s.prevY, s.worldRadius)
+        }
+
     /** Current world-space eraser cursor `(wx, wy, worldRadius)` while sweeping, or `null` when idle. */
     val activeCursorWorld: Triple<Double, Double, Double>?
         get() {
@@ -200,6 +209,8 @@ class EraserTool : CanvasTool {
         val sweeping = State.Sweeping(
             style = state.eraserStyle,
             worldRadius = (state.eraserRadiusPx / camera.scale.coerceAtLeast(0.05)).coerceAtLeast(2.0),
+            prevX = point.x,
+            prevY = point.y,
             lastX = point.x,
             lastY = point.y,
         )
@@ -219,6 +230,7 @@ class EraserTool : CanvasTool {
     ): WorldBounds? {
         val sweeping = this.state as? State.Sweeping ?: return null
         val prevX = sweeping.lastX; val prevY = sweeping.lastY
+        sweeping.prevX = prevX; sweeping.prevY = prevY
         sweeping.lastX = point.x; sweeping.lastY = point.y
         val dist = hypot(point.x - prevX, point.y - prevY)
         val step = (sweeping.worldRadius * 0.5).coerceAtLeast(1.0)
@@ -287,9 +299,8 @@ class EraserTool : CanvasTool {
 
         // In Partial mode, also re-split any already-partially-erased strokes if swept again.
         if (sweeping.style == EraserStyle.PARTIAL && sweeping.partialSurvivors.isNotEmpty()) {
-            val keys = sweeping.partialSurvivors.keys.toList()
-            for (origId in keys) {
-                val curPieces = sweeping.partialSurvivors[origId] ?: continue
+            for (entry in sweeping.partialSurvivors.entries) {
+                val curPieces = entry.value
                 if (curPieces.isEmpty()) continue
                 var piecesChanged = false
                 val nextPieces = ArrayList<StrokeObject>(curPieces.size + 1)
@@ -310,7 +321,7 @@ class EraserTool : CanvasTool {
                     }
                 }
                 if (piecesChanged) {
-                    sweeping.partialSurvivors[origId] = nextPieces
+                    entry.setValue(nextPieces)
                 }
             }
         }

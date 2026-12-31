@@ -16,13 +16,12 @@ import org.sketchfield.v2.canvas.Camera
 import org.sketchfield.v2.canvas.NavBackdropPolicy
 import org.sketchfield.v2.canvas.PaperPattern
 import org.sketchfield.v2.canvas.PaperTone
-import org.sketchfield.v2.document.FillObject
 import org.sketchfield.v2.document.SceneDocument
 import org.sketchfield.v2.document.WorldBounds
 
 /**
  * Android execution layer for committed scene & navigation backdrops, dirty-region tracking,
- * unified 30 Hz E Ink frame pacing ([EINK_FRAME_PACE_MS]), and deterministic
+ * unified vsync-aligned 60 Hz E Ink frame pacing ([EINK_FRAME_PACE_MS]), and deterministic
  * [FastInkBridge.FrameSignal] generation. All cache-invalidation decisions live in pure-Kotlin
  * [BackdropCachePlanner].
  */
@@ -37,7 +36,7 @@ internal class CanvasRenderPipeline(
         data object Full : DirtyRegion
     }
 
-    /** Explicit 30 Hz EPD frame-pacing state. */
+    /** Explicit vsync-aligned EPD frame-pacing state. */
     private enum class PaceState { IDLE, PENDING }
 
     /** Explicit backdrop covering the sketch (or zoomed local window) for O(1) ~3 ms nav frames. */
@@ -116,8 +115,8 @@ internal class CanvasRenderPipeline(
         if (!viewReady) return
         if (bounds != null) planner.recordDamage(bounds)
         mergeDirty(bounds, camera, viewW, viewH)
-        // Unified 30 Hz (32 ms) E Ink frame pacing across ALL continuous canvas gestures so
-        // frames never pile up behind BOOX's physical EPD refresh controller.
+        // Unified vsync-aligned 60 Hz (16 ms) E Ink frame pacing across ALL continuous canvas
+        // gestures, eliminating off-vsync postDelayed beat-frequency jitter on BSR displays.
         val now = SystemClock.uptimeMillis()
         val elapsed = now - lastPacedRedrawMs
         if (elapsed >= EINK_FRAME_PACE_MS) {
@@ -126,7 +125,7 @@ internal class CanvasRenderPipeline(
             host.invalidate()
         } else if (paceState == PaceState.IDLE) {
             paceState = PaceState.PENDING
-            host.postDelayed(pacedRedrawRunnable, EINK_FRAME_PACE_MS - elapsed)
+            host.postOnAnimation(pacedRedrawRunnable)
         }
     }
 
@@ -167,7 +166,7 @@ internal class CanvasRenderPipeline(
             if (paperPattern != PaperPattern.NONE) {
                 renderer.drawPaperPattern(canvas, camera, viewW, viewH, paperTone, paperPattern)
             }
-            val totalBounds = document.snapshot().totalBounds()?.expand(24.0)
+            val totalBounds = document.cachedTotalBounds()?.expand(24.0)
             if (totalBounds != null) {
                 val vis = camera.visibleWorldBounds(viewW, viewH)
                 val backdrop = ensureNavBackdropRecorded(totalBounds, vis, camera, document, paperTone, paperPattern)
@@ -226,7 +225,7 @@ internal class CanvasRenderPipeline(
     ): NavBackdrop.Ready? {
         val needWorld = NavBackdropPolicy.intersect(vis, totalBounds) ?: return null
         val docHash = System.identityHashCode(document)
-        val useBitmap = document.objects.any { it is FillObject }
+        val useBitmap = document.hasFills
         val existing = navBackdrop as? NavBackdrop.Ready
         val backingReady = if (useBitmap) {
             val b = navBitmap
@@ -275,7 +274,7 @@ internal class CanvasRenderPipeline(
         paperPattern: PaperPattern,
         hidden: Set<Long>,
     ): Boolean {
-        val hasFills = document.objects.any { it is FillObject }
+        val hasFills = document.hasFills
         val backingReady = if (hasFills) {
             val b = sceneBitmap
             b != null && !b.isRecycled && b.width == viewW && b.height == viewH
@@ -419,6 +418,6 @@ internal class CanvasRenderPipeline(
     }
 
     companion object {
-        const val EINK_FRAME_PACE_MS = 32L // ~30 Hz physical EPD ceiling
+        const val EINK_FRAME_PACE_MS = 16L // ~60 Hz vsync-aligned fast BSR cadence
     }
 }

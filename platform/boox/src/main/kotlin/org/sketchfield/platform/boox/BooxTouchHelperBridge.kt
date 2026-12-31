@@ -15,8 +15,6 @@ import com.onyx.android.sdk.pen.TouchHelper
 import com.onyx.android.sdk.pen.data.TouchPointList
 import com.onyx.android.sdk.rx.RxManager
 import kotlin.math.abs
-import kotlin.math.ceil
-import kotlin.math.floor
 import org.lsposed.hiddenapibypass.HiddenApiBypass
 import org.sketchfield.platform.android.FastInkBridge
 import org.sketchfield.v2.canvas.Camera
@@ -177,12 +175,11 @@ class BooxTouchHelperBridge : FastInkBridge {
         if (visible) {
             epd.exitFastWysiwyg(host)
             cancelDeferredSync()
-            closeHelper(flush = hasPendingRawInk)
+            pauseHelper(flush = hasPendingRawInk)
         } else {
-            // Wait ~240 ms after dismissing an overlay before reopening BOOX raw-drawing mode
-            // so SwapBuffers + regional handwritingRepaint + left-rail pulse finish cleanly
-            // with an unlocked EPD controller. Stylus ACTION_DOWN flushes immediately.
-            scheduleSync(delayMs = 240L)
+            // Re-enable hardware raw drawing cleanly after overlay dismiss without tearing down
+            // TouchHelper; stylus ACTION_DOWN resumes immediately.
+            scheduleSync(delayMs = 120L)
         }
     }
 
@@ -214,8 +211,8 @@ class BooxTouchHelperBridge : FastInkBridge {
 
     override fun onExternalSceneEdit(bounds: WorldBounds?) {
         if (activeHelper != null) {
-            closeHelper(flush = false)
-            scheduleSync(delayMs = 240L)
+            pauseHelper(flush = false)
+            scheduleSync(delayMs = 120L)
         }
         callbacks?.onRequestRepaint(bounds)
     }
@@ -226,16 +223,15 @@ class BooxTouchHelperBridge : FastInkBridge {
         if (active) {
             epd.exitFastWysiwyg(host)
             cancelDeferredSync()
-            // Flush pending raw strokes into the GPU View BEFORE releasing TouchHelper so
+            // Flush pending raw strokes into the GPU View BEFORE pausing TouchHelper so
             // freshly drawn strokes NEVER vanish when starting a pan or zoom!
-            if (activeHelper != null) closeHelper(flush = hasPendingRawInk)
+            if (activeHelper != null) pauseHelper(flush = hasPendingRawInk)
             epd.enterFastNav()
         } else if (epd.exitFastNav(clear = false)) {
-            // Exit animation mode WITHOUT triggering an extra premature clear so ONLY the single
-            // post-swap handwritingRepaint settles the final frame (no double-flash on lift).
-            // Defer reopening BOOX raw-drawing lock (~240 ms, matching overlay dismiss) so
-            // SwapBuffers + handwritingRepaint finish cleanly before ### EBAS 1 locks the EPD.
-            scheduleSync(delayMs = 240L)
+            // Restore fast BSR ANIMATION_QUALITY on the canvas immediately after exitAnimationUpdate,
+            // and re-enable hardware raw drawing cleanly without full TouchHelper teardown.
+            epd.configureFastUiChrome(target)
+            scheduleSync(delayMs = 120L)
         }
     }
 
@@ -295,11 +291,11 @@ class BooxTouchHelperBridge : FastInkBridge {
         }
 
         val open = rawInkState as? RawInkState.Open
-        if (hasStylus && open != null && canOwnRaw(state, document)) {
+        if (hasStylus && open != null && !rawPausedForUi && canOwnRaw(state, document)) {
             val isEraserTip = event.getToolType(idx) == MotionEvent.TOOL_TYPE_ERASER ||
                 (event.buttonState and MotionEvent.BUTTON_STYLUS_PRIMARY) != 0
             if (action == MotionEvent.ACTION_DOWN && isEraserTip) {
-                closeHelper(flush = hasPendingRawInk)
+                pauseHelper(flush = hasPendingRawInk)
                 return false
             }
             when (action) {
@@ -318,7 +314,7 @@ class BooxTouchHelperBridge : FastInkBridge {
 
         if (!hasStylus && event.pointerCount >= 2 && activeHelper != null) {
             // Flush pending raw ink immediately when two fingers touch down so strokes never vanish!
-            closeHelper(flush = hasPendingRawInk)
+            pauseHelper(flush = hasPendingRawInk)
         }
         return false
     }
@@ -389,7 +385,15 @@ class BooxTouchHelperBridge : FastInkBridge {
     private fun trySync(immediateResume: Boolean = false) {
         val doc = lastDoc
         if (!canOwnRaw(lastToolState, doc)) {
-            if (activeHelper != null) closeHelper(flush = hasPendingRawInk)
+            if (activeHelper != null) {
+                val v = host
+                val needsTeardown = !env.resumed || !env.focused || v == null || !v.isAttachedToWindow
+                if (needsTeardown) {
+                    closeHelper(flush = hasPendingRawInk)
+                } else {
+                    pauseHelper(flush = hasPendingRawInk)
+                }
+            }
             return
         }
         val desired = desiredBrush(lastToolState)
@@ -677,42 +681,17 @@ class BooxTouchHelperBridge : FastInkBridge {
         if (Looper.myLooper() == Looper.getMainLooper()) action() else v.post(action)
     }
 
-    private fun projectPendingRect(v: View, bounds: WorldBounds): Rect? {
-        val cam = lastCamera
-        val x0 = cam.screenX(bounds.left, bounds.top); val y0 = cam.screenY(bounds.left, bounds.top)
-        val x1 = cam.screenX(bounds.right, bounds.top); val y1 = cam.screenY(bounds.right, bounds.top)
-        val x2 = cam.screenX(bounds.left, bounds.bottom); val y2 = cam.screenY(bounds.left, bounds.bottom)
-        val x3 = cam.screenX(bounds.right, bounds.bottom); val y3 = cam.screenY(bounds.right, bounds.bottom)
-        val pad = 16f
-        val r = Rect(
-            floor(minOf(x0, x1, x2, x3) - pad).toInt(),
-            floor(minOf(y0, y1, y2, y3) - pad).toInt(),
-            ceil(maxOf(x0, x1, x2, x3) + pad).toInt(),
-            ceil(maxOf(y0, y1, y2, y3) + pad).toInt(),
-        )
-        return if (r.intersect(0, 0, v.width, v.height) && !r.isEmpty) r else null
-    }
-
     private fun flushPendingRawInk() {
         if (!hasPendingRawInk) return
         val bounds = pendingRawWorldBounds
         hasPendingRawInk = false
         pendingRawWorldBounds = null
+        // Canvas onDraw already signals CommitRegion -> debounced idle settle; avoid a duplicate
+        // settleRegion() call on the same flush.
         callbacks?.onRequestRepaint(bounds)
-        val v = host ?: return
-        // Ensure BOOX EPD displays the newly committed Android strokes once raw overlay clears.
-        val region = bounds?.let { projectPendingRect(v, it) }
-        settleRegion(v, region)
     }
 
-    private fun closeHelper(flush: Boolean) {
-        cancelHoldSnap()
-        val open = rawInkState as? RawInkState.Open ?: return
-        rawInkState = RawInkState.Closed
-        activeLimitRect.setEmpty()
-
-        // If a stylus stroke just finished on the hardware thread and closeHelper runs before
-        // onEndRawDrawing delivers, drain and commit the collected points so nothing is lost.
+    private fun drainStrandedDraft(): Boolean {
         var stranded: Triple<Camera, ToolState, List<TouchPoint>>? = null
         var strandedSnap: PackedSamples? = null
         synchronized(draftLock) {
@@ -731,11 +710,39 @@ class BooxTouchHelperBridge : FastInkBridge {
         if (stranded != null && v != null) {
             val (cam, st, pts) = stranded!!
             commitCollectedRawStroke(v, cam, st, pts, strandedSnap)
+            return true
         }
+        return false
+    }
+
+    private fun pauseHelper(flush: Boolean) {
+        cancelHoldSnap()
+        val open = rawInkState as? RawInkState.Open ?: return
+        val hadStranded = drainStrandedDraft()
+        if (open !is RawInkState.PausedForBrushSwitch) {
+            val pausedOk = runCatching { open.helper.setRawDrawingEnabled(false) }
+            if (pausedOk.isFailure) {
+                closeHelper(flush = flush || hadStranded)
+                return
+            }
+            rawInkState = RawInkState.PausedForBrushSwitch(open.helper, open.brush)
+        }
+        if (flush || hadStranded) flushPendingRawInk()
+    }
+
+    private fun closeHelper(flush: Boolean) {
+        cancelHoldSnap()
+        val open = rawInkState as? RawInkState.Open ?: return
+        rawInkState = RawInkState.Closed
+        activeLimitRect.setEmpty()
+
+        // If a stylus stroke just finished on the hardware thread and closeHelper runs before
+        // onEndRawDrawing delivers, drain and commit the collected points so nothing is lost.
+        val hadStranded = drainStrandedDraft()
 
         runCatching { open.helper.setRawDrawingEnabled(false) }
         runCatching { open.helper.closeRawDrawing() }
-        if (flush || stranded != null) flushPendingRawInk()
+        if (flush || hadStranded) flushPendingRawInk()
     }
 
     private fun blendWhite(argb: Int, amt: Float): Int {

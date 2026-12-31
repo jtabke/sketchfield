@@ -183,6 +183,14 @@ object FloodFill {
         )
     }
 
+    data class FloodBounds(
+        val minX: Int,
+        val minY: Int,
+        val width: Int,
+        val height: Int,
+        val filledPixels: Int,
+    )
+
     sealed interface Result {
         data object BlockedSeed : Result
         data object Unenclosed : Result
@@ -193,6 +201,98 @@ object FloodFill {
             val height: Int,
             val mask: PackedMask,
         ) : Result
+    }
+
+    /**
+     * Bounds-only coarse scanline flood fill: discovers the tight enclosed region bounds without
+     * allocating an output alpha crop or running [PackedMask.fromAlpha] compression.
+     * Returns `null` if the seed is blocked, out of bounds, or the region escapes to the border.
+     */
+    fun fillBounds(
+        width: Int,
+        height: Int,
+        startX: Int,
+        startY: Int,
+        blocked: ByteArray,
+    ): FloodBounds? {
+        if (width <= 2 || height <= 2 || blocked.size != width * height) return null
+        if (startX !in 0 until width || startY !in 0 until height) return null
+        if (blocked[startY * width + startX].toInt() != 0) return null
+
+        val filled = ByteArray(width * height)
+        var stack = IntArray(4096)
+        var top = 0
+        fun push(idx: Int) {
+            if (top >= stack.size) stack = stack.copyOf(stack.size * 2)
+            stack[top++] = idx
+        }
+
+        var minX = startX; var maxX = startX
+        var minY = startY; var maxY = startY
+        var filledPixels = 0
+        push(startY * width + startX)
+
+        while (top > 0) {
+            val seed = stack[--top]
+            val y = seed / width
+            val rowOff = y * width
+            val x = seed - rowOff
+            if (filled[rowOff + x].toInt() != 0 || blocked[rowOff + x].toInt() != 0) continue
+
+            var left = x
+            while (left > 0 && blocked[rowOff + left - 1].toInt() == 0 && filled[rowOff + left - 1].toInt() == 0) {
+                left--
+            }
+            var right = x
+            while (right < width - 1 && blocked[rowOff + right + 1].toInt() == 0 && filled[rowOff + right + 1].toInt() == 0) {
+                right++
+            }
+            if (left == 0 || right == width - 1 || y == 0 || y == height - 1) {
+                return null
+            }
+
+            if (left < minX) minX = left
+            if (right > maxX) maxX = right
+            if (y < minY) minY = y
+            if (y > maxY) maxY = y
+
+            for (cx in left..right) {
+                filled[rowOff + cx] = 1
+            }
+            filledPixels += right - left + 1
+
+            val aboveOff = (y - 1) * width
+            var inAbove = false
+            for (cx in left..right) {
+                val open = blocked[aboveOff + cx].toInt() == 0 && filled[aboveOff + cx].toInt() == 0
+                if (open && !inAbove) {
+                    push(aboveOff + cx)
+                    inAbove = true
+                } else if (!open) {
+                    inAbove = false
+                }
+            }
+
+            val belowOff = (y + 1) * width
+            var inBelow = false
+            for (cx in left..right) {
+                val open = blocked[belowOff + cx].toInt() == 0 && filled[belowOff + cx].toInt() == 0
+                if (open && !inBelow) {
+                    push(belowOff + cx)
+                    inBelow = true
+                } else if (!open) {
+                    inBelow = false
+                }
+            }
+        }
+
+        return FloodBounds(
+            minX = minX,
+            minY = minY,
+            width = maxX - minX + 1,
+            height = maxY - minY + 1,
+            filledPixels = filledPixels,
+        )
     }
 
     fun fill(
@@ -251,18 +351,27 @@ object FloodFill {
                 filled[rowOff + cx] = 1
             }
 
-            // Enqueue contiguous open spans on row above and row below.
-            for (ny in intArrayOf(y - 1, y + 1)) {
-                val nOff = ny * width
-                var inSpan = false
-                for (cx in left..right) {
-                    val open = blocked[nOff + cx].toInt() == 0 && filled[nOff + cx].toInt() == 0
-                    if (open && !inSpan) {
-                        push(nOff + cx)
-                        inSpan = true
-                    } else if (!open) {
-                        inSpan = false
-                    }
+            // Enqueue contiguous open spans on row above and row below (unrolled, zero allocation).
+            val aboveOff = (y - 1) * width
+            var inAbove = false
+            for (cx in left..right) {
+                val open = blocked[aboveOff + cx].toInt() == 0 && filled[aboveOff + cx].toInt() == 0
+                if (open && !inAbove) {
+                    push(aboveOff + cx)
+                    inAbove = true
+                } else if (!open) {
+                    inAbove = false
+                }
+            }
+            val belowOff = (y + 1) * width
+            var inBelow = false
+            for (cx in left..right) {
+                val open = blocked[belowOff + cx].toInt() == 0 && filled[belowOff + cx].toInt() == 0
+                if (open && !inBelow) {
+                    push(belowOff + cx)
+                    inBelow = true
+                } else if (!open) {
+                    inBelow = false
                 }
             }
         }

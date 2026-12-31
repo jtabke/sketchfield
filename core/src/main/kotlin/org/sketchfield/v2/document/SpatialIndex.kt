@@ -20,6 +20,7 @@ class SpatialIndex(
     private var indexedRevision: Long = Long.MIN_VALUE
     private var indexedCount: Int = 0
     private var seenStamp = IntArray(0)
+    private var matchScratch = IntArray(64)
     private var queryGen: Int = 0
 
     fun invalidate() {
@@ -27,6 +28,13 @@ class SpatialIndex(
         indexedCount = 0
         cells.clear()
         oversized.clear()
+    }
+
+    /** Preserve a warm spatial index across non-geometry edits (layer metadata, recolor). */
+    fun advanceRevision(previousRevision: Long, newRevision: Long) {
+        if (indexedRevision == previousRevision) {
+            indexedRevision = newRevision
+        }
     }
 
     /** Fast O(1) incremental append when objects are added at the tail of an already-warm index. */
@@ -42,6 +50,37 @@ class SpatialIndex(
         }
         indexedCount = objects.size
         indexedRevision = newRevision
+    }
+
+    /** Fast O(k) incremental tail removal when objects are popped from the end of a warm index. */
+    fun onTailPopped(removed: List<CanvasObject>, newObjectCount: Int) {
+        if (indexedRevision == Long.MIN_VALUE) return
+        if (newObjectCount < 0 || newObjectCount + removed.size != indexedCount) {
+            invalidate()
+            return
+        }
+        if (newObjectCount <= LINEAR_THRESHOLD) {
+            invalidate()
+            return
+        }
+        for (k in removed.lastIndex downTo 0) {
+            removeIndex(newObjectCount + k, removed[k].bounds)
+        }
+        indexedCount = newObjectCount
+    }
+
+    /** Revision-checked O(k) incremental tail removal for [SceneDocument] undo of tail strokes. */
+    fun onTailPopped(
+        previousRevision: Long,
+        newRevision: Long,
+        removed: List<CanvasObject>,
+        newObjectCount: Int,
+    ) {
+        if (indexedRevision != previousRevision) return
+        onTailPopped(removed, newObjectCount)
+        if (indexedRevision == previousRevision) {
+            indexedRevision = newRevision
+        }
     }
 
     fun ensureBuilt(revision: Long, objects: List<CanvasObject>) {
@@ -98,12 +137,15 @@ class SpatialIndex(
         }
 
         var matchCount = 0
-        var matches = IntArray(64)
+        var matches = matchScratch
         fun visit(idx: Int) {
             if (idx < 0 || idx >= n || seenStamp[idx] == gen) return
             seenStamp[idx] = gen
             if (objects[idx].bounds.intersects(area)) {
-                if (matchCount >= matches.size) matches = matches.copyOf(matches.size * 2)
+                if (matchCount >= matches.size) {
+                    matches = matches.copyOf(matches.size * 2)
+                    matchScratch = matches
+                }
                 matches[matchCount++] = idx
             }
         }
@@ -141,6 +183,38 @@ class SpatialIndex(
                 val key = packKey(cx, cy)
                 val bucket = cells[key] ?: ArrayList<Int>(8).also { cells[key] = it }
                 bucket.add(idx)
+            }
+        }
+    }
+
+    private fun removeIndex(idx: Int, b: WorldBounds) {
+        val cx0 = cellCoord(b.left)
+        val cx1 = cellCoord(b.right)
+        val cy0 = cellCoord(b.top)
+        val cy1 = cellCoord(b.bottom)
+        val spanX = cx1 - cx0 + 1L
+        val spanY = cy1 - cy0 + 1L
+        if (spanX <= 0L || spanY <= 0L || spanX > MAX_CELLS_PER_OBJECT || spanY > MAX_CELLS_PER_OBJECT ||
+            spanX * spanY > MAX_CELLS_PER_OBJECT
+        ) {
+            removeFromEnd(oversized, idx)
+            return
+        }
+        for (cy in cy0..cy1) {
+            for (cx in cx0..cx1) {
+                val key = packKey(cx, cy)
+                val bucket = cells[key] ?: continue
+                removeFromEnd(bucket, idx)
+                if (bucket.isEmpty()) cells.remove(key)
+            }
+        }
+    }
+
+    private fun removeFromEnd(list: ArrayList<Int>, value: Int) {
+        for (i in list.lastIndex downTo 0) {
+            if (list[i] == value) {
+                list.removeAt(i)
+                return
             }
         }
     }

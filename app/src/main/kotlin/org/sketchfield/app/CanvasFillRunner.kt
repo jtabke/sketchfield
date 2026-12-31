@@ -104,38 +104,39 @@ internal class CanvasFillRunner {
             for ((sxW, syW) in seeds) {
                 val csx = floor(coarseCam.screenX(sxW, syW).toDouble()).toInt()
                 val csy = floor(coarseCam.screenY(sxW, syW).toDouble()).toInt()
-                when (val coarse = FloodFill.fill(coarseBlocked, coarseWin.width, coarseWin.height, csx, csy, bleedPx = 0)) {
-                    is FloodFill.Result.Filled -> {
-                        val key = regionKey(coarse)
-                        if (!seenKeys.add(key)) continue
-                        val coarseBounds = resultWorldBounds(coarseCam, coarse)
-                        val fineWin = FloodFill.planFineWindow(coarseBounds, coarseWin.scale, camera.scale, maxDim = fineMaxDim)
-                        val fineResult = runFinePass(fineWin, sxW, syW, snapshot, docIdentity, renderer, searchNeighborhood = true)
-                        if (fineResult != null) {
-                            results.add(fineResult)
-                        } else {
-                            // Graceful fallback if fine resolution exposed a microscopic hairline gap.
-                            val fallback = FloodFill.fill(coarseBlocked, coarseWin.width, coarseWin.height, csx, csy, bleedPx = 1)
-                            if (fallback is FloodFill.Result.Filled) {
-                                results.add(resultWorldBounds(coarseCam, fallback) to fallback.mask)
-                            }
+                if (isBlockedOrOut(coarseBlocked, coarseWin.width, coarseWin.height, csx, csy)) {
+                    // Recover tiny/narrow enclosed shapes that collapsed under coarse stroke minimums.
+                    val localWin = FloodFill.planLocalSeedWindow(sxW, syW, vis, camera.scale)
+                    val localResult = runFinePass(localWin, sxW, syW, snapshot, docIdentity, renderer, searchNeighborhood = false)
+                    if (localResult != null) {
+                        val b = localResult.first
+                        val localKey = (b.left.toInt().toLong() shl 48) xor
+                            (b.top.toInt().toLong() shl 32) xor
+                            (b.right.toInt().toLong() shl 16) xor
+                            b.bottom.toInt().toLong()
+                        if (seenKeys.add(localKey)) {
+                            results.add(localResult)
                         }
                     }
-                    FloodFill.Result.Unenclosed -> anyUnenclosed = true
-                    FloodFill.Result.BlockedSeed -> {
-                        // Recover tiny/narrow enclosed shapes that collapsed under coarse stroke minimums.
-                        val localWin = FloodFill.planLocalSeedWindow(sxW, syW, vis, camera.scale)
-                        val localResult = runFinePass(localWin, sxW, syW, snapshot, docIdentity, renderer, searchNeighborhood = false)
-                        if (localResult != null) {
-                            val b = localResult.first
-                            val localKey = (b.left.toInt().toLong() shl 48) xor
-                                (b.top.toInt().toLong() shl 32) xor
-                                (b.right.toInt().toLong() shl 16) xor
-                                b.bottom.toInt().toLong()
-                            if (seenKeys.add(localKey)) {
-                                results.add(localResult)
-                            }
-                        }
+                    continue
+                }
+                val coarse = FloodFill.fillBounds(coarseWin.width, coarseWin.height, csx, csy, coarseBlocked)
+                if (coarse == null) {
+                    anyUnenclosed = true
+                    continue
+                }
+                val key = boundsKey(coarse)
+                if (!seenKeys.add(key)) continue
+                val coarseBounds = boundsWorldBounds(coarseCam, coarse.minX, coarse.minY, coarse.width, coarse.height)
+                val fineWin = FloodFill.planFineWindow(coarseBounds, coarseWin.scale, camera.scale, maxDim = fineMaxDim)
+                val fineResult = runFinePass(fineWin, sxW, syW, snapshot, docIdentity, renderer, searchNeighborhood = true)
+                if (fineResult != null) {
+                    results.add(fineResult)
+                } else {
+                    // Graceful fallback if fine resolution exposed a microscopic hairline gap.
+                    val fallback = FloodFill.fill(coarseBlocked, coarseWin.width, coarseWin.height, csx, csy, bleedPx = 1)
+                    if (fallback is FloodFill.Result.Filled) {
+                        results.add(resultWorldBounds(coarseCam, fallback) to fallback.mask)
                     }
                 }
             }
@@ -214,14 +215,17 @@ internal class CanvasFillRunner {
             return blocked
         }
 
-        private fun resultWorldBounds(cam: Camera, res: FloodFill.Result.Filled): WorldBounds = WorldBounds(
-            cam.worldX(res.minX.toDouble(), res.minY.toDouble()),
-            cam.worldY(res.minX.toDouble(), res.minY.toDouble()),
-            cam.worldX((res.minX + res.width).toDouble(), (res.minY + res.height).toDouble()),
-            cam.worldY((res.minX + res.width).toDouble(), (res.minY + res.height).toDouble()),
+        private fun boundsWorldBounds(cam: Camera, minX: Int, minY: Int, width: Int, height: Int): WorldBounds = WorldBounds(
+            cam.worldX(minX.toDouble(), minY.toDouble()),
+            cam.worldY(minX.toDouble(), minY.toDouble()),
+            cam.worldX((minX + width).toDouble(), (minY + height).toDouble()),
+            cam.worldY((minX + width).toDouble(), (minY + height).toDouble()),
         )
 
-        private fun regionKey(res: FloodFill.Result.Filled): Long =
+        private fun resultWorldBounds(cam: Camera, res: FloodFill.Result.Filled): WorldBounds =
+            boundsWorldBounds(cam, res.minX, res.minY, res.width, res.height)
+
+        private fun boundsKey(res: FloodFill.FloodBounds): Long =
             (res.minX.toLong() shl 32) xor
                 (res.minY.toLong() shl 16) xor
                 (res.width.toLong() shl 8) xor

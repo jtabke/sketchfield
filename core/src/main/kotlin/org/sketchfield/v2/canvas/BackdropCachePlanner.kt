@@ -102,7 +102,7 @@ class BackdropCachePlanner {
         hidden: Set<Long>,
         backingReady: Boolean,
     ): BackdropPlan {
-        val useBitmap = document.objects.any { it is FillObject }
+        val useBitmap = document.hasFills
         val viewport = ViewportKey(
             docHash = docHash,
             width = viewW,

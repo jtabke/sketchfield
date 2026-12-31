@@ -373,7 +373,7 @@ class SketchCanvasView(
         }
 
         val pointerAction = pointerActionFrom(action)
-        val pointers = if (pointerAction != null) extractPointers(event) else emptyList()
+        val pointers = if (pointerAction != null && stylusController.isIdle) extractPointers(event) else emptyList()
 
         // 1. Floating Ruler handle & 1-tap close (fingers or tap on ×)
         val allowGuideGrab = stylusController.isIdle &&
@@ -696,10 +696,18 @@ class SketchCanvasView(
         val dragDx = drag?.dx ?: 0.0
         val dragDy = drag?.dy ?: 0.0
 
-        // 1. Dragged selection preview
+        // 1. Dragged selection preview (GPU Canvas translate + strokeCache hit, zero sample cloning)
         if (drag != null && selectedIds.isNotEmpty()) {
-            for (obj in document.objects) {
-                if (obj.id in selectedIds) renderer.drawObject(canvas, obj.translated(dragDx, dragDy), camera, toolState.paperTone)
+            val screenDx = camera.screenX(dragDx, dragDy) - camera.screenX(0.0, 0.0)
+            val screenDy = camera.screenY(dragDx, dragDy) - camera.screenY(0.0, 0.0)
+            canvas.save()
+            canvas.translate(screenDx, screenDy)
+            try {
+                for (obj in document.objects) {
+                    if (obj.id in selectedIds) renderer.drawCommittedObject(canvas, obj, camera, toolState.paperTone)
+                }
+            } finally {
+                canvas.restore()
             }
         }
 

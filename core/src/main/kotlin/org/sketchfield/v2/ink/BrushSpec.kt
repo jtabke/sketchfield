@@ -111,7 +111,7 @@ enum class ProductBrush(
             blendKind = BlendKind.MULTIPLY_BUILDUP,
             baseAlpha = 84,
             booxLiveWidthMult = 1.00f,
-            booxLiveTintWhite = 0f,
+            booxLiveTintWhite = 0.62f,
         ),
         defaultScale = 1.0f,
         pressureSensitive = false,
@@ -173,11 +173,12 @@ enum class ProductBrush(
 
     /**
      * True when this brush + color runs on BOOX ~15 ms zero-flash hardware raw ink.
-     * - Pencil, Fineliner, Contour, Marker (STROKE_STYLE_MARKER), and Brush run on BOOX TouchHelper
-     *   for ~15 ms pen-to-glass latency; White highlights stay on the GPU View.
+     * - Pencil, Fineliner, Contour, and Brush run on BOOX TouchHelper with zero lift flash.
+     * - Marker (Copic translucent MULTIPLY buildup) and White highlights render on the GPU View
+     *   with BOOX BSR ANIMATION_X so washes stay translucent and darken naturally while drawing.
      */
     fun supportsHardwareRawInk(color: PaletteColor): Boolean =
-        color != PaletteColor.WHITE
+        this != MARKER && color != PaletteColor.WHITE
 
     companion object {
         const val MIN_WORLD_SCALE = 0.01f

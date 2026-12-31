@@ -48,12 +48,6 @@ class BrushParityGuardTest {
 
     @Test fun booxLiveTintMatchesRerenderedDensityForAllBrushes() {
         for (brush in ProductBrush.entries) {
-            if (brush.profile.blendKind == BlendKind.MULTIPLY_BUILDUP) {
-                // BOOX TouchHelper.STROKE_STYLE_MARKER applies native firmware highlighter
-                // translucency directly to the selected RGB; tinting toward white double-washes.
-                assertEquals(0f, brush.profile.booxLiveTintWhite, 0.001f)
-                continue
-            }
             val booxEffectiveDensity = 1f - brush.profile.booxLiveTintWhite
             val rerenderDensity = when (brush.profile.blendKind) {
                 BlendKind.OPAQUE -> 1.0f

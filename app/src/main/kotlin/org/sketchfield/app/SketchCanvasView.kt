@@ -602,11 +602,10 @@ class SketchCanvasView(
         }
     }
 
-    private fun scheduleInteractiveRedraw(bounds: WorldBounds?) {
-        val fastCursor = stylusController.gesture is StylusGesture.EraserSweep &&
-            stylusController.eraserTool.pendingRemovedIds.isEmpty()
-        renderPipeline.scheduleInteractiveRedraw(bounds, camera, width, height, fastCursorOnly = fastCursor)
-    }
+    private fun scheduleInteractiveRedraw(bounds: WorldBounds?) = renderPipeline.scheduleInteractiveRedraw(
+        bounds, camera, width, height,
+        fastCursorOnly = stylusController.gesture is StylusGesture.FreehandDraw && !symmetry.active,
+    )
 
     private fun buildInputPoint(
         rawSx: Double, rawSy: Double, timeMs: Long, rawPressure: Float, rawTilt: Float,
@@ -764,26 +763,14 @@ class SketchCanvasView(
             }
         }
 
-        // 4. Live Partial Eraser surviving sub-strokes + eraser cursor ring
+        // 4. Live Partial Eraser surviving sub-strokes (no moving cursor ring on E Ink — avoids
+        //    microcapsule flashing/trailing; 1:1 size preview lives cleanly in the Eraser popover)
         if (stylusController.eraserTool.active) {
             for (piece in stylusController.eraserTool.partialPreviewStrokes) {
                 renderer.drawStroke(
                     canvas, piece.samples, piece.brush, piece.color, piece.widthScale,
                     camera, toolState.paperTone, fastLivePreview = true,
                 )
-            }
-            stylusController.eraserTool.activeCursorWorld?.let { (wx, wy, worldRadius) ->
-                val screenR = (worldRadius * camera.scale).toFloat().coerceAtLeast(4f)
-                // Gentle bounded 1-frame velocity lead so the eraser ring sits under the moving nib on E Ink.
-                val prev = stylusController.eraserTool.prevCursorWorld
-                val dx = if (prev != null) (wx - prev.first).coerceIn(-worldRadius, worldRadius) else 0.0
-                val dy = if (prev != null) (wy - prev.second).coerceIn(-worldRadius, worldRadius) else 0.0
-                val lx = wx + dx * 0.65
-                val ly = wy + dy * 0.65
-                eraserCursorPaint.strokeWidth = 1.5f * d
-                eraserCursorPaint.color = if (toolState.paperTone.invertBlackInk) 0xFFDDDDDD.toInt() else 0xFF333333.toInt()
-                val pts = if (symmetry.active) symmetry.mirrorPoints(lx, ly) else listOf(lx to ly)
-                for ((mx, my) in pts) canvas.drawCircle(camera.screenX(mx, my), camera.screenY(mx, my), screenR, eraserCursorPaint)
             }
         }
 

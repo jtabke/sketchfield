@@ -64,7 +64,9 @@ internal class CanvasRenderPipeline(
     private val planner = BackdropCachePlanner()
     private val sceneNode = RenderNode("committedScene")
     private var sceneBitmap: Bitmap? = null
+    private var sceneCanvas: Canvas? = null
     private var fillBackdropBitmap: Bitmap? = null
+    private var fillBackdropCanvas: Canvas? = null
     private val navNode = RenderNode("navBackdrop")
     private var navBitmap: Bitmap? = null
     private var navBackdrop: NavBackdrop = NavBackdrop.Empty
@@ -89,18 +91,26 @@ internal class CanvasRenderPipeline(
         paceState = PaceState.IDLE
     }
 
-    fun release() {
-        cancelScheduledRedraw()
-        planner.reset()
-        sceneNode.discardDisplayList()
-        sceneBitmap?.recycle()
-        sceneBitmap = null
-        fillBackdropBitmap?.recycle()
-        fillBackdropBitmap = null
+    fun trimMemory(dropScene: Boolean = false) {
         navNode.discardDisplayList()
         navBitmap?.recycle()
         navBitmap = null
         navBackdrop = NavBackdrop.Empty
+        if (dropScene) {
+            planner.reset()
+            sceneNode.discardDisplayList()
+            sceneBitmap?.recycle()
+            sceneBitmap = null
+            sceneCanvas = null
+            fillBackdropBitmap?.recycle()
+            fillBackdropBitmap = null
+            fillBackdropCanvas = null
+        }
+    }
+
+    fun release() {
+        cancelScheduledRedraw()
+        trimMemory(dropScene = true)
     }
 
     fun requestRedraw(bounds: WorldBounds?, camera: Camera, viewW: Int, viewH: Int) {
@@ -295,8 +305,8 @@ internal class CanvasRenderPipeline(
         return when (plan) {
             is BackdropCachePlanner.BackdropPlan.Reuse -> plan.usesBitmap
             BackdropCachePlanner.BackdropPlan.RecordVectorNode -> {
-                sceneBitmap?.recycle(); sceneBitmap = null
-                fillBackdropBitmap?.recycle(); fillBackdropBitmap = null
+                sceneBitmap?.recycle(); sceneBitmap = null; sceneCanvas = null
+                fillBackdropBitmap?.recycle(); fillBackdropBitmap = null; fillBackdropCanvas = null
                 sceneNode.setPosition(0, 0, viewW, viewH)
                 sceneNode.setUseCompositingLayer(viewW <= 4096 && viewH <= 4096, null)
                 val rec = sceneNode.beginRecording(viewW, viewH)
@@ -309,8 +319,7 @@ internal class CanvasRenderPipeline(
             }
             is BackdropCachePlanner.BackdropPlan.AppendTopStrokes -> {
                 sceneNode.discardDisplayList()
-                val bmp = obtainBitmap(sceneBitmap, viewW, viewH).also { sceneBitmap = it }
-                val rec = Canvas(bmp)
+                val rec = obtainSceneCanvas(viewW, viewH)
                 val objs = document.objects
                 for (idx in plan.startIndex until plan.endIndexExclusive) {
                     renderer.drawCommittedObject(rec, objs[idx], camera, paperTone)
@@ -319,9 +328,9 @@ internal class CanvasRenderPipeline(
             }
             is BackdropCachePlanner.BackdropPlan.CompositeLowerAndTop -> {
                 sceneNode.discardDisplayList()
-                val fillBmp = obtainBitmap(fillBackdropBitmap, viewW, viewH).also { fillBackdropBitmap = it }
+                val (fillBmp, fillCanvas) = obtainFillBackdropCanvas(viewW, viewH)
                 if (plan.updateLowerBackdrop) {
-                    drawClippedOrFull(Canvas(fillBmp), plan.lowerClipWorld, camera, viewW, viewH) { c, clipWorld ->
+                    drawClippedOrFull(fillCanvas, plan.lowerClipWorld, camera, viewW, viewH) { c, clipWorld ->
                         renderer.drawScene(
                             c, camera, viewW, viewH, document, paperTone, paperPattern, hidden,
                             clipWorldBounds = clipWorld,
@@ -329,8 +338,8 @@ internal class CanvasRenderPipeline(
                         )
                     }
                 }
-                val bmp = obtainBitmap(sceneBitmap, viewW, viewH).also { sceneBitmap = it }
-                drawClippedOrFull(Canvas(bmp), plan.topClipWorld, camera, viewW, viewH) { c, clipWorld ->
+                val sceneC = obtainSceneCanvas(viewW, viewH)
+                drawClippedOrFull(sceneC, plan.topClipWorld, camera, viewW, viewH) { c, clipWorld ->
                     c.drawBitmap(fillBmp, 0f, 0f, null)
                     renderer.drawScene(
                         c, camera, viewW, viewH, document, paperTone, paperPattern, hidden,
@@ -342,8 +351,8 @@ internal class CanvasRenderPipeline(
             }
             is BackdropCachePlanner.BackdropPlan.RedrawBitmap -> {
                 sceneNode.discardDisplayList()
-                val bmp = obtainBitmap(sceneBitmap, viewW, viewH).also { sceneBitmap = it }
-                drawClippedOrFull(Canvas(bmp), plan.clipWorld, camera, viewW, viewH) { c, clipWorld ->
+                val sceneC = obtainSceneCanvas(viewW, viewH)
+                drawClippedOrFull(sceneC, plan.clipWorld, camera, viewW, viewH) { c, clipWorld ->
                     renderer.drawScene(
                         c, camera, viewW, viewH, document, paperTone, paperPattern, hidden,
                         clipWorldBounds = clipWorld,
@@ -375,6 +384,24 @@ internal class CanvasRenderPipeline(
         } finally {
             canvas.restore()
         }
+    }
+
+    private fun obtainSceneCanvas(w: Int, h: Int): Canvas {
+        val prev = sceneBitmap
+        val bmp = obtainBitmap(prev, w, h)
+        sceneBitmap = bmp
+        val existing = sceneCanvas
+        if (bmp === prev && existing != null) return existing
+        return Canvas(bmp).also { sceneCanvas = it }
+    }
+
+    private fun obtainFillBackdropCanvas(w: Int, h: Int): Pair<Bitmap, Canvas> {
+        val prev = fillBackdropBitmap
+        val bmp = obtainBitmap(prev, w, h)
+        fillBackdropBitmap = bmp
+        val existing = fillBackdropCanvas
+        val canvas = if (bmp === prev && existing != null) existing else Canvas(bmp).also { fillBackdropCanvas = it }
+        return bmp to canvas
     }
 
     private fun obtainBitmap(existing: Bitmap?, w: Int, h: Int): Bitmap {

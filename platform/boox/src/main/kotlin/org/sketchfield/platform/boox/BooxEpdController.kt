@@ -23,10 +23,12 @@ internal class BooxEpdController(private val isAvailable: () -> Boolean) {
     }
 
     private var epdMode: EpdMode = EpdMode.Normal
+    private var appFastScopeActive = false
     private val fastChromeViews = WeakHashMap<View, Boolean>()
     private var fastNavTarget: View? = null
     private var fastWysiwygTarget: View? = null
     private var idleSettleHost: View? = null
+    private var idlePowerSaveHost: View? = null
     private var pendingSettleRect: Rect? = null
 
     private val idleSettleRunnable = Runnable {
@@ -37,22 +39,44 @@ internal class BooxEpdController(private val isAvailable: () -> Boolean) {
         if (host == null || rect == null || rect.isEmpty) return@Runnable
         if (!isAvailable() || epdMode !is EpdMode.Normal || !host.isAttachedToWindow) return@Runnable
         postHandwritingRepaintAndRestoreFast(host, rect)
+        scheduleIdlePowerSave(host)
+    }
+
+    private val idlePowerSaveRunnable = Runnable {
+        val host = idlePowerSaveHost
+        idlePowerSaveHost = null
+        if (host == null || !isAvailable() || epdMode !is EpdMode.Normal || !host.isAttachedToWindow) {
+            return@Runnable
+        }
+        if (appFastScopeActive) {
+            appFastScopeActive = false
+            runCatching { EpdController.clearAppScopeUpdate(false) }
+        }
+    }
+
+    private fun ensureFastAppScope() {
+        if (!isAvailable() || appFastScopeActive) return
+        appFastScopeActive = true
+        runCatching { EpdController.setAppScopeRefreshMode(UpdateOption.FAST_QUALITY) }
     }
 
     fun onAppResumed(resumed: Boolean, host: View?) {
         if (!resumed) {
             cancelIdleSettle()
+            cancelIdlePowerSave()
             exitFastWysiwyg(host)
             exitFastNav(clear = false, target = host)
             // Always restore BOOX app-scope EPD state on pause so we never leak into other apps.
+            appFastScopeActive = false
             if (isAvailable()) runCatching { EpdController.clearAppScopeUpdate(false) }
         } else {
             // Official BOOX app-scope BSR balanced-fast mode so UI chrome, popovers, and sliders
             // feel as snappy as BOOX Notes instead of defaulting to ~300 ms Regal.
             if (isAvailable()) {
-                runCatching { EpdController.setAppScopeRefreshMode(UpdateOption.FAST_QUALITY) }
+                ensureFastAppScope()
                 if (host != null) {
                     configureFastUiChrome(host)
+                    scheduleIdlePowerSave(host)
                 }
             }
         }
@@ -61,6 +85,7 @@ internal class BooxEpdController(private val isAvailable: () -> Boolean) {
     fun enterFastNav(target: View? = null) {
         if (!isAvailable()) return
         cancelIdleSettle()
+        ensureFastAppScope()
         exitFastWysiwyg(target)
         if (epdMode !is EpdMode.FastNavigation) {
             epdMode = EpdMode.FastNavigation
@@ -85,6 +110,7 @@ internal class BooxEpdController(private val isAvailable: () -> Boolean) {
         // BOOX exitAnimationUpdate resets the EPD waveform back to ~300 ms Regal; restore
         // app-scope FAST_QUALITY and view ANIMATION_QUALITY immediately so subsequent strokes stay ~6 ms!
         if (isAvailable()) {
+            appFastScopeActive = true
             runCatching { EpdController.setAppScopeRefreshMode(UpdateOption.FAST_QUALITY) }
             if (view != null) {
                 runCatching { EpdController.setViewDefaultUpdateMode(view, UpdateMode.ANIMATION_QUALITY) }
@@ -97,6 +123,7 @@ internal class BooxEpdController(private val isAvailable: () -> Boolean) {
         if (!isAvailable() || epdMode is EpdMode.FastNavigation) return
         if (active) {
             cancelIdleSettle()
+            ensureFastAppScope()
             epdMode = EpdMode.FastWysiwyg
             if (target != null) {
                 fastWysiwygTarget = target
@@ -125,6 +152,7 @@ internal class BooxEpdController(private val isAvailable: () -> Boolean) {
             if (view != null) {
                 runCatching { EpdController.setViewDefaultUpdateMode(view, UpdateMode.ANIMATION_QUALITY) }
             }
+            appFastScopeActive = true
             runCatching { EpdController.setAppScopeRefreshMode(UpdateOption.FAST_QUALITY) }
         }
     }
@@ -133,6 +161,18 @@ internal class BooxEpdController(private val isAvailable: () -> Boolean) {
         idleSettleHost?.removeCallbacks(idleSettleRunnable)
         idleSettleHost = null
         pendingSettleRect = null
+        cancelIdlePowerSave()
+    }
+
+    private fun scheduleIdlePowerSave(host: View) {
+        cancelIdlePowerSave()
+        idlePowerSaveHost = host
+        host.postDelayed(idlePowerSaveRunnable, IDLE_POWER_SAVE_MS)
+    }
+
+    private fun cancelIdlePowerSave() {
+        idlePowerSaveHost?.removeCallbacks(idlePowerSaveRunnable)
+        idlePowerSaveHost = null
     }
 
     private fun scheduleIdleSettle(host: View, rect: Rect) {
@@ -168,17 +208,20 @@ internal class BooxEpdController(private val isAvailable: () -> Boolean) {
         when (signal) {
             FastInkBridge.FrameSignal.Idle -> Unit
             FastInkBridge.FrameSignal.SettleFullScreen -> {
+                ensureFastAppScope()
                 scheduleIdleSettle(host, Rect(0, 0, host.width, host.height))
             }
             FastInkBridge.FrameSignal.InteractiveFullScreen,
             is FastInkBridge.FrameSignal.InteractiveRegion,
             -> {
                 cancelIdleSettle()
+                ensureFastAppScope()
                 // The canvas View already runs on fast BSR UpdateMode.ANIMATION_QUALITY (set on bind);
                 // avoid redundant per-frame regional refresh IPC inside onDraw().
             }
             is FastInkBridge.FrameSignal.CommitRegion -> {
                 if (!signal.rect.isEmpty) {
+                    ensureFastAppScope()
                     scheduleIdleSettle(host, Rect(signal.rect))
                 }
             }
@@ -217,15 +260,18 @@ internal class BooxEpdController(private val isAvailable: () -> Boolean) {
 
     fun release(host: View?) {
         cancelIdleSettle()
+        cancelIdlePowerSave()
         fastChromeViews.clear()
         exitFastWysiwyg(host)
         exitFastNav(clear = false, target = host)
         fastNavTarget = null
         fastWysiwygTarget = null
+        appFastScopeActive = false
         if (isAvailable()) runCatching { EpdController.clearAppScopeUpdate(false) }
     }
 
     companion object {
         internal const val IDLE_SETTLE_DELAY_MS = 1400L
+        internal const val IDLE_POWER_SAVE_MS = 12_000L
     }
 }

@@ -54,7 +54,11 @@ internal class CanvasFillRunner {
         runCatching {
             worker.execute {
                 if (generation.get() != reqGen) return@execute
-                val outcome = execute(wx, wy, viewW, viewH, camSnap, snapshot, docIdentity, workerRenderer, symSnap)
+                val outcome = try {
+                    execute(wx, wy, viewW, viewH, camSnap, snapshot, docIdentity, workerRenderer, symSnap)
+                } finally {
+                    runCatching { workerRenderer.clearGeometryCache() }
+                }
                 if (generation.get() != reqGen) return@execute
                 onResult(outcome)
             }

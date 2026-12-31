@@ -478,7 +478,12 @@ class StylusToolController {
                 val snapped = preSnappedSamples
                     ?: if (shapeRecognition) ShapeRecognizer.recognizeHoldSnap(raw, camera.scale) else null
                 val finalSamples = snapped
-                    ?: if (toolState.smoothing > 0.01f && raw.size >= 4) raw.smoothed(toolState.smoothing) else raw
+                    ?: (if (toolState.smoothing > 0.01f && raw.size >= 4) raw.smoothed(toolState.smoothing) else raw)
+                        .decimated(
+                            posEpsWorld = 0.35 / camera.scale.coerceAtLeast(0.05),
+                            checkPressure = b.pressureSensitive,
+                            checkTilt = b == ProductBrush.PENCIL,
+                        )
                 if (symmetry.active) {
                     document.addStrokeBatch(b, col, sc, symmetry.mirrorBatches(finalSamples))
                     StylusEffect(

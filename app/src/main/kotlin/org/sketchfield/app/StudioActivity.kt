@@ -299,6 +299,17 @@ class StudioActivity : Activity() {
         super.onPause()
     }
 
+    @Suppress("DEPRECATION")
+    override fun onTrimMemory(level: Int) {
+        super.onTrimMemory(level)
+        if (level >= TRIM_MEMORY_UI_HIDDEN) {
+            if (::canvasView.isInitialized) canvasView.trimMemory(hidden = true)
+            if (::directoryView.isInitialized) directoryView.clearThumbnailCache()
+        } else if (level >= TRIM_MEMORY_RUNNING_LOW) {
+            if (::canvasView.isInitialized) canvasView.trimMemory(hidden = false)
+        }
+    }
+
     @Deprecated("Deprecated in Java")
     override fun onBackPressed() {
         if (overlayHost.dismiss()) return

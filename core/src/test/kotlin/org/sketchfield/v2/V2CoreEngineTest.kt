@@ -238,4 +238,67 @@ class V2CoreEngineTest {
         assertTrue(doc.undo())
         assertEquals(0, doc.objects.size)
     }
+
+    @Test fun packedSamplesDecimatedCompressesRulerStrokesAndPreservesCornersAndPressureExtrema() {
+        // 200-point collinear ruler stroke with linear pressure compresses to 2 exact endpoints.
+        val rulerPts = (0 until 200).map { i ->
+            val t = i / 199.0
+            InputPoint(10.0 + 400.0 * t, 20.0 + 100.0 * t, 1000L + i * 4L, 0.2f + 0.5f * t.toFloat(), 0.3f)
+        }
+        val ruler = PackedSamples.from(rulerPts)
+        val rulerDec = ruler.decimated(posEpsWorld = 0.35, checkPressure = true, checkTilt = true)
+        assertEquals(2, rulerDec.size)
+        assertEquals(10.0, rulerDec.x(0), 1e-12)
+        assertEquals(20.0, rulerDec.y(0), 1e-12)
+        assertEquals(1000L, rulerDec.timeMs(0))
+        assertEquals(410.0, rulerDec.x(1), 1e-12)
+        assertEquals(120.0, rulerDec.y(1), 1e-12)
+        assertEquals(1000L + 199 * 4L, rulerDec.timeMs(1))
+
+        // Sharp 90-degree corner with 100 points per leg compresses to the 3 defining vertices.
+        val cornerPts = ArrayList<InputPoint>(199)
+        for (i in 0..99) {
+            cornerPts.add(InputPoint(i * 2.0, 0.0, i * 4L, 0.5f, 0f))
+        }
+        for (i in 1..99) {
+            cornerPts.add(InputPoint(198.0, i * 2.0, (99 + i) * 4L, 0.5f, 0f))
+        }
+        val cornerDec = PackedSamples.from(cornerPts).decimated(posEpsWorld = 0.35, checkPressure = true)
+        assertEquals(3, cornerDec.size)
+        assertEquals(0.0, cornerDec.x(0), 1e-12)
+        assertEquals(0.0, cornerDec.y(0), 1e-12)
+        assertEquals(198.0, cornerDec.x(1), 1e-12)
+        assertEquals(0.0, cornerDec.y(1), 1e-12)
+        assertEquals(198.0, cornerDec.x(2), 1e-12)
+        assertEquals(198.0, cornerDec.y(2), 1e-12)
+
+        // Collinear stroke with a sharp pressure peak in the middle preserves the peak when checkPressure=true,
+        // and collapses to 2 endpoints when checkPressure=false.
+        val pressPts = (0..100).map { i ->
+            val p = if (i <= 50) 0.1f + 0.8f * (i / 50f) else 0.9f - 0.8f * ((i - 50) / 50f)
+            InputPoint(i * 3.0, 0.0, i * 4L, p, 0f)
+        }
+        val pressSamples = PackedSamples.from(pressPts)
+        val withPressure = pressSamples.decimated(posEpsWorld = 0.35, pressureEps = 0.025f, checkPressure = true)
+        assertEquals(3, withPressure.size)
+        assertEquals(150.0, withPressure.x(1), 1e-12)
+        assertEquals(0.9f, withPressure.pressure(1), 1e-5f)
+        assertEquals(200L, withPressure.timeMs(1))
+        val withoutPressure = pressSamples.decimated(posEpsWorld = 0.35, checkPressure = false)
+        assertEquals(2, withoutPressure.size)
+
+        // Collinear stroke with a tilt spike preserves tilt when checkTilt=true.
+        val tiltPts = (0..40).map { i ->
+            val tilt = if (i <= 20) 0.1f + 0.9f * (i / 20f) else 1.0f - 0.9f * ((i - 20) / 20f)
+            InputPoint(i * 5.0, 0.0, i * 4L, 0.5f, tilt)
+        }
+        val tiltSamples = PackedSamples.from(tiltPts)
+        val withTilt = tiltSamples.decimated(posEpsWorld = 0.35, tiltEpsRad = 0.06f, checkPressure = false, checkTilt = true)
+        assertEquals(3, withTilt.size)
+        assertEquals(1.0f, withTilt.tiltRad(1), 1e-5f)
+
+        // No-allocation fast path when all points are kept or size <= 2.
+        assertTrue(withPressure.decimated(posEpsWorld = 0.35, checkPressure = true) === withPressure)
+        assertTrue(rulerDec.decimated(posEpsWorld = 0.35) === rulerDec)
+    }
 }

@@ -10,7 +10,7 @@ import org.sketchfield.platform.android.StrokeRenderer
 
 /**
  * Owns background persistence for the active notebook in [StudioActivity]:
- * - Debounced SQLite WAL autosaves (1.2 s idle)
+ * - Debounced SQLite WAL autosaves (3.5 s idle)
  * - FIFO-ordered synchronous flush on pause/switch
  * - Off-UI-thread atomic PNG thumbnail generation
  */
@@ -38,6 +38,7 @@ internal class NotebookSessionController(
     private var autosaveState: AutosaveState = AutosaveState.Clean
     @Volatile private var lastPersisted: PersistedState? = null
     @Volatile private var lastPersistedRevision: Long = -1L
+    @Volatile private var lastThumbnailState: PersistedState? = null
     private var dirtyDocIdentity: Int = 0
     private var queuedSave: PersistedState? = null
 
@@ -72,7 +73,7 @@ internal class NotebookSessionController(
     fun scheduleAutosave() {
         val id = currentNotebookId() ?: return
         dirtyDocIdentity = System.identityHashCode(canvasView.document)
-        // Coalesce rapid consecutive strokes into one background SQLite write after 1.2s pause.
+        // Coalesce rapid consecutive strokes into one background SQLite write after 3.5s pause.
         canvasView.removeCallbacks(autosaveRunnable)
         autosaveState = AutosaveState.Debouncing(id)
         canvasView.postDelayed(autosaveRunnable, AUTOSAVE_DEBOUNCE_MS)
@@ -123,9 +124,16 @@ internal class NotebookSessionController(
         val thumbFile = store.thumbnailFile(id)
         val doc = canvasView.document
         val docIdentity = System.identityHashCode(doc)
+        val thumbState = PersistedState(id, docIdentity, doc.revision)
+        if (lastThumbnailState == thumbState && thumbFile.exists()) return
         val snap = doc.snapshot()
         if (snap.objects.isEmpty()) {
-            saveExecutor.execute { runCatching { if (thumbFile.exists()) thumbFile.delete() } }
+            saveExecutor.execute {
+                runCatching {
+                    if (thumbFile.exists()) thumbFile.delete()
+                    if (lastThumbnailState?.notebookId == id) lastThumbnailState = null
+                }
+            }
             return
         }
         val camSnap = canvasView.camera.copy()
@@ -135,16 +143,20 @@ internal class NotebookSessionController(
         val paperPattern = canvasView.paperPattern
         saveExecutor.execute {
             runCatching {
-                val bmp = workerRenderer.renderSnapshotBitmap(
-                    snap = snap,
-                    camera = camSnap,
-                    viewW = viewW,
-                    viewH = viewH,
-                    paperTone = paperTone,
-                    paperPattern = paperPattern,
-                    maxDim = 360,
-                    docIdentity = docIdentity,
-                )
+                val bmp = try {
+                    workerRenderer.renderSnapshotBitmap(
+                        snap = snap,
+                        camera = camSnap,
+                        viewW = viewW,
+                        viewH = viewH,
+                        paperTone = paperTone,
+                        paperPattern = paperPattern,
+                        maxDim = 360,
+                        docIdentity = docIdentity,
+                    )
+                } finally {
+                    runCatching { workerRenderer.clearGeometryCache() }
+                }
                 try {
                     thumbFile.parentFile?.mkdirs()
                     val tmp = File(thumbFile.parentFile, "thumb.png.tmp")
@@ -155,6 +167,7 @@ internal class NotebookSessionController(
                         tmp.copyTo(thumbFile, overwrite = true)
                         tmp.delete()
                     }
+                    lastThumbnailState = thumbState
                 } finally {
                     bmp.recycle()
                 }
@@ -172,6 +185,6 @@ internal class NotebookSessionController(
     }
 
     companion object {
-        private const val AUTOSAVE_DEBOUNCE_MS = 1200L
+        private const val AUTOSAVE_DEBOUNCE_MS = 3500L
     }
 }

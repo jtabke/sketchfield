@@ -1,7 +1,6 @@
 package org.sketchfield.v2.tools
 
 import kotlin.math.sqrt
-import org.sketchfield.v2.ink.InputPoint
 import org.sketchfield.v2.ink.PackedSamples
 
 /**
@@ -28,16 +27,22 @@ object StrokeSplitter {
         if (n == 0 || radius <= 0.0) return null
         val r2 = radius * radius
 
+        val sxs = samples.xs
+        val sys = samples.ys
+        val sts = samples.times
+        val sps = samples.pressures
+        val stilts = samples.tilts
+
         if (n == 1) {
-            val dx = samples.x(0) - cx
-            val dy = samples.y(0) - cy
+            val dx = sxs[0] - cx
+            val dy = sys[0] - cy
             return if (dx * dx + dy * dy <= r2) emptyList() else null
         }
 
         // Fast AABB-free pass: check if any segment actually intersects the circle before allocating.
         var anyHit = false
         for (i in 0 until n - 1) {
-            if (segmentHitsCircle(samples.x(i), samples.y(i), samples.x(i + 1), samples.y(i + 1), cx, cy, r2)) {
+            if (segmentHitsCircle(sxs[i], sys[i], sxs[i + 1], sys[i + 1], cx, cy, r2)) {
                 anyHit = true
                 break
             }
@@ -45,40 +50,72 @@ object StrokeSplitter {
         if (!anyHit) return null
 
         val result = ArrayList<PackedSamples>(2)
-        var current = ArrayList<InputPoint>(n)
+        var cap = n + 4
+        var bxs = DoubleArray(cap)
+        var bys = DoubleArray(cap)
+        var bts = LongArray(cap)
+        var bps = FloatArray(cap)
+        var btilts = FloatArray(cap)
+        var count = 0
 
         fun flushCurrent() {
-            if (current.size >= 2) {
+            if (count >= 2) {
                 var len = 0.0
-                for (k in 0 until current.size - 1) {
-                    val sdx = current[k + 1].x - current[k].x
-                    val sdy = current[k + 1].y - current[k].y
+                for (k in 0 until count - 1) {
+                    val sdx = bxs[k + 1] - bxs[k]
+                    val sdy = bys[k + 1] - bys[k]
                     len += sqrt(sdx * sdx + sdy * sdy)
                     if (len >= MIN_SURVIVOR_LEN) break
                 }
                 if (len >= MIN_SURVIVOR_LEN) {
-                    result.add(PackedSamples.from(current))
+                    result.add(
+                        PackedSamples(
+                            xs = bxs.copyOf(count),
+                            ys = bys.copyOf(count),
+                            times = bts.copyOf(count),
+                            pressures = bps.copyOf(count),
+                            tilts = btilts.copyOf(count),
+                        ),
+                    )
                 }
             }
-            current = ArrayList()
+            count = 0
         }
 
-        fun pointAt(i: Int): InputPoint = InputPoint(
-            x = samples.x(i),
-            y = samples.y(i),
-            timeMs = samples.timeMs(i),
-            pressure = samples.pressure(i),
-            tiltRad = samples.tiltRad(i),
-        )
+        fun appendRaw(x: Double, y: Double, timeMs: Long, pressure: Float, tiltRad: Float) {
+            if (count > 0) {
+                val pdx = x - bxs[count - 1]
+                val pdy = y - bys[count - 1]
+                if (pdx * pdx + pdy * pdy < 1e-8) return
+            }
+            if (count == cap) {
+                cap *= 2
+                bxs = bxs.copyOf(cap)
+                bys = bys.copyOf(cap)
+                bts = bts.copyOf(cap)
+                bps = bps.copyOf(cap)
+                btilts = btilts.copyOf(cap)
+            }
+            bxs[count] = x
+            bys[count] = y
+            bts[count] = timeMs
+            bps[count] = pressure
+            btilts[count] = tiltRad
+            count++
+        }
 
-        fun lerpPoint(i: Int, t: Double): InputPoint {
-            val x0 = samples.x(i); val y0 = samples.y(i)
-            val x1 = samples.x(i + 1); val y1 = samples.y(i + 1)
-            val t0 = samples.timeMs(i); val t1 = samples.timeMs(i + 1)
-            val p0 = samples.pressure(i); val p1 = samples.pressure(i + 1)
-            val tl0 = samples.tiltRad(i); val tl1 = samples.tiltRad(i + 1)
+        fun appendSample(i: Int) {
+            appendRaw(sxs[i], sys[i], sts[i], sps[i], stilts[i])
+        }
+
+        fun appendLerp(i: Int, t: Double) {
+            val x0 = sxs[i]; val y0 = sys[i]
+            val x1 = sxs[i + 1]; val y1 = sys[i + 1]
+            val t0 = sts[i]; val t1 = sts[i + 1]
+            val p0 = sps[i]; val p1 = sps[i + 1]
+            val tl0 = stilts[i]; val tl1 = stilts[i + 1]
             val tf = t.toFloat()
-            return InputPoint(
+            appendRaw(
                 x = x0 + (x1 - x0) * t,
                 y = y0 + (y1 - y0) * t,
                 timeMs = t0 + ((t1 - t0) * t).toLong(),
@@ -87,19 +124,9 @@ object StrokeSplitter {
             )
         }
 
-        fun appendPoint(pt: InputPoint) {
-            val last = current.lastOrNull()
-            if (last != null) {
-                val pdx = pt.x - last.x
-                val pdy = pt.y - last.y
-                if (pdx * pdx + pdy * pdy < 1e-8) return
-            }
-            current.add(pt)
-        }
-
         for (i in 0 until n - 1) {
-            val x0 = samples.x(i); val y0 = samples.y(i)
-            val x1 = samples.x(i + 1); val y1 = samples.y(i + 1)
+            val x0 = sxs[i]; val y0 = sys[i]
+            val x1 = sxs[i + 1]; val y1 = sys[i + 1]
             val dx = x1 - x0; val dy = y1 - y0
             val fx = x0 - cx; val fy = y0 - cy
             val a = dx * dx + dy * dy
@@ -108,7 +135,7 @@ object StrokeSplitter {
                 if (fx * fx + fy * fy <= r2) {
                     flushCurrent()
                 } else {
-                    appendPoint(pointAt(i))
+                    appendSample(i)
                 }
                 continue
             }
@@ -118,8 +145,8 @@ object StrokeSplitter {
             val disc = b * b - 4.0 * a * c
             if (disc <= 0.0) {
                 // Segment lies strictly outside circle.
-                appendPoint(pointAt(i))
-                appendPoint(pointAt(i + 1))
+                appendSample(i)
+                appendSample(i + 1)
                 continue
             }
 
@@ -131,8 +158,8 @@ object StrokeSplitter {
             when {
                 tExit <= 0.0 || tEnter >= 1.0 -> {
                     // Intersection is outside [0, 1]; entire segment survives.
-                    appendPoint(pointAt(i))
-                    appendPoint(pointAt(i + 1))
+                    appendSample(i)
+                    appendSample(i + 1)
                 }
                 tEnter <= 0.0 && tExit >= 1.0 -> {
                     // Entire segment is inside the eraser circle.
@@ -140,23 +167,23 @@ object StrokeSplitter {
                 }
                 tEnter > 0.0 && tExit >= 1.0 -> {
                     // Enters circle at tEnter and ends inside.
-                    appendPoint(pointAt(i))
-                    appendPoint(lerpPoint(i, tEnter))
+                    appendSample(i)
+                    appendLerp(i, tEnter)
                     flushCurrent()
                 }
                 tEnter <= 0.0 && tExit < 1.0 -> {
                     // Starts inside circle and exits at tExit.
                     flushCurrent()
-                    appendPoint(lerpPoint(i, tExit))
-                    appendPoint(pointAt(i + 1))
+                    appendLerp(i, tExit)
+                    appendSample(i + 1)
                 }
                 else -> {
                     // Passes completely through circle (0 < tEnter < tExit < 1): split into two pieces.
-                    appendPoint(pointAt(i))
-                    appendPoint(lerpPoint(i, tEnter))
+                    appendSample(i)
+                    appendLerp(i, tEnter)
                     flushCurrent()
-                    appendPoint(lerpPoint(i, tExit))
-                    appendPoint(pointAt(i + 1))
+                    appendLerp(i, tExit)
+                    appendSample(i + 1)
                 }
             }
         }

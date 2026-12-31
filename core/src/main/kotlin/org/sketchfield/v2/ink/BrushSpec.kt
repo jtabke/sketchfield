@@ -1,8 +1,10 @@
 package org.sketchfield.v2.ink
 
 import java.nio.ByteBuffer
+import kotlin.math.abs
 import kotlin.math.hypot
 import kotlin.math.pow
+import kotlin.math.sqrt
 
 /** Rendering blend pipeline shared across the brush engine. */
 enum class BlendKind { OPAQUE, GRAPHITE_GRAIN, MULTIPLY_BUILDUP }
@@ -474,6 +476,130 @@ class PackedSamples(
             val ty = cy; cy = ny; ny = ty
         }
         return PackedSamples(cx, cy, times.copyOf(), pressures.copyOf(), tilts.copyOf())
+    }
+
+    /**
+     * Iterative stack-based Douglas-Peucker decimation preserving sharp corners,
+     * pressure dynamics, tilt dynamics, exact endpoints, and exact timestamps.
+     * Returns `this` without allocating when `size <= 2`, `posEpsWorld <= 0.0`,
+     * or every sample is kept.
+     */
+    fun decimated(
+        posEpsWorld: Double,
+        pressureEps: Float = 0.025f,
+        tiltEpsRad: Float = 0.06f,
+        checkPressure: Boolean = true,
+        checkTilt: Boolean = false,
+    ): PackedSamples {
+        val n = size
+        if (n <= 2 || posEpsWorld <= 0.0) return this
+
+        val posEpsSq = posEpsWorld * posEpsWorld
+        val invPosEps = 1.0 / posEpsWorld
+        val invPressureEps = if (pressureEps > 0f) 1.0 / pressureEps.toDouble() else 1e9
+        val invTiltEps = if (tiltEpsRad > 0f) 1.0 / tiltEpsRad.toDouble() else 1e9
+
+        val keep = BooleanArray(n)
+        keep[0] = true
+        keep[n - 1] = true
+        var keptCount = 2
+
+        var stack = IntArray(64)
+        var sp = 0
+        stack[sp++] = 0
+        stack[sp++] = n - 1
+
+        while (sp > 0) {
+            val b = stack[--sp]
+            val a = stack[--sp]
+            if (b - a <= 1) continue
+
+            val ax = xs[a]; val ay = ys[a]
+            val bx = xs[b]; val by = ys[b]
+            val vx = bx - ax; val vy = by - ay
+            val lenSq = vx * vx + vy * vy
+            val pa = pressures[a]; val pb = pressures[b]
+            val ta = tilts[a]; val tb = tilts[b]
+            val invSpan = 1.0 / (b - a).toDouble()
+
+            var splitIdx = -1
+            var maxScore = 0.0
+
+            for (i in a + 1 until b) {
+                val dx: Double
+                val dy: Double
+                val t: Double
+                if (lenSq <= 1e-12) {
+                    dx = xs[i] - ax
+                    dy = ys[i] - ay
+                    t = (i - a) * invSpan
+                } else {
+                    t = (((xs[i] - ax) * vx + (ys[i] - ay) * vy) / lenSq).coerceIn(0.0, 1.0)
+                    dx = xs[i] - (ax + t * vx)
+                    dy = ys[i] - (ay + t * vy)
+                }
+
+                val distSq = dx * dx + dy * dy
+                val posOver = distSq > posEpsSq
+                val tf = t.toFloat()
+                val pErr = if (checkPressure) abs(pressures[i] - (pa + (pb - pa) * tf)) else 0f
+                val tErr = if (checkTilt) abs(tilts[i] - (ta + (tb - ta) * tf)) else 0f
+                val pOver = checkPressure && pErr > pressureEps
+                val tOver = checkTilt && tErr > tiltEpsRad
+
+                if (posOver || pOver || tOver) {
+                    var score = if (posOver) sqrt(distSq) * invPosEps else 0.0
+                    if (pOver) {
+                        val ps = pErr * invPressureEps
+                        if (ps > score) score = ps
+                    }
+                    if (tOver) {
+                        val ts = tErr * invTiltEps
+                        if (ts > score) score = ts
+                    }
+                    if (score > maxScore) {
+                        maxScore = score
+                        splitIdx = i
+                    }
+                }
+            }
+
+            if (splitIdx != -1) {
+                keep[splitIdx] = true
+                keptCount++
+                if (sp + 4 > stack.size) {
+                    stack = stack.copyOf(stack.size * 2)
+                }
+                if (splitIdx - a > 1) {
+                    stack[sp++] = a
+                    stack[sp++] = splitIdx
+                }
+                if (b - splitIdx > 1) {
+                    stack[sp++] = splitIdx
+                    stack[sp++] = b
+                }
+            }
+        }
+
+        if (keptCount == n) return this
+
+        val nxs = DoubleArray(keptCount)
+        val nys = DoubleArray(keptCount)
+        val nts = LongArray(keptCount)
+        val nps = FloatArray(keptCount)
+        val ntilts = FloatArray(keptCount)
+        var dst = 0
+        for (i in 0 until n) {
+            if (keep[i]) {
+                nxs[dst] = xs[i]
+                nys[dst] = ys[i]
+                nts[dst] = times[i]
+                nps[dst] = pressures[i]
+                ntilts[dst] = tilts[i]
+                dst++
+            }
+        }
+        return PackedSamples(nxs, nys, nts, nps, ntilts)
     }
 
     /** Distance from world point (px, py) to nearest polyline segment. */

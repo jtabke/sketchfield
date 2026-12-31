@@ -6,8 +6,7 @@ import android.graphics.Bitmap
 import android.graphics.Canvas
 import android.graphics.Rect
 import android.graphics.RectF
-import android.os.Build
-import android.view.InputDevice
+import android.os.SystemClock
 import android.view.MotionEvent
 import android.view.View
 import kotlin.math.atan2
@@ -149,8 +148,15 @@ class SketchCanvasView(
     var onFillUnenclosed: (() -> Unit)? = null
 
     private var lastStylusUpMs = 0L
-    private val gpuHoldSnapRunnable = Runnable {
-        applyStylusEffect(stylusController.onHoldSnapTimeout(shapeRecognition, camera.scale))
+    private var lastHoldMoveUptimeMs = 0L
+    private var holdSnapArmed = false
+    private val gpuHoldSnapRunnable: Runnable = object : Runnable {
+        override fun run() {
+            val remaining = HoldSnapMachine.HOLD_TIMEOUT_MS - (SystemClock.uptimeMillis() - lastHoldMoveUptimeMs)
+            if (remaining > 0L) { postDelayed(this, remaining); return }
+            holdSnapArmed = false
+            applyStylusEffect(stylusController.onHoldSnapTimeout(shapeRecognition, camera.scale))
+        }
     }
 
     init {
@@ -164,6 +170,7 @@ class SketchCanvasView(
     fun onHostResumed(resumed: Boolean) = fastInkCoordinator.onHostResumed(resumed)
     fun onOverlayVisible(visible: Boolean) = fastInkCoordinator.onOverlayVisible(visible)
     fun fullRefresh() = fastInkCoordinator.fullRefresh()
+    fun trimMemory(hidden: Boolean = false) = renderPipeline.trimMemory(dropScene = hidden)
 
     /** Update insets covered by floating top/side toolbars without resizing or shifting the canvas. */
     fun setChromeInsets(insets: Rect) {
@@ -172,14 +179,15 @@ class SketchCanvasView(
         requestRedraw(null)
     }
 
-    private fun clearLiveSnap() {
-        removeCallbacks(gpuHoldSnapRunnable)
-        stylusController.clearLiveSnap()
+    private fun cancelHoldSnapTimer() {
+        if (holdSnapArmed) { removeCallbacks(gpuHoldSnapRunnable); holdSnapArmed = false }
     }
 
+    private fun clearLiveSnap() { cancelHoldSnapTimer(); stylusController.clearLiveSnap() }
+
     private fun scheduleGpuHoldSnapTimer() {
-        removeCallbacks(gpuHoldSnapRunnable)
-        postDelayed(gpuHoldSnapRunnable, HoldSnapMachine.HOLD_TIMEOUT_MS)
+        lastHoldMoveUptimeMs = SystemClock.uptimeMillis()
+        if (!holdSnapArmed) { holdSnapArmed = true; postDelayed(gpuHoldSnapRunnable, HoldSnapMachine.HOLD_TIMEOUT_MS) }
     }
 
     fun toggleRuler() {
@@ -226,7 +234,7 @@ class SketchCanvasView(
     }
 
     private fun resetActiveGesture(requestRedrawOnChange: Boolean) {
-        removeCallbacks(gpuHoldSnapRunnable)
+        cancelHoldSnapTimer()
         applyGestureEffect(gestureEngine.reset(camera, width, height, resources.displayMetrics.density))
         applyStylusEffect(stylusController.cancel(requestRedrawOnChange))
     }
@@ -329,7 +337,6 @@ class SketchCanvasView(
 
     override fun onAttachedToWindow() {
         super.onAttachedToWindow()
-        if (Build.VERSION.SDK_INT >= 30) requestUnbufferedDispatch(InputDevice.SOURCE_CLASS_POINTER)
         // Restore viewReady & redraw on re-attach (e.g., after swapping Tool Rail Side where
         // dimensions stay identical so onSizeChanged does not re-fire).
         if (width > 0 && height > 0) {
@@ -342,6 +349,7 @@ class SketchCanvasView(
 
     override fun onWindowFocusChanged(hasWindowFocus: Boolean) {
         super.onWindowFocusChanged(hasWindowFocus)
+        if (!hasWindowFocus) cancelTransientGestures()
         fastInkCoordinator.onWindowFocusChanged(hasWindowFocus)
     }
 
@@ -368,7 +376,9 @@ class SketchCanvasView(
         val idx = event.actionIndex
 
         // Defensive reset: a fresh primary ACTION_DOWN can never belong to a stale prior gesture.
+        // Request per-gesture unbuffered dispatch (auto-reverts on UP/CANCEL, zero hover wakeups).
         if (action == MotionEvent.ACTION_DOWN) {
+            requestUnbufferedDispatch(event)
             resetActiveGesture(requestRedrawOnChange = false)
         }
 
@@ -523,7 +533,7 @@ class SketchCanvasView(
     }
 
     private fun applyStylusEffect(effect: StylusEffect) {
-        if (effect.cancelHoldSnapTimer) removeCallbacks(gpuHoldSnapRunnable)
+        if (effect.cancelHoldSnapTimer) cancelHoldSnapTimer()
         effect.wysiwygContactChanged?.let { fastInkCoordinator.onWysiwygContactChanged(it) }
         if (effect.invalidateScene) renderPipeline.invalidateScene(clearNavBackdrop = effect.clearNavBackdrop)
         if (effect.antiGhostSettle) renderPipeline.requestAntiGhostSettle()

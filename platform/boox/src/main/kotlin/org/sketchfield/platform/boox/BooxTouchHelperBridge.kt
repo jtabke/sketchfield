@@ -176,6 +176,8 @@ class BooxTouchHelperBridge : FastInkBridge {
     private val draftLock = Any()
     private var rawDraft: RawDraftState = RawDraftState.Idle
     private val holdSnap = HoldSnapMachine()
+    @Volatile private var lastRawMoveUptimeMs = 0L
+    @Volatile private var holdSnapScheduled = false
     private var lastToolState = ToolState()
     private var lastCamera = Camera()
     private var lastDoc: SceneDocument? = null
@@ -191,8 +193,32 @@ class BooxTouchHelperBridge : FastInkBridge {
         trySync()
     }
 
-    private val holdSnapRunnable = Runnable {
-        attemptLiveHoldSnap()
+    private val idleRawPauseRunnable = Runnable {
+        if (rawInkState is RawInkState.OpenReady) {
+            pauseHelper(flush = hasPendingRawInk)
+        }
+    }
+
+    private val holdSnapRunnable = object : Runnable {
+        override fun run() {
+            if (!shapeRecognition || rawInkState !is RawInkState.DrawingStroke) {
+                holdSnapScheduled = false
+                return
+            }
+            val remaining = HoldSnapMachine.HOLD_TIMEOUT_MS - (SystemClock.uptimeMillis() - lastRawMoveUptimeMs)
+            if (remaining > 0L) {
+                val v = host
+                val canContinue = v != null && synchronized(draftLock) { !holdSnap.isSnapped }
+                if (canContinue) {
+                    v!!.postDelayed(this, remaining)
+                } else {
+                    holdSnapScheduled = false
+                }
+                return
+            }
+            holdSnapScheduled = false
+            attemptLiveHoldSnap()
+        }
     }
 
     override val available: Boolean get() = isBoox && rawInkState !is RawInkState.Unavailable
@@ -234,6 +260,7 @@ class BooxTouchHelperBridge : FastInkBridge {
         env = env.copy(focused = hasFocus)
         if (!hasFocus) {
             epd.exitFastWysiwyg(host)
+            epd.exitFastNav(clear = false, target = host)
             closeHelper(flush = hasPendingRawInk)
         } else {
             scheduleSync()
@@ -244,6 +271,7 @@ class BooxTouchHelperBridge : FastInkBridge {
         env = env.copy(overlayVisible = visible)
         if (visible) {
             epd.exitFastWysiwyg(host)
+            epd.exitFastNav(clear = false, target = host)
             cancelDeferredSync()
             pauseHelper(flush = hasPendingRawInk)
         } else {
@@ -349,6 +377,8 @@ class BooxTouchHelperBridge : FastInkBridge {
         env = env.copy(forceBypass = forceBypass)
         if (!available) return false
 
+        cancelIdleRawPause()
+
         val action = event.actionMasked
         val idx = event.actionIndex
         fun isStylus(i: Int) = event.getToolType(i) == MotionEvent.TOOL_TYPE_STYLUS ||
@@ -391,14 +421,26 @@ class BooxTouchHelperBridge : FastInkBridge {
 
     override fun release() {
         epd.release(host)
+        cancelIdleRawPause()
         cancelDeferredSync()
         closeHelper(flush = false)
         host = null
         callbacks = null
     }
 
+    private fun scheduleIdleRawPause() {
+        val v = host ?: return
+        v.removeCallbacks(idleRawPauseRunnable)
+        v.postDelayed(idleRawPauseRunnable, IDLE_RAW_PAUSE_MS)
+    }
+
+    private fun cancelIdleRawPause() {
+        host?.removeCallbacks(idleRawPauseRunnable)
+    }
+
     private fun scheduleSync(delayMs: Long = 0L) {
         val v = host ?: return
+        cancelIdleRawPause()
         val now = SystemClock.uptimeMillis()
         val requestedDue = now + delayMs
         // Never let a shorter delay (e.g., 80 ms brush browse) truncate a longer E Ink settle
@@ -453,6 +495,7 @@ class BooxTouchHelperBridge : FastInkBridge {
     }
 
     private fun trySync(immediateResume: Boolean = false) {
+        cancelIdleRawPause()
         val doc = lastDoc
         if (!canOwnRaw(lastToolState, doc)) {
             if (activeHelper != null) {
@@ -477,7 +520,10 @@ class BooxTouchHelperBridge : FastInkBridge {
                 }
             }
             is RawInkState.OpenReady -> {
-                if (current.brush == desired) return
+                if (current.brush == desired) {
+                    if (!immediateResume) scheduleIdleRawPause()
+                    return
+                }
                 val updated = runCatching {
                     val h = current.helper
                     if (hasPendingRawInk) {
@@ -530,6 +576,9 @@ class BooxTouchHelperBridge : FastInkBridge {
                 }
             }
         }
+        if (!immediateResume && rawInkState is RawInkState.OpenReady) {
+            scheduleIdleRawPause()
+        }
     }
 
     private fun computeLimitRect(v: View): Rect {
@@ -544,18 +593,22 @@ class BooxTouchHelperBridge : FastInkBridge {
     }
 
     private fun cancelHoldSnap() {
+        holdSnapScheduled = false
         host?.removeCallbacks(holdSnapRunnable)
         synchronized(draftLock) { holdSnap.reset() }
     }
 
-    private fun rescheduleHoldSnap() {
+    private fun scheduleHoldSnap(delayMs: Long) {
         val v = host ?: return
         v.removeCallbacks(holdSnapRunnable)
         val canSnap = synchronized(draftLock) {
             shapeRecognition && rawInkState is RawInkState.DrawingStroke && !holdSnap.isSnapped
         }
         if (canSnap) {
-            v.postDelayed(holdSnapRunnable, HoldSnapMachine.HOLD_TIMEOUT_MS)
+            holdSnapScheduled = true
+            v.postDelayed(holdSnapRunnable, delayMs)
+        } else {
+            holdSnapScheduled = false
         }
     }
 
@@ -642,6 +695,7 @@ class BooxTouchHelperBridge : FastInkBridge {
         activeLimitRect.set(limit)
         val cb = object : RawInputCallback() {
             override fun onBeginRawDrawing(flag: Boolean, pt: TouchPoint?) {
+                lastRawMoveUptimeMs = SystemClock.uptimeMillis()
                 val shouldSchedule = synchronized(draftLock) {
                     val collecting = RawDraftState.Collecting(lastCamera.copy(), lastToolState)
                     rawDraft = collecting
@@ -652,7 +706,11 @@ class BooxTouchHelperBridge : FastInkBridge {
                         holdSnap.startUnanchored(shapeRecognition)
                     }
                 }
-                if (shouldSchedule) v.post { rescheduleHoldSnap() }
+                if (shouldSchedule) holdSnapScheduled = true
+                v.post {
+                    cancelIdleRawPause()
+                    if (shouldSchedule) scheduleHoldSnap(HoldSnapMachine.HOLD_TIMEOUT_MS)
+                }
             }
 
             override fun onRawDrawingTouchPointMoveReceived(pt: TouchPoint?) {
@@ -681,7 +739,11 @@ class BooxTouchHelperBridge : FastInkBridge {
                     val (st, wScale, shape) = updateLine!!
                     v.post { callbacks?.onRawLiveShapeSnapped(st.brush, st.color, wScale, shape) }
                 } else if (movedPastHold) {
-                    v.post { rescheduleHoldSnap() }
+                    lastRawMoveUptimeMs = SystemClock.uptimeMillis()
+                    if (!holdSnapScheduled) {
+                        holdSnapScheduled = true
+                        v.post { scheduleHoldSnap(HoldSnapMachine.HOLD_TIMEOUT_MS) }
+                    }
                 }
             }
 
@@ -701,7 +763,13 @@ class BooxTouchHelperBridge : FastInkBridge {
                 if (cur is RawInkState.DrawingStroke) {
                     rawInkState = RawInkState.OpenReady(cur.helper, cur.brush)
                 }
-                v.post { host?.removeCallbacks(holdSnapRunnable) }
+                holdSnapScheduled = false
+                v.post {
+                    host?.removeCallbacks(holdSnapRunnable)
+                    if (rawInkState is RawInkState.OpenReady) {
+                        scheduleIdleRawPause()
+                    }
+                }
                 val cam: Camera
                 val st: ToolState
                 val raw: RawPointBuffer
@@ -815,6 +883,7 @@ class BooxTouchHelperBridge : FastInkBridge {
     }
 
     private fun pauseHelper(flush: Boolean) {
+        cancelIdleRawPause()
         cancelHoldSnap()
         val open = rawInkState as? RawInkState.Open ?: return
         val hadStranded = drainStrandedDraft()
@@ -830,6 +899,7 @@ class BooxTouchHelperBridge : FastInkBridge {
     }
 
     private fun closeHelper(flush: Boolean) {
+        cancelIdleRawPause()
         cancelHoldSnap()
         val open = rawInkState as? RawInkState.Open ?: return
         rawInkState = RawInkState.Closed
@@ -856,5 +926,6 @@ class BooxTouchHelperBridge : FastInkBridge {
 
     companion object {
         private const val TAG = "SketchfieldV2Boox"
+        internal const val IDLE_RAW_PAUSE_MS = 12_000L
     }
 }

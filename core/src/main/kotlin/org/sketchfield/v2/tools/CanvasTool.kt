@@ -136,7 +136,12 @@ class FreehandTool : CanvasTool {
         val finished = finishDraft(point) ?: return null
         if (finished.points.isEmpty()) return null
         val raw = PackedSamples.from(finished.points)
-        val finalSamples = if (finished.smoothing > 0.01f && raw.size >= 4) raw.smoothed(finished.smoothing) else raw
+        val smoothed = if (finished.smoothing > 0.01f && raw.size >= 4) raw.smoothed(finished.smoothing) else raw
+        val finalSamples = smoothed.decimated(
+            posEpsWorld = 0.35 / camera.scale.coerceAtLeast(0.05),
+            checkPressure = finished.brush.pressureSensitive,
+            checkTilt = finished.brush == ProductBrush.PENCIL,
+        )
         val added = document.addStroke(finished.brush, finished.color, finished.widthScale, finalSamples)
         return added?.bounds
     }

@@ -278,9 +278,13 @@ class StrokeRenderer {
                         is StrokeGeometryCompiler.CachedStroke.RibbonPath -> {
                             canvas.drawPath(cached.path, fillPaint)
                         }
-                        is StrokeGeometryCompiler.CachedStroke.PencilRuns -> {
-                            for (run in cached.runs) {
-                                canvas.drawPath(run.path, fillPaint)
+                        is StrokeGeometryCompiler.CachedStroke.PencilDabs -> {
+                            val w = maxOf(cached.avgWidthWorld, minWorldStroke)
+                            if (cached.centerPath != null) {
+                                strokePaint.strokeWidth = w
+                                canvas.drawPath(cached.centerPath, strokePaint)
+                            } else {
+                                canvas.drawCircle(0f, 0f, w * 0.5f, fillPaint)
                             }
                         }
                         is StrokeGeometryCompiler.CachedStroke.DashedPath -> {
@@ -562,29 +566,32 @@ class StrokeRenderer {
                 fillPaint.color = argb
                 canvas.drawPath(cached.path, fillPaint)
             }
-            is StrokeGeometryCompiler.CachedStroke.PencilRuns -> {
-                fillPaint.color = argb
-                fillPaint.isFilterBitmap = false
-                fillPaint.blendMode = if (color == PaletteColor.WHITE || fastLivePreview) null else BlendMode.MULTIPLY
-                var activeBand = -1
-                var activePhase = -1
-                try {
-                    for (runIdx in cached.runs.indices) {
-                        val run = cached.runs[runIdx]
-                        val phase = ((strokeId + runIdx) and 3L).toInt()
-                        fillPaint.alpha = run.alpha
-                        if (run.band != activeBand || phase != activePhase) {
-                            fillPaint.shader = pencilGrainShaders[run.band][phase]
-                            activeBand = run.band
-                            activePhase = phase
-                        }
-                        canvas.drawPath(run.path, fillPaint)
-                    }
-                } finally {
-                    fillPaint.isFilterBitmap = true
-                    fillPaint.blendMode = null
-                    fillPaint.shader = null
+            is StrokeGeometryCompiler.CachedStroke.PencilDabs -> {
+                if (cached.count > 0) {
+                    fillPaint.shader = charcoalDabShader
+                    fillPaint.color = Color.WHITE
                     fillPaint.alpha = 255
+                    fillPaint.isFilterBitmap = true
+                    fillPaint.blendMode = if (color == PaletteColor.WHITE || fastLivePreview) null else BlendMode.MULTIPLY
+                    try {
+                        canvas.drawVertices(
+                            Canvas.VertexMode.TRIANGLES,
+                            cached.count * 8,
+                            cached.verts,
+                            0,
+                            cached.texs,
+                            0,
+                            cached.colorsForArgb(argb),
+                            0,
+                            StrokeGeometryCompiler.pencilQuadIndices,
+                            0,
+                            cached.count * 6,
+                            fillPaint,
+                        )
+                    } finally {
+                        fillPaint.blendMode = null
+                        fillPaint.shader = null
+                    }
                 }
             }
             is StrokeGeometryCompiler.CachedStroke.DashedPath -> {
@@ -863,6 +870,100 @@ class StrokeRenderer {
     }
 
     private companion object {
+        /**
+         * 256x256 ARGB_8888 atlas containing a 2x2 grid of 4 organic 128x128 charcoal/graphite
+         * brush dabs (white RGB with soft feathered charcoal-grain alpha). Rendered in a single
+         * GPU drawAtlas() call per Pencil stroke for authentic soft edges and multi-pass shading
+         * buildup matching BOOX STROKE_STYLE_CHARCOAL.
+         */
+        val charcoalDabAtlas: Bitmap by lazy {
+            val cell = 128
+            val atlasSize = cell * 2
+            val bmp = Bitmap.createBitmap(atlasSize, atlasSize, Bitmap.Config.ARGB_8888)
+            val pixels = IntArray(atlasSize * atlasSize)
+            for (cellIdx in 0 until 4) {
+                val ox = (cellIdx and 1) * cell
+                val oy = (cellIdx ushr 1) * cell
+                var seed = 0x51A7F31D xor (cellIdx * 0x27D4EB2D)
+                fun nextFloat(): Float {
+                    seed = seed xor (seed shl 13)
+                    seed = seed xor (seed ushr 17)
+                    seed = seed xor (seed shl 5)
+                    return ((seed ushr 8) and 0xFFFFFF) / 16777216f
+                }
+
+                // Multi-scale seamless value noise for organic charcoal clumps + crisp paper tooth.
+                val coarseDim = 16
+                val medDim = 32
+                val coarse = FloatArray(coarseDim * coarseDim) { nextFloat() }
+                val med = FloatArray(medDim * medDim) { nextFloat() }
+                fun bilerp(grid: FloatArray, dim: Int, u: Float, v: Float): Float {
+                    val fx = u * dim
+                    val fy = v * dim
+                    val x0 = fx.toInt().coerceIn(0, dim - 1)
+                    val y0 = fy.toInt().coerceIn(0, dim - 1)
+                    val x1 = (x0 + 1) % dim
+                    val y1 = (y0 + 1) % dim
+                    val tx = fx - x0
+                    val ty = fy - y0
+                    val a = grid[y0 * dim + x0] * (1f - tx) + grid[y0 * dim + x1] * tx
+                    val b = grid[y1 * dim + x0] * (1f - tx) + grid[y1 * dim + x1] * tx
+                    return a * (1f - ty) + b * ty
+                }
+
+                // Slight organic eccentricity per dab so rotated stamps feel like real charcoal.
+                val sx = 0.94f + 0.12f * nextFloat()
+                val sy = 0.94f + 0.12f * nextFloat()
+                val half = (cell - 1) * 0.5f
+                val invRad = 1f / (cell * 0.45f)
+
+                for (y in 0 until cell) {
+                    val dy = (y - half) * invRad * sy
+                    val v = y.toFloat() / cell
+                    for (x in 0 until cell) {
+                        val dx = (x - half) * invRad * sx
+                        val r = sqrt(dx * dx + dy * dy)
+                        if (r >= 1.08f) continue
+                        val u = x.toFloat() / cell
+                        val nCoarse = bilerp(coarse, coarseDim, u, v)
+                        val nMed = bilerp(med, medDim, u, v)
+                        val nFine = nextFloat()
+
+                        // Organic crumbled charcoal edge instead of a clean circle.
+                        val edgeNoise = (nCoarse - 0.5f) * 0.28f + (nMed - 0.5f) * 0.16f
+                        val er = r + edgeNoise
+                        val radial = when {
+                            er <= 0.62f -> 1f
+                            er >= 1.00f -> 0f
+                            else -> {
+                                val t = (er - 0.62f) / 0.38f
+                                (1f - t * t * (3f - 2f * t))
+                            }
+                        }
+                        if (radial <= 0.005f) continue
+
+                        // High-contrast charcoal granules + paper pores (matches BOOX charcoal tooth).
+                        val tooth = nCoarse * 0.35f + nMed * 0.35f + nFine * 0.30f
+                        val grain = when {
+                            tooth < 0.36f -> tooth * 0.35f
+                            tooth > 0.62f -> 0.78f + 0.22f * ((tooth - 0.62f) / 0.38f)
+                            else -> 0.126f + 0.654f * ((tooth - 0.36f) / 0.26f)
+                        }
+                        val a = (radial * grain * 255f).roundToInt().coerceIn(0, 255)
+                        if (a > 0) {
+                            pixels[(oy + y) * atlasSize + (ox + x)] = (a shl 24) or 0x00FFFFFF
+                        }
+                    }
+                }
+            }
+            bmp.setPixels(pixels, 0, atlasSize, 0, 0, atlasSize, atlasSize)
+            bmp
+        }
+
+        val charcoalDabShader: BitmapShader by lazy {
+            BitmapShader(charcoalDabAtlas, Shader.TileMode.CLAMP, Shader.TileMode.CLAMP)
+        }
+
         // 4 pressure bands x 4 immutable phase-shifted BitmapShaders sharing the same 4 ALPHA_8
         // bitmaps (64 KB total). Never mutating setLocalMatrix() during drawScene avoids Skia
         // SkShader native instance churn and RenderNode recording hazards on canvas move.

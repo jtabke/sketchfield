@@ -58,16 +58,40 @@ internal class StrokeGeometryCompiler {
             val path: Path,
         ) : CachedStroke
 
-        class PencilRun(val path: Path, val band: Int, val alpha: Int)
-
-        class PencilRuns(
+        class PencilDabs(
             override val originX: Double,
             override val originY: Double,
             override val widthScale: Float,
             override val flow: Float,
             override val lineStyle: LineStyle,
-            val runs: List<PencilRun>,
-        ) : CachedStroke
+            val verts: FloatArray,
+            val texs: FloatArray,
+            val dabAlphas: IntArray,
+            val count: Int,
+            val centerPath: Path?,
+            val avgWidthWorld: Float,
+        ) : CachedStroke {
+            private var lastArgb: Int = 0
+            private var cachedColors: IntArray? = null
+
+            fun colorsForArgb(argb: Int): IntArray {
+                val existing = cachedColors
+                if (existing != null && lastArgb == argb) return existing
+                val rgb = argb and 0x00FFFFFF
+                val out = existing ?: IntArray(count * 4)
+                for (i in 0 until count) {
+                    val c = (dabAlphas[i] shl 24) or rgb
+                    val b = i * 4
+                    out[b] = c
+                    out[b + 1] = c
+                    out[b + 2] = c
+                    out[b + 3] = c
+                }
+                lastArgb = argb
+                cachedColors = out
+                return out
+            }
+        }
 
         class DashedPath(
             override val originX: Double,
@@ -216,7 +240,7 @@ internal class StrokeGeometryCompiler {
         }
 
         if (brush == ProductBrush.PENCIL && !fastLivePreview) {
-            return compilePencilRuns(ox, oy, widthScale, flow, samples)
+            return compilePencilDabs(ox, oy, widthScale, flow, samples)
         }
         return compileOpaqueRibbon(ox, oy, widthScale, flow, brush, samples)
     }
@@ -617,101 +641,193 @@ internal class StrokeGeometryCompiler {
         return CachedStroke.RibbonPath(ox, oy, widthScale, flow, LineStyle.SOLID, out)
     }
 
-    private fun compilePencilRuns(
+    private fun compilePencilDabs(
         ox: Double,
         oy: Double,
         widthScale: Float,
         flow: Float,
         samples: PackedSamples,
-    ): CachedStroke.PencilRuns {
-        val runs = ArrayList<CachedStroke.PencilRun>(4)
+    ): CachedStroke.PencilDabs {
         val n = samples.size
-        val p0 = samples.pressure(0); val t0 = samples.tiltRad(0)
-        var fx = 0f; var fy = 0f
-        var fw = ProductBrush.PENCIL.widthAt(p0, widthScale, t0).coerceAtLeast(0.02f)
-        var runBand = grainBand(p0)
-        var runAlpha = quantizeAlpha(StylusCalibration.pencilAlpha(p0, t0, flow))
+        // Compute total arc length & average width so huge scribbles stay bounded (<= MAX_PENCIL_DABS).
+        var totalArc = 0f
+        var widthSum = 0f
+        var px0 = 0f
+        var py0 = 0f
+        val centerPath = if (n > 1) Path().apply { moveTo(0f, 0f) } else null
+        for (i in 0 until n) {
+            val sx = (samples.x(i) - ox).toFloat()
+            val sy = (samples.y(i) - oy).toFloat()
+            val w = ProductBrush.PENCIL.widthAt(samples.pressure(i), widthScale, samples.tiltRad(i)).coerceAtLeast(0.5f)
+            widthSum += w
+            if (i > 0) {
+                val dx = sx - px0
+                val dy = sy - py0
+                totalArc += sqrt(dx * dx + dy * dy)
+                centerPath?.lineTo(sx, sy)
+            }
+            px0 = sx
+            py0 = sy
+        }
+        val avgW = (widthSum / n).coerceAtLeast(1f)
+        val baseStepFactor = 0.26f
+        val estDabs = (totalArc / (avgW * baseStepFactor).coerceAtLeast(0.8f)).toInt() + 2
+        val stepScale = if (estDabs > MAX_PENCIL_DABS) estDabs.toFloat() / MAX_PENCIL_DABS else 1f
 
-        var curPath = Path().apply { addCircle(fx, fy, fw * 0.5f, Path.Direction.CCW) }
-        if (n == 1) {
-            runs.add(CachedStroke.PencilRun(curPath, runBand, runAlpha))
-            return CachedStroke.PencilRuns(ox, oy, widthScale, flow, LineStyle.SOLID, runs)
+        val initCap = estDabs.coerceIn(16, MAX_PENCIL_DABS + 64)
+        var verts = FloatArray(initCap * 8)
+        var texs = FloatArray(initCap * 8)
+        var alphas = IntArray(initCap)
+        var count = 0
+
+        // Deterministic PRNG seeded from stroke origin so panning/zooming never shimmers.
+        val hx = java.lang.Double.doubleToRawLongBits(ox)
+        val hy = java.lang.Double.doubleToRawLongBits(oy)
+        var rng = ((hx xor (hx ushr 32)) xor ((hy xor (hy ushr 32)) shl 1) xor 0x5F3759DFL).toInt()
+        if (rng == 0) rng = 0x5F3759DF
+        fun nextRand(): Int {
+            rng = rng xor (rng shl 13)
+            rng = rng xor (rng ushr 17)
+            rng = rng xor (rng shl 5)
+            return rng
         }
 
-        var ribN = 0
-        fun push(x: Float, y: Float, r: Float) {
-            ensureCap(ribN + 1)
-            ribX[ribN] = x; ribY[ribN] = y; ribR[ribN] = r; ribN++
+        fun emitDab(cx: Float, cy: Float, diam: Float, pressure: Float, tiltRad: Float) {
+            if (count >= MAX_PENCIL_DABS) return
+            if (count * 8 + 8 > verts.size) {
+                val newCap = (verts.size / 8) * 2
+                verts = verts.copyOf(newCap * 8)
+                texs = texs.copyOf(newCap * 8)
+                alphas = alphas.copyOf(newCap)
+            }
+            val r1 = nextRand()
+            val r2 = nextRand()
+            val cell = r1 and 3
+            val angleRad = ((r1 ushr 2) and 0x3FF) * (6.2831855f / 1024f)
+            // Subtle organic scatter keeps charcoal edges dusty & natural.
+            val jitterScale = diam * 0.05f
+            val px = cx + (((r2 and 0xFF) / 127.5f) - 1f) * jitterScale
+            val py = cy + ((((r2 ushr 8) and 0xFF) / 127.5f) - 1f) * jitterScale
+            // Visual dab radius slightly exceeds nominal radius to account for feathered charcoal rim.
+            val half = ((diam * 1.16f).coerceAtLeast(1.4f)) * 0.5f
+            val c = kotlin.math.cos(angleRad) * half
+            val s = kotlin.math.sin(angleRad) * half
+            // Rotated quad corners: (-h,-h), (+h,-h), (+h,+h), (-h,+h)
+            val ux = c - s; val uy = s + c
+            val vx = -c - s; val vy = -s + c
+            val base = count * 8
+            verts[base] = px - ux;     verts[base + 1] = py - uy
+            verts[base + 2] = px - vx; verts[base + 3] = py - vy
+            verts[base + 4] = px + ux; verts[base + 5] = py + uy
+            verts[base + 6] = px + vx; verts[base + 7] = py + vy
+
+            val col = cell and 1
+            val row = cell ushr 1
+            val tl = col * CHARCOAL_CELL_SIZE + CHARCOAL_CELL_PAD
+            val tt = row * CHARCOAL_CELL_SIZE + CHARCOAL_CELL_PAD
+            val tr = tl + CHARCOAL_CELL_SPAN
+            val tb = tt + CHARCOAL_CELL_SPAN
+            texs[base] = tl;     texs[base + 1] = tt
+            texs[base + 2] = tr; texs[base + 3] = tt
+            texs[base + 4] = tr; texs[base + 5] = tb
+            texs[base + 6] = tl; texs[base + 7] = tb
+
+            // Calibrated per-dab alpha: airy charcoal on 1 pass, deepens richly on every overlap.
+            val p = pressure.coerceIn(0f, 1f)
+            val baseAlpha = (92f + 108f * sqrt(p)) * flow.coerceIn(0.5f, 1.25f)
+            val tiltSoften = if (tiltRad > StylusCalibration.TILT_START_RAD) {
+                val tf = ((tiltRad - StylusCalibration.TILT_START_RAD) /
+                    (StylusCalibration.TILT_FULL_RAD - StylusCalibration.TILT_START_RAD)).coerceIn(0f, 1f)
+                1f - 0.22f * tf
+            } else 1f
+            alphas[count] = (baseAlpha * tiltSoften).toInt().coerceIn(68, 215)
+            count++
         }
-        push(fx, fy, fw * 0.5f)
-        var hasHeading = false
-        var refDx = 0f
-        var refDy = 0f
-        var passArc = 0f
+
+        val p0 = samples.pressure(0)
+        val t0 = samples.tiltRad(0)
+        val w0 = ProductBrush.PENCIL.widthAt(p0, widthScale, t0).coerceAtLeast(0.5f)
+        emitDab(0f, 0f, w0, p0, t0)
+
+        var prevX = 0f
+        var prevY = 0f
+        var prevP = p0
+        var prevT = t0
+        var prevW = w0
+        var carryDist = 0f
+
         for (i in 1 until n) {
-            val sp = samples.pressure(i); val st = samples.tiltRad(i)
             val tx = (samples.x(i) - ox).toFloat()
             val ty = (samples.y(i) - oy).toFloat()
-            val tw = ProductBrush.PENCIL.widthAt(sp, widthScale, st).coerceAtLeast(0.02f)
-            val nextBand = grainBandWithHysteresis(sp, runBand)
-            val nextAlpha = quantizeAlphaWithHysteresis(StylusCalibration.pencilAlpha(sp, st, flow), runAlpha)
-            val minStep = minOf(0.5f, fw * 0.22f).coerceAtLeast(0.01f)
-            val minDw = minOf(0.35f, fw * 0.12f).coerceAtLeast(0.005f)
-            if (i < n - 1 && abs(tx - fx) < minStep && abs(ty - fy) < minStep && abs(tw - fw) < minDw &&
-                nextBand == runBand && nextAlpha == runAlpha) continue
-            if (tx == fx && ty == fy) continue
+            val tp = samples.pressure(i)
+            val tt = samples.tiltRad(i)
+            val tw = ProductBrush.PENCIL.widthAt(tp, widthScale, tt).coerceAtLeast(0.5f)
+            val dx = tx - prevX
+            val dy = ty - prevY
+            val segLen = sqrt(dx * dx + dy * dy)
+            if (segLen < 1e-4f) continue
 
-            // Split into a new PencilRun on back-and-forth direction reversals so scribble shading
-            // within a single continuous stroke builds up charcoal density via BlendMode.MULTIPLY
-            // + phase-shifted paper tooth just like BOOX's live STROKE_STYLE_CHARCOAL.
-            val segDx = tx - fx
-            val segDy = ty - fy
-            val segLen = sqrt(segDx * segDx + segDy * segDy)
-            passArc += segLen
-            var reversed = false
-            val minSeg = minOf(0.5f, fw * 0.08f).coerceAtLeast(0.01f)
-            if (segLen >= minSeg) {
-                val ux = segDx / segLen
-                val uy = segDy / segLen
-                if (!hasHeading) {
-                    refDx = ux; refDy = uy; hasHeading = true
-                } else {
-                    val minTurnArc = (fw * 0.65f).coerceAtLeast(0.25f)
-                    if (passArc >= minTurnArc && (refDx * ux + refDy * uy) < -0.20f) {
-                        reversed = true
-                        refDx = ux; refDy = uy; passArc = 0f
-                    } else {
-                        val bx = refDx * 0.72f + ux * 0.28f
-                        val by = refDy * 0.72f + uy * 0.28f
-                        val bl = sqrt(bx * bx + by * by)
-                        if (bl > 1e-4f) {
-                            refDx = bx / bl; refDy = by / bl
-                        }
-                    }
-                }
+            val avgSegW = (prevW + tw) * 0.5f
+            val step = (avgSegW * baseStepFactor * stepScale).coerceAtLeast(0.8f)
+            var d = step - carryDist
+            while (d <= segLen) {
+                val frac = d / segLen
+                val ix = prevX + dx * frac
+                val iy = prevY + dy * frac
+                val ip = prevP + (tp - prevP) * frac
+                val it = prevT + (tt - prevT) * frac
+                val iw = prevW + (tw - prevW) * frac
+                emitDab(ix, iy, iw, ip, it)
+                d += step
             }
+            carryDist = segLen - (d - step)
+            prevX = tx; prevY = ty; prevP = tp; prevT = tt; prevW = tw
+        }
+        // Always stamp final endpoint dab so short strokes and stroke ends stay crisp.
+        if (n > 1 && carryDist > 0.15f) {
+            emitDab(prevX, prevY, prevW, prevP, prevT)
+        }
 
-            if (nextBand != runBand || nextAlpha != runAlpha || reversed) {
-                appendRibbonToPath(curPath, ribX, ribY, ribR, ribLx, ribLy, ribRx, ribRy, ribN, addJointCaps = true)
-                runs.add(CachedStroke.PencilRun(curPath, runBand, runAlpha))
-                ribN = 0
-                curPath = Path()
-                runBand = nextBand
-                runAlpha = nextAlpha
-                push(fx, fy, fw * 0.5f)
-            }
-            push(tx, ty, tw * 0.5f)
-            fx = tx; fy = ty; fw = tw
-        }
-        appendRibbonToPath(curPath, ribX, ribY, ribR, ribLx, ribLy, ribRx, ribRy, ribN, addJointCaps = true)
-        if (ribN >= 2 && ribR[ribN - 1] >= 0.02f) {
-            curPath.addCircle(ribX[ribN - 1], ribY[ribN - 1], ribR[ribN - 1], Path.Direction.CCW)
-        }
-        runs.add(CachedStroke.PencilRun(curPath, runBand, runAlpha))
-        return CachedStroke.PencilRuns(ox, oy, widthScale, flow, LineStyle.SOLID, runs)
+        val finalVerts = if (count * 8 == verts.size) verts else verts.copyOf(count * 8)
+        val finalTexs = if (count * 8 == texs.size) texs else texs.copyOf(count * 8)
+        val finalAlphas = if (count == alphas.size) alphas else alphas.copyOf(count)
+        return CachedStroke.PencilDabs(
+            originX = ox,
+            originY = oy,
+            widthScale = widthScale,
+            flow = flow,
+            lineStyle = LineStyle.SOLID,
+            verts = finalVerts,
+            texs = finalTexs,
+            dabAlphas = finalAlphas,
+            count = count,
+            centerPath = centerPath,
+            avgWidthWorld = avgW,
+        )
     }
 
     companion object {
+        internal const val CHARCOAL_CELL_SIZE = 128f
+        internal const val CHARCOAL_CELL_PAD = 1f
+        internal const val CHARCOAL_CELL_SPAN = 126f
+        internal const val MAX_PENCIL_DABS = 2048
+
+        /** Shared quad-to-triangle index buffer (2048 quads -> 12288 indices, zero per-stroke alloc). */
+        internal val pencilQuadIndices: ShortArray by lazy {
+            ShortArray(MAX_PENCIL_DABS * 6).also { idx ->
+                for (q in 0 until MAX_PENCIL_DABS) {
+                    val v = (q * 4).toShort()
+                    val b = q * 6
+                    idx[b] = v
+                    idx[b + 1] = (v + 1).toShort()
+                    idx[b + 2] = (v + 2).toShort()
+                    idx[b + 3] = v
+                    idx[b + 4] = (v + 2).toShort()
+                    idx[b + 5] = (v + 3).toShort()
+                }
+            }
+        }
+
         fun appendRibbonToPath(
             target: Path,
             xs: FloatArray,

@@ -58,6 +58,18 @@ internal class StrokeGeometryCompiler {
             val path: Path,
         ) : CachedStroke
 
+        class NativePencilTextures(
+            override val originX: Double,
+            override val originY: Double,
+            override val widthScale: Float,
+            override val flow: Float,
+            override val lineStyle: LineStyle,
+            val bakedArgb: Int,
+            val chunks: List<NativePencilRenderer.TextureChunk>,
+            val centerPath: Path?,
+            val avgWidthWorld: Float,
+        ) : CachedStroke
+
         class PencilDabs(
             override val originX: Double,
             override val originY: Double,
@@ -183,9 +195,11 @@ internal class StrokeGeometryCompiler {
         strokeCache.keys.retainAll(liveIds)
     }
 
-    fun getOrCompile(obj: StrokeObject): CachedStroke {
+    fun getOrCompile(obj: StrokeObject, argb: Int = 0): CachedStroke {
         val existing = strokeCache[obj.id]
+        val argbMatches = existing !is CachedStroke.NativePencilTextures || argb == 0 || existing.bakedArgb == argb
         return if (existing != null &&
+            argbMatches &&
             existing.originX == obj.samples.x(0) &&
             existing.originY == obj.samples.y(0) &&
             existing.widthScale == obj.widthScale &&
@@ -193,7 +207,7 @@ internal class StrokeGeometryCompiler {
         ) {
             existing
         } else {
-            compile(obj.samples, obj.brush, obj.widthScale, flow = 1.0f, lineStyle = obj.lineStyle)
+            compile(obj.samples, obj.brush, obj.widthScale, flow = 1.0f, lineStyle = obj.lineStyle, argb = argb)
                 .also { strokeCache[obj.id] = it }
         }
     }
@@ -205,6 +219,7 @@ internal class StrokeGeometryCompiler {
         flow: Float = 1.0f,
         fastLivePreview: Boolean = false,
         lineStyle: LineStyle = LineStyle.SOLID,
+        argb: Int = 0,
     ): CachedStroke {
         val ox = samples.x(0); val oy = samples.y(0)
         val n = samples.size
@@ -240,6 +255,31 @@ internal class StrokeGeometryCompiler {
         }
 
         if (brush == ProductBrush.PENCIL && !fastLivePreview) {
+            val native = NativePencilRegistry.renderer
+            if (native != null && argb != 0) {
+                val nativeW = (ProductBrush.PENCIL.profile.maxWidth *
+                    ProductBrush.PENCIL.profile.booxLiveWidthMult * widthScale).coerceAtLeast(0.5f)
+                val chunks = native.renderCharcoal(ox, oy, samples, nativeW, argb)
+                if (chunks != null) {
+                    val centerPath = if (n > 1) {
+                        Path().apply {
+                            moveTo(0f, 0f)
+                            for (i in 1 until n) lineTo((samples.x(i) - ox).toFloat(), (samples.y(i) - oy).toFloat())
+                        }
+                    } else null
+                    return CachedStroke.NativePencilTextures(
+                        originX = ox,
+                        originY = oy,
+                        widthScale = widthScale,
+                        flow = flow,
+                        lineStyle = LineStyle.SOLID,
+                        bakedArgb = argb,
+                        chunks = chunks,
+                        centerPath = centerPath,
+                        avgWidthWorld = nativeW,
+                    )
+                }
+            }
             return compilePencilDabs(ox, oy, widthScale, flow, samples)
         }
         return compileOpaqueRibbon(ox, oy, widthScale, flow, brush, samples)

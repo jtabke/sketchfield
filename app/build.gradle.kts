@@ -82,6 +82,12 @@ android {
         targetCompatibility = JavaVersion.VERSION_17
     }
 
+    packaging {
+        jniLibs {
+            pickFirsts += "**/libc++_shared.so"
+        }
+    }
+
     dependenciesInfo {
         includeInApk = false
         includeInBundle = false
@@ -98,7 +104,7 @@ dependencies {
     implementation(project(":core"))
     if (booxApp) {
         val booxConfigs = listOf("debugImplementation", "booxFastImplementation")
-        val onyx = listOf("pen:1.5.9", "device:1.3.7", "base:1.8.10", "baselite:1.1.2", "penbrush:1.1.2", "geometry:1.1.8")
+        val onyx = listOf("pen:1.5.9", "device:1.3.7", "base:1.8.10", "baselite:1.1.2", "penbrush:1.1.2", "pennative:1.0.5", "geometry:1.1.8")
         booxConfigs.forEach { cfg ->
             onyx.forEach {
                 cfg("com.onyx.android.sdk:onyxsdk-$it") { isTransitive = false }

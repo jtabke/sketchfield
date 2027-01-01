@@ -278,6 +278,15 @@ class StrokeRenderer {
                         is StrokeGeometryCompiler.CachedStroke.RibbonPath -> {
                             canvas.drawPath(cached.path, fillPaint)
                         }
+                        is StrokeGeometryCompiler.CachedStroke.NativePencilTextures -> {
+                            val w = maxOf(cached.avgWidthWorld, minWorldStroke)
+                            if (cached.centerPath != null) {
+                                strokePaint.strokeWidth = w
+                                canvas.drawPath(cached.centerPath, strokePaint)
+                            } else {
+                                canvas.drawCircle(0f, 0f, w * 0.5f, fillPaint)
+                            }
+                        }
                         is StrokeGeometryCompiler.CachedStroke.PencilDabs -> {
                             val w = maxOf(cached.avgWidthWorld, minWorldStroke)
                             if (cached.centerPath != null) {
@@ -449,7 +458,8 @@ class StrokeRenderer {
             drawObject(canvas, obj, camera, tone)
             return
         }
-        drawCompiledStroke(canvas, geometryCompiler.getOrCompile(obj), obj.color, camera, tone, strokeId = obj.id)
+        val argb = resolveArgb(obj.color, tone)
+        drawCompiledStroke(canvas, geometryCompiler.getOrCompile(obj, argb), obj.color, camera, tone, strokeId = obj.id)
     }
 
     /**
@@ -469,10 +479,11 @@ class StrokeRenderer {
     ) {
         when (obj) {
             is StrokeObject -> {
+                val argb = resolveArgb(obj.color, tone)
                 val cached = if (useCache) {
-                    geometryCompiler.getOrCompile(obj)
+                    geometryCompiler.getOrCompile(obj, argb)
                 } else {
-                    geometryCompiler.compile(obj.samples, obj.brush, obj.widthScale, flow = 1.0f, lineStyle = obj.lineStyle)
+                    geometryCompiler.compile(obj.samples, obj.brush, obj.widthScale, flow = 1.0f, lineStyle = obj.lineStyle, argb = argb)
                 }
                 canvas.save()
                 canvas.translate((cached.originX - camLeft).toFloat(), (cached.originY - camTop).toFloat())
@@ -565,6 +576,20 @@ class StrokeRenderer {
                 fillPaint.alpha = 255
                 fillPaint.color = argb
                 canvas.drawPath(cached.path, fillPaint)
+            }
+            is StrokeGeometryCompiler.CachedStroke.NativePencilTextures -> {
+                fillPaint.shader = null
+                fillPaint.color = Color.WHITE
+                fillPaint.alpha = 255
+                fillPaint.isFilterBitmap = true
+                fillPaint.blendMode = if (color == PaletteColor.WHITE || fastLivePreview) null else BlendMode.MULTIPLY
+                try {
+                    for (chunk in cached.chunks) {
+                        canvas.drawBitmap(chunk.bitmap, chunk.x, chunk.y, fillPaint)
+                    }
+                } finally {
+                    fillPaint.blendMode = null
+                }
             }
             is StrokeGeometryCompiler.CachedStroke.PencilDabs -> {
                 if (cached.count > 0) {
@@ -812,6 +837,7 @@ class StrokeRenderer {
             samples, brush, widthScale,
             fastLivePreview = fastLivePreview,
             lineStyle = lineStyle,
+            argb = resolveArgb(color, tone),
         )
         val sid = strokeId ?: previewStrokeId(compiled.originX, compiled.originY)
         if (drawMirrors != null) {

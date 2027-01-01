@@ -235,6 +235,7 @@ class BooxTouchHelperBridge : FastInkBridge {
         try {
             HiddenApiBypass.addHiddenApiExemptions("")
             RxManager.Builder.initAppContext(host.context.applicationContext)
+            runCatching { com.onyx.android.sdk.base.utils.ResManager.init(host.context.applicationContext) }
             pressureMax = EpdController.getMaxTouchPressure().takeIf { it.isFinite() && it > 0f } ?: 4096f
             // Prevent jarring full-screen GC flashes when popovers, IME, or export sheets open,
             // and keep the GPU canvas View on fast BSR ANIMATION_QUALITY (~6 ms) instead of ~300 ms Regal.

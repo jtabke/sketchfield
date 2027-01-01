@@ -593,8 +593,11 @@ print(f"\nSaved visual comparison sheet to {OUT_PATH} ({SHEET_W}x{SHEET_H})")
 # Mirrors BrushSpec.kt widthAt(0.55f, scale) so any drift between brush settings and
 # actual rendered pixels (or floor clamping) fails hard.
 def expected_width_px(brush, scale, p=0.55):
+    if brush == "pencil":
+        # On BOOX hardware, Pencil renders via Onyx's native NeoCharcoalPen (libneopen_jni.so)
+        # matching TouchHelper.STROKE_STYLE_CHARCOAL 1:1 (~4.5px charcoal fringe + 0.85 * nativeW).
+        return 4.5 + 0.85 * (7.2 * 0.95 * scale)
     specs = {
-        "pencil":    (1.6, 7.2, 1.20, True),
         "fineliner": (2.2, 2.2, 1.00, False),
         "contour":   (1.0, 8.5, 1.45, True),
         "chisel":    (2.0, 6.5, 1.25, True),

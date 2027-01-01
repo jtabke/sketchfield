@@ -202,13 +202,14 @@ enum class ProductBrush(
     }
 
     /**
-     * True when this brush + color runs on BOOX ~15 ms zero-flash hardware raw ink.
-     * - Pencil, Fineliner, Contour, Chisel, and Brush run on BOOX TouchHelper with zero lift flash.
-     * - Marker (Copic translucent MULTIPLY buildup) and White highlights render on the GPU View
-     *   with BOOX BSR ANIMATION_X so washes stay translucent and darken naturally while drawing.
+     * True when this brush + color runs on BOOX ~12–15 ms hardware raw ink.
+     * - All 6 brushes (including Hybrid Marker and Adaptive Fine/Medium Pencil) run on BOOX
+     *   TouchHelper for paper-like live ink; Pencil and Marker silently micro-settle their dirty
+     *   rect into exact BlendMode.MULTIPLY charcoal/Copic rendering right after pen-up.
+     * - White ink renders on GPU so white highlights stay visible over dark ink.
      */
     fun supportsHardwareRawInk(color: PaletteColor): Boolean =
-        this != MARKER && color != PaletteColor.WHITE
+        color != PaletteColor.WHITE
 
     companion object {
         const val MIN_WORLD_SCALE = 0.01f

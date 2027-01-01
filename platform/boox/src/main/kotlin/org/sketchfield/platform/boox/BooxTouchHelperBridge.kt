@@ -200,6 +200,22 @@ class BooxTouchHelperBridge : FastInkBridge {
         }
     }
 
+    /**
+     * Silent dirty-rect micro-settle after pen-up for layered BlendMode.MULTIPLY brushes
+     * (Marker 40 ms, Pencil 180 ms): commits ONLY the stroke's tiny bounding box so overlapping
+     * strokes immediately build up tone and canvas pans never cause a visual jump. Cancelled
+     * instantly on the next stylus ACTION_DOWN so rapid hatching is never interrupted.
+     */
+    private val microSettleRunnable = Runnable {
+        val cur = rawInkState
+        if (cur is RawInkState.OpenReady && hasPendingRawInk) {
+            runCatching { cur.helper.setRawDrawingRenderEnabled(false) }
+            flushPendingRawInk()
+            rawInkState = RawInkState.PausedForBrushSwitch(cur.helper, cur.brush)
+            scheduleSync(delayMs = 70L)
+        }
+    }
+
     private val holdSnapRunnable = object : Runnable {
         override fun run() {
             if (!shapeRecognition || rawInkState !is RawInkState.DrawingStroke) {
@@ -239,6 +255,11 @@ class BooxTouchHelperBridge : FastInkBridge {
             // Prevent jarring full-screen GC flashes when popovers, IME, or export sheets open,
             // and keep the GPU canvas View on fast BSR ANIMATION_QUALITY (~6 ms) instead of ~300 ms Regal.
             runCatching { EpdController.useGCForNewSurface(false) }
+            runCatching {
+                val dev = com.onyx.android.sdk.device.Device.currentDevice()
+                val params = (0..7).joinToString(" ") { s -> "$s=${dev.getStrokeParameters(s)?.contentToString()}" }
+                Log.i(TAG, "BOOX firmware strokeParameters: $params")
+            }
             epd.configureFastUiChrome(host)
         } catch (e: Throwable) {
             Log.w(TAG, "BOOX init unavailable; using portable path", e)
@@ -394,6 +415,7 @@ class BooxTouchHelperBridge : FastInkBridge {
         val hasStylus = (0 until event.pointerCount).any(::isStylus)
 
         if (action == MotionEvent.ACTION_DOWN && hasStylus) {
+            cancelMicroSettle()
             cancelDeferredSync()
             trySync(immediateResume = true)
         }
@@ -453,6 +475,16 @@ class BooxTouchHelperBridge : FastInkBridge {
         host?.removeCallbacks(idleRawPauseRunnable)
     }
 
+    private fun scheduleMicroSettle(delayMs: Long) {
+        val v = host ?: return
+        v.removeCallbacks(microSettleRunnable)
+        v.postDelayed(microSettleRunnable, delayMs)
+    }
+
+    private fun cancelMicroSettle() {
+        host?.removeCallbacks(microSettleRunnable)
+    }
+
     private fun scheduleSync(delayMs: Long = 0L) {
         val v = host ?: return
         cancelIdleRawPause()
@@ -494,22 +526,30 @@ class BooxTouchHelperBridge : FastInkBridge {
         }
         val profile = state.brush.profile
         val handComp = if (state.brush.pressureSensitive) state.stylusProfile.booxHandCompensation() else 1f
-        val sdkStyle = when (state.brush) {
-            ProductBrush.PENCIL -> TouchHelper.STROKE_STYLE_CHARCOAL
-            ProductBrush.FINELINER -> TouchHelper.STROKE_STYLE_PENCIL
-            ProductBrush.CONTOUR -> TouchHelper.STROKE_STYLE_FOUNTAIN
-            ProductBrush.CHISEL -> TouchHelper.STROKE_STYLE_SQUARE_PEN
-            ProductBrush.BRUSH -> TouchHelper.STROKE_STYLE_NEO_BRUSH
-            ProductBrush.MARKER -> TouchHelper.STROKE_STYLE_MARKER
+        // Adaptive Pencil routing: fine sizes (<= 0.55x, < 2.5px) use BOOX FOUNTAIN with graphite
+        // tint so they draw razor-thin 1-2px at 12ms (bypassing CHARCOAL's minimum stamp floor)
+        // and silently micro-settle into exact charcoal tooth 180ms after lift; medium/wide sizes
+        // use BOOX CHARCOAL (V1) for 12ms live charcoal texture.
+        val finePencil = state.brush == ProductBrush.PENCIL && state.widthScale <= 0.55f
+        val sdkStyle = when {
+            finePencil -> TouchHelper.STROKE_STYLE_FOUNTAIN
+            state.brush == ProductBrush.PENCIL -> TouchHelper.STROKE_STYLE_CHARCOAL
+            state.brush == ProductBrush.FINELINER -> TouchHelper.STROKE_STYLE_PENCIL
+            state.brush == ProductBrush.CONTOUR -> TouchHelper.STROKE_STYLE_FOUNTAIN
+            state.brush == ProductBrush.CHISEL -> TouchHelper.STROKE_STYLE_SQUARE_PEN
+            state.brush == ProductBrush.BRUSH -> TouchHelper.STROKE_STYLE_NEO_BRUSH
+            else -> TouchHelper.STROKE_STYLE_MARKER
         }
-        val mult = if (state.brush.pressureSensitive) profile.booxLiveWidthMult * curveScale * handComp else profile.booxLiveWidthMult
+        val baseMult = if (finePencil) 1.15f else profile.booxLiveWidthMult
+        val mult = if (state.brush.pressureSensitive) baseMult * curveScale * handComp else baseMult
         // Constant screen-space brush width regardless of zoom: zooming in draws fine detail
         // (stored with worldScale = widthScale / camera.scale) while the nib stays true to the slider.
         val minFloor = if (state.brush == ProductBrush.PENCIL) 0.5f else 1.0f
         val scaledMinPx = (profile.booxLiveMinPx * state.widthScale.coerceAtMost(1.0f)).coerceAtLeast(minFloor)
         val minLivePx = if (state.brush.pressureSensitive) scaledMinPx else 1.2f
         val w = (profile.maxWidth * state.widthScale * mult).coerceAtLeast(minLivePx)
-        val argb = if (profile.booxLiveTintWhite > 0f) blendWhite(state.color.argb, profile.booxLiveTintWhite) else state.color.argb
+        val tint = if (finePencil) 0.20f else profile.booxLiveTintWhite
+        val argb = if (tint > 0f) blendWhite(state.color.argb, tint) else state.color.argb
         return NativeBrush(sdkStyle, w, argb)
     }
 
@@ -880,6 +920,11 @@ class BooxTouchHelperBridge : FastInkBridge {
         // Android main thread so fresh canvases never hit CalledFromWrongThreadException.
         runOnUiThread(v) {
             callbacks?.onRawStrokeCommitted(st.brush, st.color, worldScale, packed, alreadySnappedLive = false)
+            when (st.brush) {
+                ProductBrush.MARKER -> scheduleMicroSettle(delayMs = 40L)
+                ProductBrush.PENCIL -> scheduleMicroSettle(delayMs = 180L)
+                else -> Unit
+            }
         }
     }
 
@@ -922,6 +967,7 @@ class BooxTouchHelperBridge : FastInkBridge {
 
     private fun pauseHelper(flush: Boolean) {
         cancelIdleRawPause()
+        cancelMicroSettle()
         cancelHoldSnap()
         val open = rawInkState as? RawInkState.Open ?: return
         val hadStranded = drainStrandedDraft()
@@ -938,6 +984,7 @@ class BooxTouchHelperBridge : FastInkBridge {
 
     private fun closeHelper(flush: Boolean) {
         cancelIdleRawPause()
+        cancelMicroSettle()
         cancelHoldSnap()
         val open = rawInkState as? RawInkState.Open ?: return
         rawInkState = RawInkState.Closed

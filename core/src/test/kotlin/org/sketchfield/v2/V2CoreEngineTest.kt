@@ -59,7 +59,7 @@ class V2CoreEngineTest {
         assertTrue("Expected angled pencil ($angled) > upright ($upright)", angled > upright * 1.6f)
         assertTrue(StylusCalibration.pencilAlpha(0.5f, 1.0f) < StylusCalibration.pencilAlpha(0.5f, 0.0f))
         // Marker (multi-pass GPU MULTIPLY wash) and White never claim BOOX raw ink; opaque dark brushes do.
-        assertFalse(ProductBrush.MARKER.supportsHardwareRawInk(PaletteColor.GRAY_LIGHT))
+        assertTrue(ProductBrush.MARKER.supportsHardwareRawInk(PaletteColor.GRAY_LIGHT))
         assertFalse(ProductBrush.MARKER.supportsHardwareRawInk(PaletteColor.WHITE))
         assertFalse(ProductBrush.BRUSH.supportsHardwareRawInk(PaletteColor.WHITE))
         assertFalse(ProductBrush.CHISEL.supportsHardwareRawInk(PaletteColor.WHITE))

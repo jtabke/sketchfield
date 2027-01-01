@@ -416,9 +416,12 @@ class BooxTouchHelperBridge : FastInkBridge {
                     }
                 }
             }
-            val tilt = event.getAxisValue(MotionEvent.AXIS_TILT, idx)
-            if (tilt.isFinite() && tilt >= 0f) {
-                liveTiltRad = if (action == MotionEvent.ACTION_DOWN) tilt else liveTiltRad * 0.7f + tilt * 0.3f
+            if (action == MotionEvent.ACTION_DOWN || action == MotionEvent.ACTION_MOVE) {
+                val stylusIdx = (0 until event.pointerCount).firstOrNull(::isStylus) ?: idx
+                val tilt = event.getAxisValue(MotionEvent.AXIS_TILT, stylusIdx)
+                if (tilt.isFinite() && tilt >= 0f) {
+                    liveTiltRad = if (action == MotionEvent.ACTION_DOWN) tilt else liveTiltRad * 0.7f + tilt * 0.3f
+                }
             }
             open.helper.onTouchEvent(event)
             return true
@@ -492,7 +495,7 @@ class BooxTouchHelperBridge : FastInkBridge {
         val profile = state.brush.profile
         val handComp = if (state.brush.pressureSensitive) state.stylusProfile.booxHandCompensation() else 1f
         val sdkStyle = when (state.brush) {
-            ProductBrush.PENCIL -> TouchHelper.STROKE_STYLE_CHARCOAL_V2
+            ProductBrush.PENCIL -> TouchHelper.STROKE_STYLE_CHARCOAL
             ProductBrush.FINELINER -> TouchHelper.STROKE_STYLE_PENCIL
             ProductBrush.CONTOUR -> TouchHelper.STROKE_STYLE_FOUNTAIN
             ProductBrush.CHISEL -> TouchHelper.STROKE_STYLE_SQUARE_PEN
@@ -549,24 +552,28 @@ class BooxTouchHelperBridge : FastInkBridge {
                 val updated = runCatching {
                     val h = current.helper
                     if (hasPendingRawInk) {
-                        // Phase 1: pause raw drawing so HWEpdcManager latches the new color/style
+                        // Phase 1: pause raw drawing so HWEpdcManager latches the new color/style/width
                         // cleanly AND flush the pending raw stroke to the GPU View before BOOX's
                         // raw overlay clears. Keep PEN_PAUSE open for ~160 ms so the flushed
                         // stroke & rail highlight finish painting.
+                        h.setRawDrawingRenderEnabled(false)
                         h.setRawDrawingEnabled(false)
                         flushPendingRawInk()
                         h.setStrokeStyle(desired.sdkStyle).setStrokeWidth(desired.widthPx).setStrokeColor(desired.argb)
                         if (immediateResume) {
-                            h.setRawDrawingEnabled(true)
+                            h.setRawDrawingRenderEnabled(true)
+                            h.setRawInputReaderEnable(true)
                             rawInkState = RawInkState.OpenReady(h, desired)
                         } else {
                             rawInkState = RawInkState.PausedForBrushSwitch(h, desired)
                             scheduleSync(delayMs = 160L)
                         }
                     } else {
-                        // No pending raw ink on screen: update in-place without inserting a
-                        // 25 ms EPD VSYNC barrier during rapid rail browsing.
+                        // Always cycle setRawDrawingRenderEnabled(false -> true) so HWEpdcManager
+                        // actually latches the new strokeWidth/strokeStyle/strokeColor on FW 4.x!
+                        h.setRawDrawingRenderEnabled(false)
                         h.setStrokeStyle(desired.sdkStyle).setStrokeWidth(desired.widthPx).setStrokeColor(desired.argb)
+                        h.setRawDrawingRenderEnabled(true)
                         rawInkState = RawInkState.OpenReady(h, desired)
                     }
                 }
@@ -588,8 +595,11 @@ class BooxTouchHelperBridge : FastInkBridge {
                         }
                     }
                     // Phase 2 (or immediate stylus touch): resume hardware raw drawing with the
-                    // newly latched brush & color.
-                    h.setRawDrawingEnabled(true)
+                    // newly latched brush & color (avoid setRawDrawingEnabled(true) which calls
+                    // resetPenDefaultRawDrawing() and wipes stroke style/width!).
+                    h.setStrokeStyle(desired.sdkStyle).setStrokeWidth(desired.widthPx).setStrokeColor(desired.argb)
+                    h.setRawDrawingRenderEnabled(true)
+                    h.setRawInputReaderEnable(true)
                     rawInkState = RawInkState.OpenReady(h, desired)
                 }
                 if (resumedOk.isFailure) {
@@ -822,16 +832,18 @@ class BooxTouchHelperBridge : FastInkBridge {
 
         try {
             val h = TouchHelper.create(v, TouchHelper.FEATURE_ALL_TOUCH_RENDER, cb, false)
-            runCatching { h.setFilterRepeatMovePoint(true) }
-            h.setStrokeWidth(brush.widthPx)
             h.enableFingerTouch(false)
             h.onlyEnableFingerTouch(false)
-            h.setStrokeColor(brush.argb).setLimitRect(limit, emptyList()).openRawDrawing()
+            h.setLimitRect(limit, emptyList()).openRawDrawing()
+            // Arm in Onyx FW 4.x's verified order: reset defaults FIRST, then apply style/width/color,
+            // then enable input & render (calling setRawDrawingEnabled(true) AFTER setStrokeStyle/Width
+            // runs resetPenDefaultRawDrawing() and wipes our brush settings!).
+            runCatching { h.resetPenDefaultRawDrawing() }
             h.setStrokeStyle(brush.sdkStyle).setStrokeWidth(brush.widthPx).setStrokeColor(brush.argb)
             @Suppress("DEPRECATION")
             h.setPenUpRefreshEnabled(false)
-            h.setRawDrawingRenderEnabled(false)
-            h.setRawDrawingEnabled(true)
+            h.setRawInputReaderEnable(true)
+            h.setRawDrawingRenderEnabled(true)
             rawInkState = RawInkState.OpenReady(h, brush)
         } catch (e: Throwable) {
             Log.w(TAG, "Failed to open TouchHelper; falling back", e)

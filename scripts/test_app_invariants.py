@@ -249,6 +249,16 @@ class AppArchitectureInvariantsTest(unittest.TestCase):
             "BooxTouchHelperBridge must capture AXIS_TILT for tilt-sensitive Pencil rerender parity",
         )
         self.assertNotIn(
+            "setFilterRepeatMovePoint(",
+            boox_bridge,
+            "Onyx SDK setFilterRepeatMovePoint() mistakenly calls setPenUpRefreshEnabled(); never call it",
+        )
+        self.assertNotIn(
+            ".setRawDrawingEnabled(true)",
+            boox_bridge,
+            "setRawDrawingEnabled(true) calls resetPenDefaultRawDrawing() and wipes style/width; use setRawInputReaderEnable(true) + setRawDrawingRenderEnabled(true)",
+        )
+        self.assertNotIn(
             "maxOf(0.55f,",
             compiler,
             "StrokeGeometryCompiler minStep must scale with stroke width (no fixed 0.55 world-unit floor that chords zoomed-in curves)",

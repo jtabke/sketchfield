@@ -61,15 +61,15 @@ enum class ProductBrush(
         displayName = "Pencil",
         roleLabel = "Sketch & tilt shade",
         profile = BrushProfile(
-            minWidth = 4.2f,
-            maxWidth = 14.0f,
-            pressureExp = 1.10f,
+            minWidth = 1.6f,
+            maxWidth = 7.2f,
+            pressureExp = 1.20f,
             tiltWidthMax = 2.4f,
             blendKind = BlendKind.GRAPHITE_GRAIN,
             baseAlpha = 220,
-            booxLiveWidthMult = 0.22f,
+            booxLiveWidthMult = 0.95f,
             booxLiveTintWhite = 0f,
-            booxLiveMinPx = 0.6f,
+            booxLiveMinPx = 1.4f,
         ),
         defaultScale = 1.0f,
         pressureSensitive = true,
@@ -388,8 +388,8 @@ object StylusCalibration {
     const val MARKER_ALPHA = 84
     const val WHITE_MARKER_ALPHA = 150
 
-    /** Shared fine charcoal/graphite tooth floors (bands 0..3): low pores keep grain visible even at firm pressure. */
-    val PENCIL_GRAIN_FLOORS = intArrayOf(18, 28, 42, 60)
+    /** Shared fine charcoal/graphite tooth floors (bands 0..3): visible paper pores while keeping thin lines continuous. */
+    val PENCIL_GRAIN_FLOORS = intArrayOf(36, 44, 54, 68)
 
     /** Fine paper-tooth stipple mean alphas (bands 0..3): crisp charcoal tooth on pass 1, builds up on overlap. */
     private val PENCIL_GRAIN_MEANS = floatArrayOf(0.46f, 0.56f, 0.67f, 0.77f)

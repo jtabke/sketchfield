@@ -564,6 +564,7 @@ class StrokeRenderer {
             }
             is StrokeGeometryCompiler.CachedStroke.PencilRuns -> {
                 fillPaint.color = argb
+                fillPaint.isFilterBitmap = false
                 fillPaint.blendMode = if (color == PaletteColor.WHITE || fastLivePreview) null else BlendMode.MULTIPLY
                 val phase = (strokeId and 3L).toInt()
                 var activeBand = -1
@@ -577,6 +578,7 @@ class StrokeRenderer {
                         canvas.drawPath(run.path, fillPaint)
                     }
                 } finally {
+                    fillPaint.isFilterBitmap = true
                     fillPaint.blendMode = null
                     fillPaint.shader = null
                     fillPaint.alpha = 255

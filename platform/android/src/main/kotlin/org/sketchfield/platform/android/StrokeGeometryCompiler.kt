@@ -658,7 +658,6 @@ internal class StrokeGeometryCompiler {
             if (tx == fx && ty == fy) continue
             if (nextBand != runBand || nextAlpha != runAlpha) {
                 appendRibbonToPath(curPath, ribX, ribY, ribR, ribLx, ribLy, ribRx, ribRy, ribN, addJointCaps = true)
-                if (fw * 0.5f >= 0.02f) curPath.addCircle(fx, fy, fw * 0.5f, Path.Direction.CCW)
                 runs.add(CachedStroke.PencilRun(curPath, runBand, runAlpha))
                 ribN = 0
                 curPath = Path()

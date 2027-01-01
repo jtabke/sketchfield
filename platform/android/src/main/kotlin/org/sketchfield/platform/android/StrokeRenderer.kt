@@ -582,13 +582,9 @@ class StrokeRenderer {
                 fillPaint.color = Color.WHITE
                 fillPaint.alpha = 255
                 fillPaint.isFilterBitmap = true
-                fillPaint.blendMode = if (color == PaletteColor.WHITE || fastLivePreview) null else BlendMode.MULTIPLY
-                try {
-                    for (chunk in cached.chunks) {
-                        canvas.drawBitmap(chunk.bitmap, chunk.x, chunk.y, fillPaint)
-                    }
-                } finally {
-                    fillPaint.blendMode = null
+                fillPaint.blendMode = null
+                for (chunk in cached.chunks) {
+                    canvas.drawBitmap(chunk.bitmap, chunk.x, chunk.y, fillPaint)
                 }
             }
             is StrokeGeometryCompiler.CachedStroke.PencilDabs -> {

@@ -7,6 +7,7 @@ import com.onyx.android.sdk.pen.NeoPenConfig
 import com.onyx.android.sdk.pen.PenResult
 import com.onyx.android.sdk.pen.PenTextureResult
 import kotlin.math.PI
+import kotlin.math.pow
 import kotlin.math.roundToInt
 import org.sketchfield.platform.android.NativePencilRenderer
 import org.sketchfield.v2.ink.PackedSamples
@@ -51,11 +52,15 @@ class BooxCharcoalRenderer : NativePencilRenderer {
         val pts = ArrayList<TouchPoint>(maxOf(n, 2))
         for (i in 0 until n) {
             val tiltDeg = ((samples.tiltRad(i) * 180.0 / PI).roundToInt()).coerceIn(0, 85)
+            // PackedSamples stores PressureFeel.BALANCED-calibrated pressure (which boosts light
+            // 0.18 sketching force to ~0.50). Invert back to linear raw Wacom force so NeoCharcoalPen
+            // receives the exact same pressure distribution as BOOX hardware TouchHelper!
+            val rawPressure = uncalibrateBalancedPressure(samples.pressure(i))
             pts.add(
                 TouchPoint(
                     relX[i] + shiftX,
                     relY[i] + shiftY,
-                    samples.pressure(i).coerceIn(0.01f, 1f),
+                    rawPressure,
                     1f,
                     tiltDeg,
                     0,
@@ -121,5 +126,13 @@ class BooxCharcoalRenderer : NativePencilRenderer {
     companion object {
         private const val TAG = "SketchfieldBooxCharcoal"
         internal const val CHARCOAL_TILT_SCALE = 1.8f
+
+        /** Exact closed-form inverse of PressureFeel.BALANCED (gamma=0.78, k=0.55). */
+        private fun uncalibrateBalancedPressure(cal: Float): Float {
+            val c = cal.coerceIn(0.005f, 1.0f).toDouble()
+            if (c >= 0.999) return 1.0f
+            val pg = (0.55 * c) / (1.55 - c)
+            return pg.pow(1.0 / 0.78).toFloat().coerceIn(0.01f, 1.0f)
+        }
     }
 }

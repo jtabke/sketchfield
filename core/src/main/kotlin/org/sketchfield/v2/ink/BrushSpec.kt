@@ -34,6 +34,9 @@ data class BrushProfile(
     val booxLiveWidthMult: Float = 1.0f,
     val booxLiveTintWhite: Float = 0f,
     val booxLiveMinPx: Float = 1.2f,
+    val minScale: Float = 0.45f,
+    val maxScale: Float = 3.60f,
+    val sizePresets: List<Float> = listOf(0.55f, 1.0f, 1.80f, 3.00f),
 )
 
 /**
@@ -70,6 +73,9 @@ enum class ProductBrush(
             booxLiveWidthMult = 0.95f,
             booxLiveTintWhite = 0f,
             booxLiveMinPx = 1.4f,
+            minScale = 0.70f,
+            maxScale = 3.20f,
+            sizePresets = listOf(0.70f, 1.00f, 1.70f, 2.60f),
         ),
         defaultScale = 1.0f,
         pressureSensitive = true,
@@ -87,6 +93,9 @@ enum class ProductBrush(
             blendKind = BlendKind.OPAQUE,
             booxLiveWidthMult = 1.00f,
             booxLiveMinPx = 1.2f,
+            minScale = 0.55f,
+            maxScale = 3.60f,
+            sizePresets = listOf(0.55f, 1.00f, 1.80f, 3.00f),
         ),
         defaultScale = 1.0f,
         pressureSensitive = false,
@@ -105,6 +114,9 @@ enum class ProductBrush(
             blendKind = BlendKind.OPAQUE,
             booxLiveWidthMult = 1.15f,
             booxLiveMinPx = 5.8f,
+            minScale = 0.45f,
+            maxScale = 3.80f,
+            sizePresets = listOf(0.55f, 1.00f, 1.85f, 3.10f),
         ),
         defaultScale = 1.0f,
         pressureSensitive = true,
@@ -124,6 +136,9 @@ enum class ProductBrush(
             booxLiveWidthMult = 1.00f,
             booxLiveTintWhite = 0f,
             booxLiveMinPx = 3.2f,
+            minScale = 0.55f,
+            maxScale = 3.60f,
+            sizePresets = listOf(0.60f, 1.00f, 1.80f, 3.00f),
         ),
         defaultScale = 1.0f,
         pressureSensitive = true,
@@ -142,6 +157,9 @@ enum class ProductBrush(
             blendKind = BlendKind.OPAQUE,
             booxLiveWidthMult = 1.18f,
             booxLiveMinPx = 5.2f,
+            minScale = 0.45f,
+            maxScale = 3.50f,
+            sizePresets = listOf(0.55f, 1.00f, 1.80f, 2.90f),
         ),
         defaultScale = 1.0f,
         pressureSensitive = true,
@@ -160,6 +178,9 @@ enum class ProductBrush(
             baseAlpha = 84,
             booxLiveWidthMult = 1.00f,
             booxLiveTintWhite = 0.62f,
+            minScale = 0.50f,
+            maxScale = 3.20f,
+            sizePresets = listOf(0.55f, 1.00f, 1.80f, 2.80f),
         ),
         defaultScale = 1.0f,
         pressureSensitive = false,
@@ -169,6 +190,18 @@ enum class ProductBrush(
 
     val minWidth: Float get() = profile.minWidth
     val maxWidth: Float get() = profile.maxWidth
+
+    /** Clamp a UI brush scale to this brush's honest physical hardware/render range. */
+    fun clampScale(scale: Float): Float = scale.coerceIn(profile.minScale, profile.maxScale)
+
+    /** Quantized 0..3 size bucket for compact rail visual indicators. */
+    fun sizeBucket(scale: Float): Int {
+        val clamped = clampScale(scale).toDouble()
+        val lo = profile.minScale.toDouble()
+        val hi = profile.maxScale.toDouble()
+        val frac = (kotlin.math.ln(clamped / lo) / kotlin.math.ln(hi / lo)).coerceIn(0.0, 1.0)
+        return (frac * 3.0 + 0.5).toInt().coerceIn(0, 3)
+    }
 
     /** Precomputed 257-entry LUT for `p.pow(profile.pressureExp)` to avoid per-sample `Double.pow()`. */
     private val pressureLut: FloatArray = FloatArray(257) { i ->

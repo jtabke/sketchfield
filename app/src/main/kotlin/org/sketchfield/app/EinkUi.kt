@@ -202,7 +202,12 @@ internal fun Context.colorSwatch(color: PaletteColor, sizePx: Int): Drawable = G
     setStroke(dp(1.5f).coerceAtLeast(2), getColor(R.color.editor_ink))
 }
 
-internal fun Context.buildBrushBadge(brush: ProductBrush, color: PaletteColor, selected: Boolean): Drawable {
+internal fun Context.buildBrushBadge(
+    brush: ProductBrush,
+    color: PaletteColor,
+    selected: Boolean,
+    sizeBucket: Int = 1,
+): Drawable {
     val iconRes = when (brush) {
         ProductBrush.PENCIL -> R.drawable.ic_pencil
         ProductBrush.FINELINER -> R.drawable.ic_fineliner
@@ -227,20 +232,28 @@ internal fun Context.buildBrushBadge(brush: ProductBrush, color: PaletteColor, s
         strokeWidth = 1.2f * d
         this.color = if (color == PaletteColor.WHITE) ink else Color.WHITE
     }
-    val iconSize = dp(21)
+    val dotRadius = when (sizeBucket.coerceIn(0, 3)) {
+        0 -> 2.4f * d
+        1 -> 3.2f * d
+        2 -> 4.0f * d
+        else -> 4.7f * d
+    }
+    val iconSize = dp(27)
     return object : Drawable() {
-        override fun getIntrinsicWidth(): Int = dp(46)
-        override fun getIntrinsicHeight(): Int = dp(42)
+        override fun getIntrinsicWidth(): Int = dp(48)
+        override fun getIntrinsicHeight(): Int = dp(46)
         override fun draw(canvas: Canvas) {
             val b = bounds
             val cx = b.exactCenterX()
             val left = (cx - iconSize * 0.5f).toInt()
-            val top = b.top + dp(3)
+            val top = b.top + dp(2)
             base.setBounds(left, top, left + iconSize, top + iconSize)
             base.draw(canvas)
-            canvas.drawCircle(left + iconSize + 1f * d, top + 4f * d, 3.5f * d, dotFill)
-            canvas.drawCircle(left + iconSize + 1f * d, top + 4f * d, 3.5f * d, dotRing)
-            canvas.drawText(brush.shortLabel, cx, b.bottom - 3f * d, textPaint)
+            val dotCx = b.right - 6.5f * d
+            val dotCy = b.top + 6.5f * d
+            canvas.drawCircle(dotCx, dotCy, dotRadius, dotFill)
+            canvas.drawCircle(dotCx, dotCy, dotRadius, dotRing)
+            canvas.drawText(brush.shortLabel, cx, b.bottom - 2.5f * d, textPaint)
         }
         override fun setAlpha(alpha: Int) { base.alpha = alpha }
         override fun setColorFilter(cf: ColorFilter?) { base.colorFilter = cf }

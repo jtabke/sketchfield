@@ -35,7 +35,9 @@ import org.sketchfield.v2.tools.ShapeKind
 internal fun StudioActivity.showBrushTuneOverlay(anchorView: View? = null) {
     val st = canvasView.toolState
     val brush = st.brush
-    var curScale = st.widthScale
+    val minS = brush.profile.minScale.toDouble()
+    val maxS = brush.profile.maxScale.toDouble()
+    var curScale = brush.clampScale(st.widthScale)
     var curColor = st.color
 
     val box = LinearLayout(this).apply {
@@ -58,37 +60,38 @@ internal fun StudioActivity.showBrushTuneOverlay(anchorView: View? = null) {
 
     val previewView = ImageView(this).apply { scaleType = ImageView.ScaleType.FIT_XY }
     val sizeLabel = sectionHint("")
-    val sizePresets = listOf(0.4f, 1.0f, 2.2f, 3.8f)
+    val sizePresets = brush.profile.sizePresets
     lateinit var presetChips: VisualChipGroup
     lateinit var sizeSlider: SeekBar
 
-    // Perceptual exponential mapping (0..40 -> 0.25x..5.0x) so both razor-fine & bold strokes feel unmistakable.
+    // Perceptual exponential mapping across this brush's honest physical range [minScale..maxScale].
     fun progressToScale(v: Int): Float {
         val frac = (v.coerceIn(0, 40)) / 40.0
-        val raw = 0.25 * (5.0 / 0.25).pow(frac)
-        return ((raw * 20.0).roundToInt() / 20.0).toFloat().coerceIn(0.25f, 5.0f)
+        val raw = minS * (maxS / minS).pow(frac)
+        return brush.clampScale(((raw * 20.0).roundToInt() / 20.0).toFloat())
     }
     fun scaleToProgress(s: Float): Int {
-        val clamped = s.coerceIn(0.25f, 5.0f).toDouble()
-        val frac = ln(clamped / 0.25) / ln(5.0 / 0.25)
+        val clamped = brush.clampScale(s).toDouble()
+        val frac = ln(clamped / minS) / ln(maxS / minS)
         return (frac * 40.0).roundToInt().coerceIn(0, 40)
     }
 
     fun refreshPreview() {
         val midPx = brush.widthAt(0.55f, curScale)
-        sizeLabel.text = "Size: ${"%.1f".format(midPx)} px (${"%.1f".format(curScale)}×)"
+        sizeLabel.text = "${"%.1f".format(midPx)} px"
         previewView.background = einkPreviewFrame(
             bgColor = if (curColor == PaletteColor.WHITE) Color.rgb(180, 180, 180) else Color.WHITE,
         )
         previewView.setImageDrawable(SquigglePreviewDrawable(this, brush, curColor, curScale))
-        presetChips.setActive { i -> abs(curScale - sizePresets[i]) / sizePresets[i] < 0.14f }
+        presetChips.setActive { i -> abs(curScale - sizePresets[i]) / sizePresets[i] < 0.12f }
     }
 
     fun applyScale(nextScale: Float, syncSlider: Boolean) {
-        curScale = nextScale.coerceIn(0.25f, 5.0f)
+        curScale = brush.clampScale(nextScale)
         brushScales[brush] = curScale
         studioPrefs.setBrushScale(brush, curScale)
         canvasView.toolState = canvasView.toolState.copy(widthScale = curScale)
+        syncRailVisuals()
         if (syncSlider) sizeSlider.progress = scaleToProgress(curScale)
         refreshPreview()
     }
@@ -107,6 +110,7 @@ internal fun StudioActivity.showBrushTuneOverlay(anchorView: View? = null) {
             brushScales[brush] = curScale
             studioPrefs.setBrushScale(brush, curScale)
             canvasView.toolState = canvasView.toolState.copy(widthScale = curScale)
+            syncRailVisuals()
         }
     }
     box.addView(sizeSlider, LinearLayout.LayoutParams(-1, dp(40)).apply { bottomMargin = dp(8) })
@@ -284,9 +288,9 @@ internal fun StudioActivity.showEraserTuneOverlay(anchorView: View? = null) {
 internal fun StudioActivity.showShapePickerOverlay(anchorView: View? = null) {
     val box = einkSheetColumn()
     val brush = canvasView.toolState.brush
-    var curScale = canvasView.toolState.widthScale
+    var curScale = brush.clampScale(canvasView.toolState.widthScale)
     var curStyle = canvasView.lineStyle
-    val sizePresets = listOf(0.5f, 1.0f, 2.2f, 3.8f)
+    val sizePresets = brush.profile.sizePresets
     val inkColor = getColor(R.color.editor_ink)
 
     val header = LinearLayout(this).apply {
@@ -433,6 +437,7 @@ internal fun StudioActivity.showShapePickerOverlay(anchorView: View? = null) {
         brushScales[brush] = curScale
         studioPrefs.setBrushScale(brush, curScale)
         canvasView.toolState = canvasView.toolState.copy(widthScale = curScale)
+        syncRailVisuals()
         refreshStyleAndSizeUi()
     }
     refreshStyleAndSizeUi()

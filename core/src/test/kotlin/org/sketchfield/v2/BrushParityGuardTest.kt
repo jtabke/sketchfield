@@ -218,4 +218,28 @@ class BrushParityGuardTest {
         }.toSet()
         assertEquals("Left-rail accents must occupy 6 distinct Kaleido 3 octants", 6, railOctants.size)
     }
+
+    @Test fun allBrushSizeRangesAndPresetsMatchPhysicalCapabilities() {
+        for (brush in ProductBrush.entries) {
+            val p = brush.profile
+            assertTrue("${brush.displayName} minScale (${p.minScale}) must be < maxScale (${p.maxScale})", p.minScale < p.maxScale)
+            assertTrue("${brush.displayName} defaultScale must be within [minScale, maxScale]", brush.defaultScale in p.minScale..p.maxScale)
+            assertEquals("${brush.displayName} must expose 4 calibrated size presets", 4, p.sizePresets.size)
+            for (i in p.sizePresets.indices) {
+                val s = p.sizePresets[i]
+                assertTrue("${brush.displayName} preset[$i]=$s outside [${p.minScale}, ${p.maxScale}]", s in p.minScale..p.maxScale)
+                if (i > 0) {
+                    assertTrue("${brush.displayName} presets must be strictly increasing", s > p.sizePresets[i - 1])
+                }
+            }
+            assertEquals(0, brush.sizeBucket(p.minScale))
+            assertEquals(3, brush.sizeBucket(p.maxScale))
+        }
+        // Pencil never promises a fake 1px hairline below BOOX CHARCOAL's physical stamp floor.
+        val minPencilMidPx = ProductBrush.PENCIL.widthAt(0.55f, ProductBrush.PENCIL.profile.minScale)
+        assertTrue("Pencil minimum mid-pressure width ($minPencilMidPx px) should honestly match CHARCOAL floor (>= 2.8px)", minPencilMidPx >= 2.8f)
+        // Fineliner reaches crisp ~1.2px technical hairlines at its minimum stop.
+        val minFinelinerPx = ProductBrush.FINELINER.widthAt(0.55f, ProductBrush.FINELINER.profile.minScale)
+        assertTrue("Fineliner minimum width ($minFinelinerPx px) should reach crisp <= 1.3px hairlines", minFinelinerPx <= 1.3f)
+    }
 }

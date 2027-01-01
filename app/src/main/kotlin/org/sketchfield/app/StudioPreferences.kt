@@ -93,12 +93,11 @@ internal class StudioPreferences(private val prefs: SharedPreferences) {
     }
 
     fun brushScale(brush: ProductBrush): Float =
-        prefs.getFloat("$KEY_SCALE_PREFIX${brush.wire}", brush.defaultScale)
-            .coerceIn(MIN_BRUSH_SCALE, MAX_BRUSH_SCALE)
+        brush.clampScale(prefs.getFloat("$KEY_SCALE_PREFIX${brush.wire}", brush.defaultScale))
 
     fun setBrushScale(brush: ProductBrush, scale: Float) {
         prefs.edit()
-            .putFloat("$KEY_SCALE_PREFIX${brush.wire}", scale.coerceIn(MIN_BRUSH_SCALE, MAX_BRUSH_SCALE))
+            .putFloat("$KEY_SCALE_PREFIX${brush.wire}", brush.clampScale(scale))
             .apply()
     }
 
@@ -123,7 +122,5 @@ internal class StudioPreferences(private val prefs: SharedPreferences) {
         private const val DEFAULT_ERASER_RADIUS_PX = 18f
         private const val MIN_ERASER_RADIUS_PX = 6f
         private const val MAX_ERASER_RADIUS_PX = 64f
-        private const val MIN_BRUSH_SCALE = 0.35f
-        private const val MAX_BRUSH_SCALE = 5.0f
     }
 }

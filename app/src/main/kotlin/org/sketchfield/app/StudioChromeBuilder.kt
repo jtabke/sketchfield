@@ -171,7 +171,7 @@ internal object StudioChromeBuilder {
                     setOnClickListener { onBrushTapped(brush) }
                 }
                 brushButtons[brush] = btn
-                col.addView(btn, LinearLayout.LayoutParams(dp(50), dp(46)).apply { bottomMargin = dp(2) })
+                col.addView(btn, LinearLayout.LayoutParams(dp(50), dp(50)).apply { bottomMargin = dp(2) })
             }
 
             col.addView(einkDivider(), LinearLayout.LayoutParams(dp(30), dp(1.5f).coerceAtLeast(2)).apply {

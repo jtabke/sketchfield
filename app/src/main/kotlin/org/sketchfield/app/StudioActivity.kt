@@ -79,7 +79,12 @@ class StudioActivity : Activity() {
     internal var stylusProfile: StylusProfile = StylusProfile.DEFAULT
 
     // Cached rail button state so tapping a brush never rebuilds unchanged drawables (zero UI lag!).
-    private data class BrushVisualKey(val brush: ProductBrush, val color: PaletteColor, val selected: Boolean)
+    private data class BrushVisualKey(
+        val brush: ProductBrush,
+        val color: PaletteColor,
+        val selected: Boolean,
+        val sizeBucket: Int,
+    )
     private data class ShapeVisualKey(val kind: org.sketchfield.v2.tools.ShapeKind, val style: org.sketchfield.v2.tools.LineStyle)
     private val lastBrushKey = HashMap<ProductBrush, BrushVisualKey>()
     private val cachedBrushDrawables = HashMap<BrushVisualKey, Drawable>()
@@ -490,11 +495,13 @@ class StudioActivity : Activity() {
         for ((brush, btn) in brushButtons) {
             val sel = drawing && st.brush == brush
             val col = brushColors[brush] ?: PaletteColor.BLACK
-            val key = BrushVisualKey(brush, col, sel)
+            val scale = brushScales[brush] ?: brush.defaultScale
+            val bucket = brush.sizeBucket(scale)
+            val key = BrushVisualKey(brush, col, sel, bucket)
             if (lastBrushKey[brush] != key) {
                 lastBrushKey[brush] = key
                 btn.markActive(sel)
-                btn.setImageDrawable(cachedBrushDrawables.getOrPut(key) { buildBrushBadge(brush, col, sel) })
+                btn.setImageDrawable(cachedBrushDrawables.getOrPut(key) { buildBrushBadge(brush, col, sel, bucket) })
             }
         }
         eraserBtn.markActive(m == EditorMode.ERASER || st.eraserMode)

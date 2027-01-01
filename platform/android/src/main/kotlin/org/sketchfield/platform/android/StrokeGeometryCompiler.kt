@@ -644,6 +644,10 @@ internal class StrokeGeometryCompiler {
             ribX[ribN] = x; ribY[ribN] = y; ribR[ribN] = r; ribN++
         }
         push(fx, fy, fw * 0.5f)
+        var hasHeading = false
+        var refDx = 0f
+        var refDy = 0f
+        var passArc = 0f
         for (i in 1 until n) {
             val sp = samples.pressure(i); val st = samples.tiltRad(i)
             val tx = (samples.x(i) - ox).toFloat()
@@ -656,7 +660,38 @@ internal class StrokeGeometryCompiler {
             if (i < n - 1 && abs(tx - fx) < minStep && abs(ty - fy) < minStep && abs(tw - fw) < minDw &&
                 nextBand == runBand && nextAlpha == runAlpha) continue
             if (tx == fx && ty == fy) continue
-            if (nextBand != runBand || nextAlpha != runAlpha) {
+
+            // Split into a new PencilRun on back-and-forth direction reversals so scribble shading
+            // within a single continuous stroke builds up charcoal density via BlendMode.MULTIPLY
+            // + phase-shifted paper tooth just like BOOX's live STROKE_STYLE_CHARCOAL.
+            val segDx = tx - fx
+            val segDy = ty - fy
+            val segLen = sqrt(segDx * segDx + segDy * segDy)
+            passArc += segLen
+            var reversed = false
+            val minSeg = minOf(0.5f, fw * 0.08f).coerceAtLeast(0.01f)
+            if (segLen >= minSeg) {
+                val ux = segDx / segLen
+                val uy = segDy / segLen
+                if (!hasHeading) {
+                    refDx = ux; refDy = uy; hasHeading = true
+                } else {
+                    val minTurnArc = (fw * 0.65f).coerceAtLeast(0.25f)
+                    if (passArc >= minTurnArc && (refDx * ux + refDy * uy) < -0.20f) {
+                        reversed = true
+                        refDx = ux; refDy = uy; passArc = 0f
+                    } else {
+                        val bx = refDx * 0.72f + ux * 0.28f
+                        val by = refDy * 0.72f + uy * 0.28f
+                        val bl = sqrt(bx * bx + by * by)
+                        if (bl > 1e-4f) {
+                            refDx = bx / bl; refDy = by / bl
+                        }
+                    }
+                }
+            }
+
+            if (nextBand != runBand || nextAlpha != runAlpha || reversed) {
                 appendRibbonToPath(curPath, ribX, ribY, ribR, ribLx, ribLy, ribRx, ribRy, ribN, addJointCaps = true)
                 runs.add(CachedStroke.PencilRun(curPath, runBand, runAlpha))
                 ribN = 0

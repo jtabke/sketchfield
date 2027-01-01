@@ -566,14 +566,17 @@ class StrokeRenderer {
                 fillPaint.color = argb
                 fillPaint.isFilterBitmap = false
                 fillPaint.blendMode = if (color == PaletteColor.WHITE || fastLivePreview) null else BlendMode.MULTIPLY
-                val phase = (strokeId and 3L).toInt()
                 var activeBand = -1
+                var activePhase = -1
                 try {
-                    for (run in cached.runs) {
+                    for (runIdx in cached.runs.indices) {
+                        val run = cached.runs[runIdx]
+                        val phase = ((strokeId + runIdx) and 3L).toInt()
                         fillPaint.alpha = run.alpha
-                        if (run.band != activeBand) {
+                        if (run.band != activeBand || phase != activePhase) {
                             fillPaint.shader = pencilGrainShaders[run.band][phase]
                             activeBand = run.band
+                            activePhase = phase
                         }
                         canvas.drawPath(run.path, fillPaint)
                     }

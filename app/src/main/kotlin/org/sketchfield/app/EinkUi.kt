@@ -400,14 +400,15 @@ internal class SquigglePreviewDrawable(
             val t = i.toDouble() / steps
             val x = x0 + (x1 - x0) * t
             val y = cy - amp * sin(2.0 * PI * t)
-            // Use realistic sketching pressure for Pencil so NeoCharcoalPen's popover preview
-            // matches normal hand-drawn lightness & porous grain 1:1.
+            // Use realistic sketching pressure & natural ~35° hand-hold tilt for Pencil so
+            // NeoCharcoalPen's popover preview matches real hand-drawn width & porous grain 1:1.
             val p = if (brush == ProductBrush.PENCIL) {
                 (0.22 + 0.42 * sin(PI * t)).toFloat().coerceIn(0.20f, 0.68f)
             } else {
                 (0.18 + 0.72 * sin(PI * t)).toFloat().coerceIn(0.15f, 0.95f)
             }
-            pts.add(InputPoint(x, y, i * 8L, p, 0f))
+            val tilt = if (brush == ProductBrush.PENCIL) 0.62f else 0f
+            pts.add(InputPoint(x, y, i * 8L, p, tilt))
         }
         return PackedSamples.from(pts).also {
             cachedW = w

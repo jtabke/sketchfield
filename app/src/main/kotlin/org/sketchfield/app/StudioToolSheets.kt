@@ -97,7 +97,7 @@ internal fun StudioActivity.showBrushTuneOverlay(anchorView: View? = null) {
     }
 
     box.addView(sizeLabel)
-    box.addView(previewView, LinearLayout.LayoutParams(-1, dp(56)).apply { bottomMargin = dp(6) })
+    box.addView(previewView, LinearLayout.LayoutParams(-1, dp(64)).apply { bottomMargin = dp(6) })
 
     presetChips = box.addDotSizeRow(listOf(2.2f, 3.8f, 5.8f, 8.2f)) { idx ->
         applyScale(sizePresets[idx], syncSlider = true)

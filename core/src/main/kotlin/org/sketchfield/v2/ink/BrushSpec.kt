@@ -211,8 +211,8 @@ enum class ProductBrush(
     /** Honest physical screen-pixel width readout shown in brush/shape popovers. */
     fun displayWidthPx(scale: Float): Float =
         if (this == PENCIL) {
-            // Matches BOOX native NeoCharcoalPen rendered width (~3.0px charcoal fringe + 0.90 * nativeW).
-            3.0f + 0.90f * (profile.maxWidth * profile.booxLiveWidthMult * scale)
+            // Matches BOOX native NeoCharcoalPen rendered width at natural ~35° writing tilt.
+            4.5f + 1.45f * (profile.maxWidth * profile.booxLiveWidthMult * scale)
         } else {
             widthAt(0.55f, scale)
         }

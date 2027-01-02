@@ -235,11 +235,11 @@ class BrushParityGuardTest {
             assertEquals(0, brush.sizeBucket(p.minScale))
             assertEquals(3, brush.sizeBucket(p.maxScale))
         }
-        // Pencil never promises a fake 1px hairline below BOOX CHARCOAL's physical stamp floor.
-        val minPencilMidPx = ProductBrush.PENCIL.widthAt(0.55f, ProductBrush.PENCIL.profile.minScale)
-        assertTrue("Pencil minimum mid-pressure width ($minPencilMidPx px) should honestly match CHARCOAL floor (>= 2.8px)", minPencilMidPx >= 2.8f)
+        // Pencil displayWidthPx honestly reflects BOOX NeoCharcoalPen's ~5px physical floor.
+        val minPencilDisplayPx = ProductBrush.PENCIL.displayWidthPx(ProductBrush.PENCIL.profile.minScale)
+        assertTrue("Pencil minimum display width ($minPencilDisplayPx px) should honestly reflect NeoCharcoalPen floor (>= 5.0px)", minPencilDisplayPx >= 5.0f)
         // Fineliner reaches crisp ~1.2px technical hairlines at its minimum stop.
-        val minFinelinerPx = ProductBrush.FINELINER.widthAt(0.55f, ProductBrush.FINELINER.profile.minScale)
+        val minFinelinerPx = ProductBrush.FINELINER.displayWidthPx(ProductBrush.FINELINER.profile.minScale)
         assertTrue("Fineliner minimum width ($minFinelinerPx px) should reach crisp <= 1.3px hairlines", minFinelinerPx <= 1.3f)
     }
 }

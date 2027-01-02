@@ -77,7 +77,7 @@ internal fun StudioActivity.showBrushTuneOverlay(anchorView: View? = null) {
     }
 
     fun refreshPreview() {
-        val midPx = brush.widthAt(0.55f, curScale)
+        val midPx = brush.displayWidthPx(curScale)
         sizeLabel.text = "${"%.1f".format(midPx)} px"
         previewView.background = einkPreviewFrame(
             bgColor = if (curColor == PaletteColor.WHITE) Color.rgb(180, 180, 180) else Color.WHITE,
@@ -362,7 +362,7 @@ internal fun StudioActivity.showShapePickerOverlay(anchorView: View? = null) {
     val sizeHint = sectionHint("")
 
     fun refreshStyleAndSizeUi() {
-        val px = brush.widthAt(0.65f, curScale)
+        val px = brush.displayWidthPx(curScale)
         sizeHint.text = "${"%.1f".format(px)} px"
         shapeIcons.forEach { (kind, iv) -> iv.setImageDrawable(buildShapeBadge(kind, curStyle)) }
         styleChips.setActive { idx -> LineStyle.entries[idx] == curStyle }

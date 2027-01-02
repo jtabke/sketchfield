@@ -73,9 +73,9 @@ enum class ProductBrush(
             booxLiveWidthMult = 0.95f,
             booxLiveTintWhite = 0f,
             booxLiveMinPx = 1.4f,
-            minScale = 0.70f,
+            minScale = 0.40f,
             maxScale = 3.20f,
-            sizePresets = listOf(0.70f, 1.00f, 1.70f, 2.60f),
+            sizePresets = listOf(0.45f, 1.00f, 1.75f, 2.75f),
         ),
         defaultScale = 1.0f,
         pressureSensitive = true,
@@ -207,6 +207,15 @@ enum class ProductBrush(
     private val pressureLut: FloatArray = FloatArray(257) { i ->
         (i / 256.0).pow(profile.pressureExp.toDouble()).toFloat()
     }
+
+    /** Honest physical screen-pixel width readout shown in brush/shape popovers. */
+    fun displayWidthPx(scale: Float): Float =
+        if (this == PENCIL) {
+            // Matches BOOX native NeoCharcoalPen rendered width (~3.0px charcoal fringe + 0.90 * nativeW).
+            3.0f + 0.90f * (profile.maxWidth * profile.booxLiveWidthMult * scale)
+        } else {
+            widthAt(0.55f, scale)
+        }
 
     /** World-space diameter for a calibrated [pressure] in [0..1] and [tiltRad] in [0..PI/2]. */
     fun widthAt(pressure: Float, scale: Float = 1f, tiltRad: Float = 0f): Float {

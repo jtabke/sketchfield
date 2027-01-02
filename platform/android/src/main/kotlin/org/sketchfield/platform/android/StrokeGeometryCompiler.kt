@@ -320,12 +320,10 @@ internal class StrokeGeometryCompiler {
             return CachedStroke.MarkerPasses(ox, oy, widthScale, flow, LineStyle.SOLID, w, st.passes)
         }
 
+        // Keep each continuous Marker stroke as a single uniform Path (no internal pass-splitting)
+        // so coloring back-and-forth never creates dark joint dots or black overlap artifacts.
+        // Lifting the pen and drawing a second stroke layers cleanly via BlendMode.MULTIPLY.
         val minStep = minOf(0.8f, w * 0.12f).coerceAtLeast(0.02f)
-        val minSeg = minOf(0.5f, w * 0.08f).coerceAtLeast(0.01f)
-        val minTurnArc = (w * 0.50f).coerceAtLeast(0.15f)
-        val minCrossArc = (w * 2.0f).coerceAtLeast(0.6f)
-        val crossRadSq = (w * 0.58f) * (w * 0.58f)
-
         for (i in st.compiledCount until n) {
             val sx = (samples.x(i) - ox).toFloat()
             val sy = (samples.y(i) - oy).toFloat()
@@ -342,69 +340,15 @@ internal class StrokeGeometryCompiler {
             st.arcs[curIdx] = st.arcs[prevIdx] + d
             st.m = curIdx + 1
 
-            var startedNewPass = false
-            if (d >= minSeg) {
-                val ux = dx / d
-                val uy = dy / d
-                when (val ps = st.passState) {
-                    is MarkerPassState.AwaitingHeading -> {
-                        st.passState = MarkerPassState.Tracking(ps.passStart, ux, uy)
-                    }
-                    is MarkerPassState.Tracking -> {
-                        val passArc = st.arcs[curIdx] - st.arcs[ps.passStart]
-                        var shouldSplit = false
-                        if (passArc >= minTurnArc && (ps.refDx * ux + ps.refDy * uy) < -0.20f) {
-                            shouldSplit = true
-                        } else if (passArc >= minCrossArc && curIdx - ps.passStart >= 6) {
-                            val curArc = st.arcs[curIdx]
-                            var checks = 0
-                            var j = curIdx - 4
-                            while (j >= ps.passStart && checks < 64) {
-                                if (curArc - st.arcs[j] >= minCrossArc) {
-                                    val ex = sx - st.xs[j]
-                                    val ey = sy - st.ys[j]
-                                    if (ex * ex + ey * ey < crossRadSq) {
-                                        shouldSplit = true
-                                        break
-                                    }
-                                    checks++
-                                }
-                                j -= 2
-                            }
-                        }
-                        if (shouldSplit && prevIdx > ps.passStart) {
-                            val newPath = Path()
-                            newPath.moveTo(st.xs[prevIdx], st.ys[prevIdx])
-                            newPath.lineTo(sx, sy)
-                            st.passes.add(CachedStroke.MarkerPass(newPath, st.xs[prevIdx], st.ys[prevIdx]))
-                            st.activePath = newPath
-                            ps.passStart = prevIdx
-                            ps.refDx = ux
-                            ps.refDy = uy
-                            startedNewPass = true
-                        } else {
-                            val bx = ps.refDx * 0.72f + ux * 0.28f
-                            val by = ps.refDy * 0.72f + uy * 0.28f
-                            val bl = sqrt(bx * bx + by * by)
-                            if (bl > 1e-4f) {
-                                ps.refDx = bx / bl
-                                ps.refDy = by / bl
-                            }
-                        }
-                    }
-                }
-            }
-            if (!startedNewPass) {
-                val curPath = st.activePath
-                if (curPath == null) {
-                    val p = Path()
-                    p.moveTo(st.xs[prevIdx], st.ys[prevIdx])
-                    p.lineTo(sx, sy)
-                    st.activePath = p
-                    st.passes[st.passes.lastIndex] = CachedStroke.MarkerPass(p, st.xs[prevIdx], st.ys[prevIdx])
-                } else {
-                    curPath.lineTo(sx, sy)
-                }
+            val curPath = st.activePath
+            if (curPath == null) {
+                val p = Path()
+                p.moveTo(st.xs[prevIdx], st.ys[prevIdx])
+                p.lineTo(sx, sy)
+                st.activePath = p
+                st.passes[0] = CachedStroke.MarkerPass(p, st.xs[prevIdx], st.ys[prevIdx])
+            } else {
+                curPath.lineTo(sx, sy)
             }
         }
         st.compiledCount = n
@@ -590,27 +534,15 @@ internal class StrokeGeometryCompiler {
             m++
         }
 
-        val passes = ArrayList<CachedStroke.MarkerPass>(4)
-        splitMarkerPasses(
-            xs = ribX,
-            ys = ribY,
-            arcs = ribR,
-            m = m,
-            w = w,
-            minTurnFloor = 0.15f,
-            minCrossFloor = 0.6f,
-            minSeg = minOf(0.5f, w * 0.08f).coerceAtLeast(0.01f),
-        ) { startIdx, endIdx ->
-            if (endIdx <= startIdx) {
-                passes.add(CachedStroke.MarkerPass(null, ribX[startIdx], ribY[startIdx]))
-            } else {
-                val p = Path()
-                p.moveTo(ribX[startIdx], ribY[startIdx])
-                for (k in startIdx + 1..endIdx) p.lineTo(ribX[k], ribY[k])
-                passes.add(CachedStroke.MarkerPass(p, ribX[startIdx], ribY[startIdx]))
-            }
+        val pass = if (m <= 1) {
+            CachedStroke.MarkerPass(null, 0f, 0f)
+        } else {
+            val p = Path()
+            p.moveTo(ribX[0], ribY[0])
+            for (k in 1 until m) p.lineTo(ribX[k], ribY[k])
+            CachedStroke.MarkerPass(p, ribX[0], ribY[0])
         }
-        return CachedStroke.MarkerPasses(ox, oy, widthScale, flow, LineStyle.SOLID, w, passes)
+        return CachedStroke.MarkerPasses(ox, oy, widthScale, flow, LineStyle.SOLID, w, listOf(pass))
     }
 
     private fun compileOpaqueRibbon(

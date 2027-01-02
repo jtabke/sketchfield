@@ -22,6 +22,12 @@ import org.sketchfield.platform.android.SqliteNotebookStore
  * Full-screen E Ink Sketchbook Directory & Folder Browser.
  * Hosted directly inside [StudioActivity] so switching between Canvas and Directory has zero
  * Activity window-transition flash and preserves BOOX E Ink refresh discipline.
+ *
+ * Layout hierarchy:
+ * - Calm Top Bar: brand title + "Canvas →" return button.
+ * - Left Sidebar (Folders): "FOLDERS" header with inline `+` folder creation + folder tree.
+ * - Right Gallery (Sketches): active folder title + sort toggle + "+ New sketch" button,
+ *   followed by a responsive sketch grid whose first tile is an immediate "+ New sketch" card.
  */
 class DirectoryView(
     context: Context,
@@ -59,9 +65,10 @@ class DirectoryView(
         thumbMtimes.clear()
     }
 
-    private val headerSubTitle: TextView
-    private val sortBtn: TextView
     private val resumeBtn: TextView
+    private val galleryTitle: TextView
+    private val galleryCountPill: TextView
+    private val sortBtn: TextView
     private val folderTreeContainer: LinearLayout
     private val galleryContainer: LinearLayout
 
@@ -70,70 +77,114 @@ class DirectoryView(
         setBackgroundColor(context.getColor(R.color.editor_paper))
         isClickable = true
 
-        // ── Top Bar ───────────────────────────────────────────────────────────
+        // ── Calm Top Bar (Brand + Return to Canvas) ───────────────────────────
         val topBar = LinearLayout(context).apply {
             orientation = HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
-            setPadding(context.dp(14), context.dp(4), context.dp(12), context.dp(4))
+            setPadding(context.dp(16), context.dp(6), context.dp(14), context.dp(6))
             setBackgroundColor(context.getColor(R.color.editor_paper))
         }
-
-        val titleCol = LinearLayout(context).apply { orientation = VERTICAL }
-        titleCol.addView(TextView(context).apply {
+        topBar.addView(TextView(context).apply {
             text = "Sketchfield"
-            textSize = 17f
+            textSize = 18f
             typeface = Typeface.DEFAULT_BOLD
             setTextColor(context.getColor(R.color.editor_ink))
-        })
-        headerSubTitle = TextView(context).apply {
-            text = "All Sketches"
-            textSize = 12f
-            setTextColor(context.getColor(R.color.editor_secondary))
+        }, LayoutParams(0, LayoutParams.WRAP_CONTENT, 1f))
+
+        resumeBtn = pillButton("Canvas →") { callbacks.onResumeCurrent() }
+        topBar.addView(resumeBtn, LayoutParams(LayoutParams.WRAP_CONTENT, context.dp(36)))
+
+        addView(topBar, LayoutParams(LayoutParams.MATCH_PARENT, context.dp(52)))
+        addView(context.einkDivider(), LayoutParams(LayoutParams.MATCH_PARENT, context.dp(1.5f).coerceAtLeast(2)))
+
+        // ── Split Body: Folders Sidebar (Left) + Sketches Gallery (Right) ─────
+        val body = LinearLayout(context).apply { orientation = HORIZONTAL }
+
+        // Left pane: Folders header with inline "+ Folder" + scrollable tree
+        val leftPane = LinearLayout(context).apply { orientation = VERTICAL }
+        val folderHeader = LinearLayout(context).apply {
+            orientation = HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            setPadding(context.dp(14), context.dp(10), context.dp(10), context.dp(8))
         }
-        titleCol.addView(headerSubTitle)
-        topBar.addView(titleCol, LayoutParams(0, LayoutParams.WRAP_CONTENT, 1f))
+        folderHeader.addView(sectionLabel("FOLDERS"), LayoutParams(0, LayoutParams.WRAP_CONTENT, 1f))
+        val addFolderBtn = ImageButton(context).apply {
+            contentDescription = "New folder"
+            tooltipText = "New folder"
+            setImageResource(R.drawable.ic_add)
+            setColorFilter(context.getColor(R.color.editor_ink))
+            setBackgroundResource(R.drawable.editor_pill_background)
+            stateListAnimator = null
+            scaleType = ImageView.ScaleType.CENTER_INSIDE
+            setPadding(context.dp(6), context.dp(6), context.dp(6), context.dp(6))
+            setOnClickListener { callbacks.onCreateFolder(activeTargetFolder()) }
+        }
+        folderHeader.addView(addFolderBtn, LayoutParams(context.dp(32), context.dp(32)))
+        leftPane.addView(folderHeader, LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT))
+
+        folderTreeContainer = LinearLayout(context).apply {
+            orientation = VERTICAL
+            setPadding(context.dp(10), context.dp(2), context.dp(10), context.dp(16))
+        }
+        val folderScroll = context.einkScroll().apply {
+            addView(folderTreeContainer, FrameLayout.LayoutParams(FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.WRAP_CONTENT))
+        }
+        leftPane.addView(folderScroll, LayoutParams(LayoutParams.MATCH_PARENT, 0, 1f))
+        body.addView(leftPane, LayoutParams(context.dp(224), LayoutParams.MATCH_PARENT))
+        body.addView(context.einkDivider(), LayoutParams(context.dp(1.5f).coerceAtLeast(2), LayoutParams.MATCH_PARENT))
+
+        // Right pane: Sketches header (scope title + sort + "+ New sketch") + gallery grid
+        val rightPane = LinearLayout(context).apply { orientation = VERTICAL }
+        val galleryHeader = LinearLayout(context).apply {
+            orientation = HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            setPadding(context.dp(16), context.dp(10), context.dp(16), context.dp(10))
+        }
+        galleryTitle = TextView(context).apply {
+            text = "All Sketches"
+            textSize = 16.5f
+            typeface = Typeface.DEFAULT_BOLD
+            setTextColor(context.getColor(R.color.editor_ink))
+            maxLines = 1
+            ellipsize = TextUtils.TruncateAt.END
+        }
+        galleryHeader.addView(galleryTitle, LayoutParams(LayoutParams.WRAP_CONTENT, LayoutParams.WRAP_CONTENT).apply {
+            marginEnd = context.dp(8)
+        })
+        galleryCountPill = TextView(context).apply {
+            text = "0"
+            textSize = 12f
+            typeface = Typeface.DEFAULT_BOLD
+            setTextColor(context.getColor(R.color.editor_secondary))
+            setBackgroundResource(R.drawable.editor_pill_background)
+            setPadding(context.dp(8), context.dp(2), context.dp(8), context.dp(2))
+        }
+        galleryHeader.addView(galleryCountPill, LayoutParams(LayoutParams.WRAP_CONTENT, LayoutParams.WRAP_CONTENT))
+        galleryHeader.addView(View(context), LayoutParams(0, 1, 1f))
 
         sortBtn = pillButton("Recent") {
             sortByName = !sortByName
             refresh(activeNotebookId)
             callbacks.onPulseView(this)
         }
-        topBar.addView(sortBtn, LayoutParams(LayoutParams.WRAP_CONTENT, context.dp(36)).apply { marginEnd = context.dp(8) })
+        galleryHeader.addView(sortBtn, LayoutParams(LayoutParams.WRAP_CONTENT, context.dp(34)).apply { marginEnd = context.dp(8) })
 
-        val newFolderBtn = pillButton("+ Folder") { callbacks.onCreateFolder(activeTargetFolder()) }
-        topBar.addView(newFolderBtn, LayoutParams(LayoutParams.WRAP_CONTENT, context.dp(36)).apply { marginEnd = context.dp(8) })
-
-        val newSketchBtn = pillButton("+ New sketch", primary = true) { callbacks.onCreateNotebook(activeTargetFolder()) }
-        topBar.addView(newSketchBtn, LayoutParams(LayoutParams.WRAP_CONTENT, context.dp(36)).apply { marginEnd = context.dp(8) })
-
-        resumeBtn = pillButton("Canvas →") { callbacks.onResumeCurrent() }
-        topBar.addView(resumeBtn, LayoutParams(LayoutParams.WRAP_CONTENT, context.dp(36)))
-
-        addView(topBar, LayoutParams(LayoutParams.MATCH_PARENT, context.dp(56)))
-        addView(context.einkDivider(), LayoutParams(LayoutParams.MATCH_PARENT, context.dp(1.5f).coerceAtLeast(2)))
-
-        // ── Split Body: Folder Tree (Left) + Sketch Gallery Grid (Right) ──────
-        val body = LinearLayout(context).apply { orientation = HORIZONTAL }
-
-        folderTreeContainer = LinearLayout(context).apply {
-            orientation = VERTICAL
-            setPadding(context.dp(10), context.dp(12), context.dp(10), context.dp(16))
+        val newSketchBtn = pillButton("+ New sketch", primary = true) {
+            callbacks.onCreateNotebook(activeTargetFolder())
         }
-        val folderScroll = context.einkScroll().apply {
-            addView(folderTreeContainer, FrameLayout.LayoutParams(FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.WRAP_CONTENT))
-        }
-        body.addView(folderScroll, LayoutParams(context.dp(206), LayoutParams.MATCH_PARENT))
-        body.addView(context.einkDivider(), LayoutParams(context.dp(1.5f).coerceAtLeast(2), LayoutParams.MATCH_PARENT))
+        galleryHeader.addView(newSketchBtn, LayoutParams(LayoutParams.WRAP_CONTENT, context.dp(34)))
+        rightPane.addView(galleryHeader, LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT))
 
         galleryContainer = LinearLayout(context).apply {
             orientation = VERTICAL
-            setPadding(context.dp(16), context.dp(14), context.dp(16), context.dp(24))
+            setPadding(context.dp(16), context.dp(4), context.dp(16), context.dp(24))
         }
         val galleryScroll = context.einkScroll().apply {
             addView(galleryContainer, FrameLayout.LayoutParams(FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.WRAP_CONTENT))
         }
-        body.addView(galleryScroll, LayoutParams(0, LayoutParams.MATCH_PARENT, 1f))
+        rightPane.addView(galleryScroll, LayoutParams(LayoutParams.MATCH_PARENT, 0, 1f))
 
+        body.addView(rightPane, LayoutParams(0, LayoutParams.MATCH_PARENT, 1f))
         addView(body, LayoutParams(LayoutParams.MATCH_PARENT, 0, 1f))
     }
 
@@ -165,17 +216,30 @@ class DirectoryView(
             selectedFilter = Filter.All
         }
 
-        headerSubTitle.text = when (val f = selectedFilter) {
-            Filter.All -> "All Sketches · ${allNotebooks.size}"
-            Filter.Unfiled -> "Unfiled · ${allNotebooks.count { it.folder.isEmpty() }}"
-            is Filter.Folder -> "${f.path} · ${allNotebooks.count { it.folder == f.path || it.folder.startsWith("${f.path}/") }}"
+        val visible = when (val f = selectedFilter) {
+            Filter.All -> allNotebooks
+            Filter.Unfiled -> allNotebooks.filter { it.folder.isEmpty() }
+            is Filter.Folder -> allNotebooks.filter { it.folder == f.path || it.folder.startsWith("${f.path}/") }
         }
 
-        // ── Build Folder Tree ─────────────────────────────────────────────────
-        folderTreeContainer.removeAllViews()
-        folderTreeContainer.addView(sectionLabel("FOLDERS"))
+        galleryTitle.text = when (val f = selectedFilter) {
+            Filter.All -> "All Sketches"
+            Filter.Unfiled -> "Unfiled"
+            is Filter.Folder -> f.path.substringAfterLast('/')
+        }
+        galleryCountPill.text = visible.size.toString()
 
-        fun addFolderRow(label: String, count: Int, filterKey: Filter, indentLevel: Int = 0, manageablePath: String? = null) {
+        // ── Build Folder Tree (Left Sidebar) ──────────────────────────────────
+        folderTreeContainer.removeAllViews()
+
+        fun addFolderRow(
+            label: String,
+            count: Int,
+            filterKey: Filter,
+            iconRes: Int = R.drawable.ic_folder,
+            indentLevel: Int = 0,
+            manageablePath: String? = null,
+        ) {
             val active = selectedFilter == filterKey
             val row = LinearLayout(context).apply {
                 orientation = HORIZONTAL
@@ -190,7 +254,7 @@ class DirectoryView(
                 }
             }
             row.addView(ImageView(context).apply {
-                setImageResource(R.drawable.ic_folder)
+                setImageResource(iconRes)
                 setColorFilter(context.getColor(R.color.editor_ink))
                 scaleType = ImageView.ScaleType.CENTER_INSIDE
             }, LayoutParams(context.dp(16), context.dp(16)).apply { marginEnd = context.dp(8) })
@@ -225,8 +289,8 @@ class DirectoryView(
             folderTreeContainer.addView(row, LayoutParams(LayoutParams.MATCH_PARENT, context.dp(38)).apply { bottomMargin = context.dp(4) })
         }
 
-        addFolderRow("All Sketches", allNotebooks.size, Filter.All)
-        addFolderRow("Unfiled", allNotebooks.count { it.folder.isEmpty() }, Filter.Unfiled)
+        addFolderRow("All Sketches", allNotebooks.size, Filter.All, iconRes = R.drawable.ic_layers)
+        addFolderRow("Unfiled", allNotebooks.count { it.folder.isEmpty() }, Filter.Unfiled, iconRes = R.drawable.ic_folder)
 
         if (folders.isNotEmpty()) {
             folderTreeContainer.addView(context.einkDivider(), LayoutParams(LayoutParams.MATCH_PARENT, context.dp(1.5f).coerceAtLeast(2)).apply {
@@ -240,14 +304,43 @@ class DirectoryView(
             }
         }
 
-        // ── Build Gallery Grid ────────────────────────────────────────────────
-        galleryContainer.removeAllViews()
-        val visible = when (val f = selectedFilter) {
-            Filter.All -> allNotebooks
-            Filter.Unfiled -> allNotebooks.filter { it.folder.isEmpty() }
-            is Filter.Folder -> allNotebooks.filter { it.folder == f.path || it.folder.startsWith("${f.path}/") }
+        // Inline "+ New folder" action right at the bottom of the folder list for effortless discovery.
+        val newFolderRow = LinearLayout(context).apply {
+            orientation = HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            background = GradientDrawable().apply {
+                shape = GradientDrawable.RECTANGLE
+                cornerRadius = context.dp(8).toFloat()
+                setColor(Color.WHITE)
+                setStroke(
+                    context.dp(1.5f).coerceAtLeast(2),
+                    context.getColor(R.color.editor_divider),
+                    context.dp(5).toFloat(),
+                    context.dp(3.5f).toFloat(),
+                )
+            }
+            setPadding(context.dp(10), context.dp(6), context.dp(10), context.dp(6))
+            isClickable = true
+            setOnClickListener { callbacks.onCreateFolder(activeTargetFolder()) }
         }
+        newFolderRow.addView(ImageView(context).apply {
+            setImageResource(R.drawable.ic_add)
+            setColorFilter(context.getColor(R.color.editor_ink))
+            scaleType = ImageView.ScaleType.CENTER_INSIDE
+        }, LayoutParams(context.dp(15), context.dp(15)).apply { marginEnd = context.dp(8) })
+        newFolderRow.addView(TextView(context).apply {
+            text = "New folder"
+            textSize = 12.5f
+            typeface = Typeface.DEFAULT_BOLD
+            setTextColor(context.getColor(R.color.editor_ink))
+        })
+        folderTreeContainer.addView(
+            newFolderRow,
+            LayoutParams(LayoutParams.MATCH_PARENT, context.dp(36)).apply { topMargin = context.dp(8) },
+        )
 
+        // ── Build Sketches Gallery Grid (Right Pane) ──────────────────────────
+        galleryContainer.removeAllViews()
         if (visible.isEmpty()) {
             val emptyBox = LinearLayout(context).apply {
                 orientation = VERTICAL
@@ -261,11 +354,11 @@ class DirectoryView(
                 setTextColor(context.getColor(R.color.editor_ink))
             })
             emptyBox.addView(TextView(context).apply {
-                text = "Tap “+ New sketch” above to start drawing, or move an existing sketch here."
+                text = "Start a fresh canvas here or move an existing sketch into this folder."
                 textSize = 13f
                 setTextColor(context.getColor(R.color.editor_secondary))
                 gravity = Gravity.CENTER
-                setPadding(0, context.dp(6), 0, context.dp(14))
+                setPadding(0, context.dp(6), 0, context.dp(16))
             })
             emptyBox.addView(pillButton("+ New sketch here", primary = true) {
                 callbacks.onCreateNotebook(activeTargetFolder())
@@ -275,17 +368,58 @@ class DirectoryView(
         }
 
         val cols = if (resources.displayMetrics.widthPixels / resources.displayMetrics.density >= 560f) 3 else 2
+        // First tile is an immediate visual "+ New sketch" card right beside the user's sketches.
+        val totalTiles = visible.size + 1
         var i = 0
-        while (i < visible.size) {
+        while (i < totalTiles) {
             val row = LinearLayout(context).apply { orientation = HORIZONTAL }
             for (c in 0 until cols) {
                 val idx = i + c
-                val child = if (idx < visible.size) buildSketchCard(visible[idx]) else View(context)
-                val height = if (idx < visible.size) LayoutParams.WRAP_CONTENT else 1
+                val child: View = when {
+                    idx == 0 -> buildNewSketchCard()
+                    idx < totalTiles -> buildSketchCard(visible[idx - 1])
+                    else -> View(context)
+                }
+                val height = if (idx < totalTiles) LayoutParams.MATCH_PARENT else 1
                 row.addView(child, LayoutParams(0, height, 1f).apply { if (c > 0) marginStart = context.dp(12) })
             }
             galleryContainer.addView(row, LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT).apply { bottomMargin = context.dp(12) })
             i += cols
+        }
+    }
+
+    private fun buildNewSketchCard(): View {
+        val strokePx = context.dp(1.8f).coerceAtLeast(2)
+        return LinearLayout(context).apply {
+            orientation = VERTICAL
+            gravity = Gravity.CENTER
+            minimumHeight = context.dp(CARD_THUMB_HEIGHT_DP + 52)
+            background = GradientDrawable().apply {
+                shape = GradientDrawable.RECTANGLE
+                cornerRadius = context.dp(10).toFloat()
+                setColor(Color.WHITE)
+                setStroke(
+                    strokePx,
+                    context.getColor(R.color.editor_ink),
+                    context.dp(7).toFloat(),
+                    context.dp(5).toFloat(),
+                )
+            }
+            setPadding(context.dp(12), context.dp(16), context.dp(12), context.dp(16))
+            isClickable = true
+            setOnClickListener { callbacks.onCreateNotebook(activeTargetFolder()) }
+
+            addView(ImageView(context).apply {
+                setImageResource(R.drawable.ic_add)
+                setColorFilter(context.getColor(R.color.editor_ink))
+                scaleType = ImageView.ScaleType.FIT_CENTER
+            }, LayoutParams(context.dp(32), context.dp(32)).apply { bottomMargin = context.dp(8) })
+            addView(TextView(context).apply {
+                text = "New sketch"
+                textSize = 14f
+                typeface = Typeface.DEFAULT_BOLD
+                setTextColor(context.getColor(R.color.editor_ink))
+            })
         }
     }
 
@@ -306,25 +440,47 @@ class DirectoryView(
             setOnClickListener { callbacks.onOpenNotebook(meta) }
         }
 
-        // Transparent over pure-white card background so the card's rounded border stays razor-sharp on all 4 sides.
         val thumbWrap = FrameLayout(context)
         val thumbFile = store.thumbnailFile(meta.id)
         val bmp = loadCachedThumbnail(meta.id, thumbFile)
+        val thumbHeightPx = context.dp(CARD_THUMB_HEIGHT_DP)
         if (bmp != null) {
             thumbWrap.addView(ImageView(context).apply {
                 setImageBitmap(bmp)
                 scaleType = ImageView.ScaleType.FIT_CENTER
                 setPadding(context.dp(4), context.dp(4), context.dp(4), context.dp(4))
-            }, FrameLayout.LayoutParams(FrameLayout.LayoutParams.MATCH_PARENT, context.dp(148)))
+            }, FrameLayout.LayoutParams(FrameLayout.LayoutParams.MATCH_PARENT, thumbHeightPx))
         } else {
             thumbWrap.addView(TextView(context).apply {
                 text = if (meta.strokeCount == 0) "Blank canvas" else "${meta.strokeCount} strokes"
                 textSize = 12.5f
                 setTextColor(context.getColor(R.color.editor_secondary))
                 gravity = Gravity.CENTER
-            }, FrameLayout.LayoutParams(FrameLayout.LayoutParams.MATCH_PARENT, context.dp(148)))
+            }, FrameLayout.LayoutParams(FrameLayout.LayoutParams.MATCH_PARENT, thumbHeightPx))
         }
-        card.addView(thumbWrap, LayoutParams(LayoutParams.MATCH_PARENT, context.dp(148)))
+        if (isCurrent) {
+            val openBadge = TextView(context).apply {
+                text = "Open"
+                textSize = 10f
+                typeface = Typeface.DEFAULT_BOLD
+                setTextColor(Color.WHITE)
+                background = GradientDrawable().apply {
+                    shape = GradientDrawable.RECTANGLE
+                    cornerRadius = context.dp(5).toFloat()
+                    setColor(context.getColor(R.color.editor_ink))
+                }
+                setPadding(context.dp(6), context.dp(2), context.dp(6), context.dp(2))
+            }
+            thumbWrap.addView(openBadge, FrameLayout.LayoutParams(
+                FrameLayout.LayoutParams.WRAP_CONTENT,
+                FrameLayout.LayoutParams.WRAP_CONTENT,
+                Gravity.TOP or Gravity.START,
+            ).apply {
+                marginStart = context.dp(6)
+                topMargin = context.dp(6)
+            })
+        }
+        card.addView(thumbWrap, LayoutParams(LayoutParams.MATCH_PARENT, thumbHeightPx))
         card.addView(context.einkDivider(), LayoutParams(LayoutParams.MATCH_PARENT, context.dp(1.5f).coerceAtLeast(2)))
 
         val footer = LinearLayout(context).apply {
@@ -404,7 +560,6 @@ class DirectoryView(
         typeface = Typeface.DEFAULT_BOLD
         letterSpacing = 0.08f
         setTextColor(context.getColor(R.color.editor_secondary))
-        setPadding(context.dp(6), context.dp(2), context.dp(6), context.dp(8))
     }
 
     private fun pillButton(label: String, primary: Boolean = false, onClick: () -> Unit): TextView = TextView(context).apply {
@@ -440,5 +595,6 @@ class DirectoryView(
 
     companion object {
         private const val THUMB_CACHE_MAX_BYTES = 12 * 1024 * 1024
+        private const val CARD_THUMB_HEIGHT_DP = 152
     }
 }

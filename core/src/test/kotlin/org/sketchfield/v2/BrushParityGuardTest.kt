@@ -47,7 +47,7 @@ class BrushParityGuardTest {
     }
 
     @Test fun booxLiveTintMatchesRerenderedDensityForAllBrushes() {
-        // PENCIL uses BOOX STROKE_STYLE_CHARCOAL_V2 directly (no white tint) for authentic charcoal live ink.
+        // PENCIL uses BOOX STROKE_STYLE_CHARCOAL directly (no white tint) for authentic charcoal live ink.
         assertEquals(0f, ProductBrush.PENCIL.profile.booxLiveTintWhite, 1e-5f)
         val lightMean = StylusCalibration.expectedPencilGrainMean(band = 0)
         val normalMean = StylusCalibration.expectedPencilGrainMean(band = 1)

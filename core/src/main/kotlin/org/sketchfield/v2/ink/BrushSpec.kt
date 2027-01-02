@@ -208,11 +208,15 @@ enum class ProductBrush(
         (i / 256.0).pow(profile.pressureExp.toDouble()).toFloat()
     }
 
+    /** Calibrated width passed to BOOX hardware CHARCOAL / NeoCharcoalPen for 1:1 live-to-rerender parity. */
+    fun nativeCharcoalWidth(scale: Float): Float =
+        (profile.maxWidth * profile.booxLiveWidthMult * scale).coerceAtLeast(0.5f)
+
     /** Honest physical screen-pixel width readout shown in brush/shape popovers. */
     fun displayWidthPx(scale: Float): Float =
         if (this == PENCIL) {
             // Matches BOOX native NeoCharcoalPen rendered width at natural ~35° writing tilt.
-            4.5f + 1.45f * (profile.maxWidth * profile.booxLiveWidthMult * scale)
+            4.5f + 1.45f * nativeCharcoalWidth(scale)
         } else {
             widthAt(0.55f, scale)
         }
@@ -412,7 +416,7 @@ object StylusCalibration {
     fun pencilTiltMultiplier(tiltRad: Float, maxMult: Float = MAX_TILT_MULT): Float {
         if (!tiltRad.isFinite() || tiltRad <= TILT_START_RAD) return 1f
         val t = ((tiltRad - TILT_START_RAD) / (TILT_FULL_RAD - TILT_START_RAD)).coerceIn(0f, 1f)
-        // Linear-biased tilt response matches BOOX STROKE_STYLE_CHARCOAL_V2's natural 30-55° widening.
+        // Linear-biased tilt response matches BOOX STROKE_STYLE_CHARCOAL's natural 30-55° widening.
         return 1f + (0.65f * t + 0.35f * t * t) * (maxMult - 1f)
     }
 

@@ -267,34 +267,23 @@ class StrokeRenderer {
                                 canvas.drawCircle(0f, 0f, maxOf(cached.dotRadius, w * 0.5f), fillPaint)
                             }
                         }
-                        is StrokeGeometryCompiler.CachedStroke.MarkerPasses -> {
+                        is StrokeGeometryCompiler.CachedStroke.MarkerPath -> {
                             val w = maxOf(cached.strokeWidthWorld, minWorldStroke)
-                            strokePaint.strokeWidth = w
-                            for (pass in cached.passes) {
-                                if (pass.path != null) canvas.drawPath(pass.path, strokePaint)
-                                else canvas.drawCircle(pass.dotX, pass.dotY, w * 0.5f, fillPaint)
+                            if (cached.path != null) {
+                                strokePaint.strokeWidth = w
+                                canvas.drawPath(cached.path, strokePaint)
+                            } else {
+                                canvas.drawCircle(0f, 0f, w * 0.5f, fillPaint)
                             }
                         }
                         is StrokeGeometryCompiler.CachedStroke.RibbonPath -> {
                             canvas.drawPath(cached.path, fillPaint)
                         }
                         is StrokeGeometryCompiler.CachedStroke.NativePencilTextures -> {
-                            val w = maxOf(cached.avgWidthWorld, minWorldStroke)
-                            if (cached.centerPath != null) {
-                                strokePaint.strokeWidth = w
-                                canvas.drawPath(cached.centerPath, strokePaint)
-                            } else {
-                                canvas.drawCircle(0f, 0f, w * 0.5f, fillPaint)
-                            }
+                            drawBoundaryCenter(canvas, cached.centerPath, maxOf(cached.avgWidthWorld, minWorldStroke))
                         }
                         is StrokeGeometryCompiler.CachedStroke.PencilDabs -> {
-                            val w = maxOf(cached.avgWidthWorld, minWorldStroke)
-                            if (cached.centerPath != null) {
-                                strokePaint.strokeWidth = w
-                                canvas.drawPath(cached.centerPath, strokePaint)
-                            } else {
-                                canvas.drawCircle(0f, 0f, w * 0.5f, fillPaint)
-                            }
+                            drawBoundaryCenter(canvas, cached.centerPath, maxOf(cached.avgWidthWorld, minWorldStroke))
                         }
                         is StrokeGeometryCompiler.CachedStroke.DashedPath -> {
                             val w = maxOf(cached.strokeWidthWorld, minWorldStroke)
@@ -315,6 +304,15 @@ class StrokeRenderer {
             }
         } finally {
             canvas.restoreToCount(camSaved)
+        }
+    }
+
+    private fun drawBoundaryCenter(canvas: Canvas, path: android.graphics.Path?, width: Float) {
+        if (path != null) {
+            strokePaint.strokeWidth = width
+            canvas.drawPath(path, strokePaint)
+        } else {
+            canvas.drawCircle(0f, 0f, width * 0.5f, fillPaint)
         }
     }
 
@@ -552,23 +550,24 @@ class StrokeRenderer {
                     canvas.drawCircle(0f, 0f, cached.dotRadius, fillPaint)
                 }
             }
-            is StrokeGeometryCompiler.CachedStroke.MarkerPasses -> {
+            is StrokeGeometryCompiler.CachedStroke.MarkerPath -> {
                 val isWhite = color == PaletteColor.WHITE
                 val alpha = if (isWhite) StylusCalibration.WHITE_MARKER_ALPHA else StylusCalibration.MARKER_ALPHA
                 // BlendMode.MULTIPLY forces full-screen GPU framebuffer readback per mirror pass
                 // (~54 ms on Adreno in 4-way symmetry); use SRC_OVER during live preview and true
                 // MULTIPLY when committed to the backdrop!
                 val mode = if (isWhite || fastLivePreview) BlendMode.SRC_OVER else BlendMode.MULTIPLY
-                markerStrokePaint.color = argb
-                markerStrokePaint.alpha = alpha
-                markerStrokePaint.blendMode = mode
-                markerStrokePaint.strokeWidth = cached.strokeWidthWorld
-                markerFillPaint.color = argb
-                markerFillPaint.alpha = alpha
-                markerFillPaint.blendMode = mode
-                for (pass in cached.passes) {
-                    if (pass.path != null) canvas.drawPath(pass.path, markerStrokePaint)
-                    else canvas.drawCircle(pass.dotX, pass.dotY, cached.strokeWidthWorld * 0.5f, markerFillPaint)
+                if (cached.path != null) {
+                    markerStrokePaint.color = argb
+                    markerStrokePaint.alpha = alpha
+                    markerStrokePaint.blendMode = mode
+                    markerStrokePaint.strokeWidth = cached.strokeWidthWorld
+                    canvas.drawPath(cached.path, markerStrokePaint)
+                } else {
+                    markerFillPaint.color = argb
+                    markerFillPaint.alpha = alpha
+                    markerFillPaint.blendMode = mode
+                    canvas.drawCircle(0f, 0f, cached.strokeWidthWorld * 0.5f, markerFillPaint)
                 }
             }
             is StrokeGeometryCompiler.CachedStroke.RibbonPath -> {

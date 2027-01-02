@@ -33,20 +33,14 @@ internal class StrokeGeometryCompiler {
             val dotRadius: Float,
         ) : CachedStroke
 
-        class MarkerPass(
-            val path: Path?,
-            val dotX: Float,
-            val dotY: Float,
-        )
-
-        class MarkerPasses(
+        class MarkerPath(
             override val originX: Double,
             override val originY: Double,
             override val widthScale: Float,
             override val flow: Float,
             override val lineStyle: LineStyle,
             val strokeWidthWorld: Float,
-            val passes: List<MarkerPass>,
+            val path: Path?,
         ) : CachedStroke
 
         class RibbonPath(
@@ -133,17 +127,6 @@ internal class StrokeGeometryCompiler {
         ) : CachedStroke
     }
 
-    private sealed interface MarkerPassState {
-        data class AwaitingHeading(val passStart: Int) : MarkerPassState
-        class Tracking(
-            var passStart: Int,
-            var refDx: Float,
-            var refDy: Float,
-        ) : MarkerPassState
-    }
-
-    data class PencilRunKey(val band: Int, val alpha: Int)
-
     private class LiveMarkerState(
         val originX: Double,
         val originY: Double,
@@ -152,24 +135,9 @@ internal class StrokeGeometryCompiler {
         val w: Float,
     ) {
         var compiledCount: Int = 1
-        var xs = FloatArray(128)
-        var ys = FloatArray(128)
-        var arcs = FloatArray(128)
-        var m: Int = 1
-        var passState: MarkerPassState = MarkerPassState.AwaitingHeading(passStart = 0)
-        val passes = ArrayList<CachedStroke.MarkerPass>(8).apply {
-            add(CachedStroke.MarkerPass(null, 0f, 0f))
-        }
+        var lastX: Float = 0f
+        var lastY: Float = 0f
         var activePath: Path? = null
-
-        fun ensureCap(need: Int) {
-            if (need <= xs.size) return
-            var next = xs.size
-            while (next < need) next *= 2
-            xs = xs.copyOf(next)
-            ys = ys.copyOf(next)
-            arcs = arcs.copyOf(next)
-        }
     }
 
     private val strokeCache = HashMap<Long, CachedStroke>(256)
@@ -237,7 +205,7 @@ internal class StrokeGeometryCompiler {
                 if (fastLivePreview) {
                     return compileLiveMarker(ox, oy, widthScale, flow, samples, w)
                 }
-                return compileMarkerPasses(ox, oy, widthScale, flow, samples, w)
+                return compileMarkerPath(ox, oy, widthScale, flow, samples, w)
             }
             if (n == 1) return CachedStroke.ConstantPath(ox, oy, widthScale, flow, LineStyle.SOLID, w, null, w * 0.5f)
             val p = Path()
@@ -257,8 +225,7 @@ internal class StrokeGeometryCompiler {
         if (brush == ProductBrush.PENCIL && !fastLivePreview) {
             val native = NativePencilRegistry.renderer
             if (native != null && argb != 0) {
-                val nativeW = (ProductBrush.PENCIL.profile.maxWidth *
-                    ProductBrush.PENCIL.profile.booxLiveWidthMult * widthScale).coerceAtLeast(0.5f)
+                val nativeW = ProductBrush.PENCIL.nativeCharcoalWidth(widthScale)
                 val chunks = native.renderCharcoal(ox, oy, samples, nativeW, argb)
                 if (chunks != null) {
                     val centerPath = if (n > 1) {
@@ -301,7 +268,7 @@ internal class StrokeGeometryCompiler {
         flow: Float,
         samples: PackedSamples,
         w: Float,
-    ): CachedStroke.MarkerPasses {
+    ): CachedStroke.MarkerPath {
         val n = samples.size
         val existing = liveMarkerState
         val st = if (existing != null &&
@@ -317,42 +284,35 @@ internal class StrokeGeometryCompiler {
         }
 
         if (n <= st.compiledCount) {
-            return CachedStroke.MarkerPasses(ox, oy, widthScale, flow, LineStyle.SOLID, w, st.passes)
+            return CachedStroke.MarkerPath(ox, oy, widthScale, flow, LineStyle.SOLID, w, st.activePath)
         }
 
-        // Keep each continuous Marker stroke as a single uniform Path (no internal pass-splitting)
-        // so coloring back-and-forth never creates dark joint dots or black overlap artifacts.
-        // Lifting the pen and drawing a second stroke layers cleanly via BlendMode.MULTIPLY.
+        // Keep each continuous Marker stroke as a single uniform Path so coloring back-and-forth
+        // never creates dark joint dots or black overlap artifacts. Lifting the pen and drawing a
+        // second stroke layers cleanly via BlendMode.MULTIPLY.
         val minStep = minOf(0.8f, w * 0.12f).coerceAtLeast(0.02f)
+        val minStepSq = minStep * minStep
         for (i in st.compiledCount until n) {
             val sx = (samples.x(i) - ox).toFloat()
             val sy = (samples.y(i) - oy).toFloat()
-            val prevIdx = st.m - 1
-            val dx = sx - st.xs[prevIdx]
-            val dy = sy - st.ys[prevIdx]
-            val d = sqrt(dx * dx + dy * dy)
-            if (d < minStep) continue
-
-            val curIdx = st.m
-            st.ensureCap(curIdx + 1)
-            st.xs[curIdx] = sx
-            st.ys[curIdx] = sy
-            st.arcs[curIdx] = st.arcs[prevIdx] + d
-            st.m = curIdx + 1
+            val dx = sx - st.lastX
+            val dy = sy - st.lastY
+            if (dx * dx + dy * dy < minStepSq) continue
 
             val curPath = st.activePath
             if (curPath == null) {
-                val p = Path()
-                p.moveTo(st.xs[prevIdx], st.ys[prevIdx])
-                p.lineTo(sx, sy)
-                st.activePath = p
-                st.passes[0] = CachedStroke.MarkerPass(p, st.xs[prevIdx], st.ys[prevIdx])
+                st.activePath = Path().apply {
+                    moveTo(st.lastX, st.lastY)
+                    lineTo(sx, sy)
+                }
             } else {
                 curPath.lineTo(sx, sy)
             }
+            st.lastX = sx
+            st.lastY = sy
         }
         st.compiledCount = n
-        return CachedStroke.MarkerPasses(ox, oy, widthScale, flow, LineStyle.SOLID, w, st.passes)
+        return CachedStroke.MarkerPath(ox, oy, widthScale, flow, LineStyle.SOLID, w, st.activePath)
     }
 
     private fun buildFilteredPolyline(
@@ -509,40 +469,35 @@ internal class StrokeGeometryCompiler {
         return CachedStroke.DottedPath(ox, oy, widthScale, flow, LineStyle.DOTTED, brush, w, out, band, pAlpha)
     }
 
-    private fun compileMarkerPasses(
+    private fun compileMarkerPath(
         ox: Double,
         oy: Double,
         widthScale: Float,
         flow: Float,
         samples: PackedSamples,
         w: Float,
-    ): CachedStroke.MarkerPasses {
+    ): CachedStroke.MarkerPath {
         val n = samples.size
-        ensureCap(1)
-        ribX[0] = 0f; ribY[0] = 0f; ribR[0] = 0f
-        var m = 1
+        if (n <= 1) return CachedStroke.MarkerPath(ox, oy, widthScale, flow, LineStyle.SOLID, w, null)
         val minStep = minOf(0.8f, w * 0.12f).coerceAtLeast(0.02f)
+        val minStepSq = minStep * minStep
+        val p = Path()
+        p.moveTo(0f, 0f)
+        var lx = 0f
+        var ly = 0f
+        var moved = false
         for (i in 1 until n) {
             val sx = (samples.x(i) - ox).toFloat()
             val sy = (samples.y(i) - oy).toFloat()
-            val dx = sx - ribX[m - 1]
-            val dy = sy - ribY[m - 1]
-            val d = sqrt(dx * dx + dy * dy)
-            if (i < n - 1 && d < minStep) continue
-            ensureCap(m + 1)
-            ribX[m] = sx; ribY[m] = sy; ribR[m] = ribR[m - 1] + d
-            m++
+            val dx = sx - lx
+            val dy = sy - ly
+            if (i < n - 1 && dx * dx + dy * dy < minStepSq) continue
+            p.lineTo(sx, sy)
+            lx = sx
+            ly = sy
+            moved = true
         }
-
-        val pass = if (m <= 1) {
-            CachedStroke.MarkerPass(null, 0f, 0f)
-        } else {
-            val p = Path()
-            p.moveTo(ribX[0], ribY[0])
-            for (k in 1 until m) p.lineTo(ribX[k], ribY[k])
-            CachedStroke.MarkerPass(p, ribX[0], ribY[0])
-        }
-        return CachedStroke.MarkerPasses(ox, oy, widthScale, flow, LineStyle.SOLID, w, listOf(pass))
+        return CachedStroke.MarkerPath(ox, oy, widthScale, flow, LineStyle.SOLID, w, if (moved) p else null)
     }
 
     private fun compileOpaqueRibbon(
@@ -862,94 +817,6 @@ internal class StrokeGeometryCompiler {
             else -> 3
         }
 
-        fun grainBandWithHysteresis(p: Float, currentBand: Int): Int {
-            val raw = grainBand(p)
-            if (raw == currentBand) return currentBand
-            val margin = 0.04f
-            return when (currentBand) {
-                0 -> if (p >= 0.30f + margin) raw else 0
-                1 -> if (p < 0.30f - margin || p >= 0.60f + margin) raw else 1
-                2 -> if (p < 0.60f - margin || p >= 0.85f + margin) raw else 2
-                else -> if (p < 0.85f - margin) raw else 3
-            }
-        }
-
         fun quantizeAlpha(a: Int): Int = ((a + 10) / 20 * 20).coerceIn(80, 240)
-
-        fun quantizeAlphaWithHysteresis(rawAlpha: Int, currentAlpha: Int): Int {
-            if (abs(rawAlpha - currentAlpha) < 14) return currentAlpha
-            return quantizeAlpha(rawAlpha)
-        }
-
-        /** Explicit [MarkerPassState] splitter shared by world-space compilation and live screen drawing. */
-        fun splitMarkerPasses(
-            xs: FloatArray,
-            ys: FloatArray,
-            arcs: FloatArray,
-            m: Int,
-            w: Float,
-            minTurnFloor: Float,
-            minCrossFloor: Float,
-            minSeg: Float,
-            emitPass: (startIdx: Int, endIdx: Int) -> Unit,
-        ) {
-            if (m <= 1) {
-                emitPass(0, 0)
-                return
-            }
-            val minTurnArc = (w * 0.50f).coerceAtLeast(minTurnFloor)
-            val minCrossArc = (w * 2.0f).coerceAtLeast(minCrossFloor)
-            val crossRadSq = (w * 0.58f) * (w * 0.58f)
-            var passState: MarkerPassState = MarkerPassState.AwaitingHeading(passStart = 0)
-
-            for (i in 1 until m) {
-                val dx = xs[i] - xs[i - 1]; val dy = ys[i] - ys[i - 1]
-                val segLen = sqrt(dx * dx + dy * dy)
-                if (segLen < minSeg) continue
-                val ux = dx / segLen; val uy = dy / segLen
-                when (val st = passState) {
-                    is MarkerPassState.AwaitingHeading -> {
-                        passState = MarkerPassState.Tracking(st.passStart, ux, uy)
-                    }
-                    is MarkerPassState.Tracking -> {
-                        val passArc = arcs[i] - arcs[st.passStart]
-                        var shouldSplit = false
-                        if (passArc >= minTurnArc && (st.refDx * ux + st.refDy * uy) < -0.20f) {
-                            shouldSplit = true
-                        } else if (passArc >= minCrossArc && i - st.passStart >= 6) {
-                            val curX = xs[i]; val curY = ys[i]; val curArc = arcs[i]
-                            var checks = 0; var j = i - 4
-                            while (j >= st.passStart && checks < 64) {
-                                if (curArc - arcs[j] >= minCrossArc) {
-                                    val ex = curX - xs[j]; val ey = curY - ys[j]
-                                    if (ex * ex + ey * ey < crossRadSq) {
-                                        shouldSplit = true
-                                        break
-                                    }
-                                    checks++
-                                }
-                                j -= 2
-                            }
-                        }
-                        if (shouldSplit && i - 1 > st.passStart) {
-                            emitPass(st.passStart, i - 1)
-                            st.passStart = i - 1
-                            st.refDx = ux; st.refDy = uy
-                        } else {
-                            val bx = st.refDx * 0.72f + ux * 0.28f; val by = st.refDy * 0.72f + uy * 0.28f
-                            val bl = sqrt(bx * bx + by * by)
-                            if (bl > 1e-4f) {
-                                st.refDx = bx / bl; st.refDy = by / bl
-                            }
-                        }
-                    }
-                }
-            }
-            val finalStart = when (val st = passState) {
-                is MarkerPassState.AwaitingHeading -> st.passStart
-                is MarkerPassState.Tracking -> st.passStart
-            }
-            emitPass(finalStart, m - 1)
-        }
     }
 }

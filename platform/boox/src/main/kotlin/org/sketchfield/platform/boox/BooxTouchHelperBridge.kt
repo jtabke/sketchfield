@@ -240,12 +240,12 @@ class BooxTouchHelperBridge : FastInkBridge {
             // Prevent jarring full-screen GC flashes when popovers, IME, or export sheets open,
             // and keep the GPU canvas View on fast BSR ANIMATION_QUALITY (~6 ms) instead of ~300 ms Regal.
             runCatching { EpdController.useGCForNewSurface(false) }
-            // Tame BOOX FW 4.x's default 300% CHARCOAL tilt widening ([1.0, 3.0] -> [1.0, 1.8])
-            // so live Charcoal matches Sketchfield's calibrated pencil tilt response cleanly.
+            // Tame BOOX FW 4.x's default 300% CHARCOAL tilt widening ([1.0, 3.0] -> [1.0, CHARCOAL_TILT_SCALE])
+            // so live TouchHelper matches committed NeoCharcoalPen 1:1.
             runCatching {
                 com.onyx.android.sdk.device.Device.currentDevice().setStrokeParameters(
                     TouchHelper.STROKE_STYLE_CHARCOAL,
-                    floatArrayOf(1.0f, 1.8f),
+                    floatArrayOf(1.0f, BooxCharcoalRenderer.CHARCOAL_TILT_SCALE),
                 )
             }
             epd.configureFastUiChrome(host)

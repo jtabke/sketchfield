@@ -25,7 +25,7 @@ Sketchfield (launcher label **Sketch**) is a local-first, two-dimensional infini
 | --- | --- |
 | **Built for E Ink, not ported to it** | Pure `#FFFFFF` / `#000000` chrome with zero gray dithering, ~30 Hz EPD frame pacing (`≥ 32 ms`), clean post-pan anti-ghost settles, and opt-in BOOX raw-ink handoff. |
 | **Fast on real, dense sketches** | Direct-GPU compiled world-space paths, O(1) incremental stroke append, single-texture fill backdrops (`BackdropCachePlanner`), and 4-way symmetry live preview staying under `~5 ms` per frame. |
-| **Precision vector drafting** | 5 product-sketching brushes, analytical **Partial-Line** & **Whole-Stroke** vector erasing, async **Flood Fill**, live hold-to-snap shapes, draggable **Floating Ruler**, and **4-Way Symmetry**. |
+| **Precision vector drafting** | 6 product-sketching brushes (Pencil, Fineliner, Contour, Chisel, Brush, Marker), Solid/Dashed/Dotted lines, analytical **Partial-Line** & **Whole-Stroke** vector erasing, async **Flood Fill**, live hold-to-snap shapes, draggable **Floating Ruler**, and **4-Way Symmetry**. |
 | **Private & local-first** | One SQLite WAL database per sketch, nested folders, crisp **PNG** and vector **SVG** export, zero accounts, zero telemetry, Apache-2.0 licensed. |
 
 ## Studio screenshots
@@ -77,7 +77,10 @@ See [docs/eink-platform.md](docs/eink-platform.md) for E Ink frame pacing, BOOX 
 
 ## Install & auto-update
 
-Signed, R8-minified generic Android APKs (zero vendor SDKs, Android 10+) are published on [GitHub Releases](https://github.com/jtabke/sketchfield/releases) with `.sha256` checksums.
+Download the latest APK directly from [GitHub Releases](https://github.com/jtabke/sketchfield/releases) (published with `.sha256` checksums):
+
+- **BOOX E Ink tablets (recommended for BOOX):** Download `sketchfield-v*-boox-*.apk` for ~12 ms direct-pen raw ink, BOOX EPD refresh control, and native Charcoal parity.
+- **Other Android 10+ tablets:** Download `sketchfield-v*-generic-*.apk` (100% open-source portable build, zero vendor SDKs).
 
 - **Direct download:** Grab the latest `sketchfield-v*-generic-release.apk` from [GitHub Releases](https://github.com/jtabke/sketchfield/releases/latest) and install over any previous release without clearing app data.
 - **Auto-update with [Obtainium](https://github.com/ImranR98/Obtainium):** Tap **Add App**, paste `https://github.com/jtabke/sketchfield`, enable *Include prereleases* (during alpha), and Obtainium tracks new signed GitHub Releases automatically.

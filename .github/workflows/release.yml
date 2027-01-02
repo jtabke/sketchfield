@@ -1,4 +1,4 @@
-name: Release generic APK
+name: Release APKs (Generic + BOOX)
 on:
   push:
     tags:
@@ -10,7 +10,7 @@ permissions:
 jobs:
   release:
     runs-on: ubuntu-24.04
-    timeout-minutes: 20
+    timeout-minutes: 25
     steps:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
         with:
@@ -25,7 +25,7 @@ jobs:
             lab-gradle-${{ runner.os }}-
       - name: Test latency reporting and optical scoring
         run: python3 -m unittest discover -s scripts -p 'test_*.py'
-      - name: Verify core, lint, and build generic editor APK
+      - name: Verify core, lint, and build generic + BOOX APKs
         env:
           KEYSTORE_B64: ${{ secrets.SKETCHFIELD_KEYSTORE_BASE64 }}
           KEYSTORE_PASSWORD: ${{ secrets.SKETCHFIELD_KEYSTORE_PASSWORD }}
@@ -35,11 +35,10 @@ jobs:
         run: |
           VER="${TAG#v}"
           if [[ -n "${KEYSTORE_B64:-}" && -n "${KEYSTORE_PASSWORD:-}" && -n "${KEY_ALIAS:-}" && -n "${KEY_PASSWORD:-}" ]]; then
-            echo "Building R8-minified signed release APK for $TAG"
+            echo "Building R8-minified signed release APKs (generic + BOOX) for $TAG"
             mkdir -p ~/.cache/sketchfield-lab/signing
             printf '%s' "$KEYSTORE_B64" | base64 -d > ~/.cache/sketchfield-lab/signing/release.jks
             chmod 600 ~/.cache/sketchfield-lab/signing/release.jks
-            # Pass signing env vars cleanly into the container build via lab-build wrapper override.
             export SKETCHFIELD_KEYSTORE_PATH="/cache/signing/release.jks"
             export SKETCHFIELD_KEYSTORE_PASSWORD="$KEYSTORE_PASSWORD"
             export SKETCHFIELD_KEY_ALIAS="$KEY_ALIAS"
@@ -49,31 +48,46 @@ jobs:
               :probe:testDebugUnitTest :probe:lintDebug :probe:assembleDebug \
               :core:test \
               :app:lintDebug :app:assembleRelease
+            ./scripts/lab-build \
+              -PbooxApp=true \
+              "-PsketchfieldVersionName=$VER" \
+              :app:assembleBooxFast
             rm -rf ~/.cache/sketchfield-lab/signing
-            echo "APK_PATH=app/build/outputs/apk/release/app-release.apk" >> "$GITHUB_ENV"
-            echo "ASSET_NAME=sketchfield-${TAG}-generic-release.apk" >> "$GITHUB_ENV"
+            echo "GENERIC_APK_PATH=app/build/outputs/apk/release/app-release.apk" >> "$GITHUB_ENV"
+            echo "GENERIC_ASSET_NAME=sketchfield-${TAG}-generic-release.apk" >> "$GITHUB_ENV"
+            echo "BOOX_APK_PATH=app/build/outputs/apk/booxFast/app-booxFast.apk" >> "$GITHUB_ENV"
+            echo "BOOX_ASSET_NAME=sketchfield-${TAG}-boox-release.apk" >> "$GITHUB_ENV"
           else
-            echo "Release signing secrets not configured; building R8-checked + debug-signed generic APK for $TAG"
+            echo "Release signing secrets not configured; building R8-checked + debug-signed APKs for $TAG"
             ./scripts/lab-build \
               "-PsketchfieldVersionName=$VER" \
               :probe:testDebugUnitTest :probe:lintDebug :probe:assembleDebug \
               :core:test \
               :app:lintDebug :app:assembleDebug :app:assembleRelease
-            echo "APK_PATH=app/build/outputs/apk/debug/app-debug.apk" >> "$GITHUB_ENV"
-            echo "ASSET_NAME=sketchfield-${TAG}-generic-debug.apk" >> "$GITHUB_ENV"
+            ./scripts/lab-build \
+              -PbooxApp=true \
+              "-PsketchfieldVersionName=$VER" \
+              :app:assembleBooxFast
+            echo "GENERIC_APK_PATH=app/build/outputs/apk/debug/app-debug.apk" >> "$GITHUB_ENV"
+            echo "GENERIC_ASSET_NAME=sketchfield-${TAG}-generic-debug.apk" >> "$GITHUB_ENV"
+            echo "BOOX_APK_PATH=app/build/outputs/apk/booxFast/app-booxFast.apk" >> "$GITHUB_ENV"
+            echo "BOOX_ASSET_NAME=sketchfield-${TAG}-boox-debug.apk" >> "$GITHUB_ENV"
           fi
       - name: Verify generic APK contains no vendor SDK artifacts
         run: |
-          test -f "$APK_PATH"
-          if unzip -l "$APK_PATH" | grep -qiE 'onyx|boox|libonyx_pen'; then
+          test -f "$GENERIC_APK_PATH"
+          test -f "$BOOX_APK_PATH"
+          if unzip -l "$GENERIC_APK_PATH" | grep -qiE 'onyx|boox|libonyx_pen|libneopen'; then
             echo "ERROR: Vendor artifact found in generic release APK"
             exit 1
           fi
-      - name: Prepare release asset and checksum
+      - name: Prepare release assets and checksums
         run: |
-          cp "$APK_PATH" "$ASSET_NAME"
-          sha256sum "$ASSET_NAME" > "${ASSET_NAME}.sha256"
-          cat "${ASSET_NAME}.sha256"
+          cp "$GENERIC_APK_PATH" "$GENERIC_ASSET_NAME"
+          cp "$BOOX_APK_PATH" "$BOOX_ASSET_NAME"
+          sha256sum "$GENERIC_ASSET_NAME" > "${GENERIC_ASSET_NAME}.sha256"
+          sha256sum "$BOOX_ASSET_NAME" > "${BOOX_ASSET_NAME}.sha256"
+          cat "${GENERIC_ASSET_NAME}.sha256" "${BOOX_ASSET_NAME}.sha256"
       - name: Publish GitHub release
         env:
           GH_TOKEN: ${{ github.token }}
@@ -90,15 +104,19 @@ jobs:
             found && /^## \[/ { exit }
             found { print }
           ' CHANGELOG.md > "$NOTES_FILE"
+          ASSETS=(
+            "$BOOX_ASSET_NAME" "${BOOX_ASSET_NAME}.sha256"
+            "$GENERIC_ASSET_NAME" "${GENERIC_ASSET_NAME}.sha256"
+          )
           if gh release view "$TAG" >/dev/null 2>&1; then
-            gh release upload "$TAG" "$ASSET_NAME" "${ASSET_NAME}.sha256" --clobber
+            gh release upload "$TAG" "${ASSETS[@]}" --clobber
           elif [[ -s "$NOTES_FILE" ]]; then
-            gh release create "$TAG" "$ASSET_NAME" "${ASSET_NAME}.sha256" \
+            gh release create "$TAG" "${ASSETS[@]}" \
               --title "Sketchfield $TAG" \
               --notes-file "$NOTES_FILE" \
               $PRERELEASE_FLAG
           else
-            gh release create "$TAG" "$ASSET_NAME" "${ASSET_NAME}.sha256" \
+            gh release create "$TAG" "${ASSETS[@]}" \
               --title "Sketchfield $TAG" \
               --generate-notes \
               $PRERELEASE_FLAG

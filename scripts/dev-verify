@@ -5,20 +5,40 @@
 # verification followed by installing the fast R8 booxFast APK in-place.
 #
 # Usage:
-#   ./scripts/dev-verify [--skip-device] [--with-heavy-bench]
+#   ./scripts/dev-verify [--skip-device] [--skip-parity] [--force-parity] [--with-heavy-bench]
+#
+# By default, the ~90s on-device 6-brush parity gate runs automatically whenever
+# working-tree changes touch core/, platform/, build config, or canvas/rendering
+# files, and is skipped automatically for pure UI/chrome/directory edits.
 
 set -euo pipefail
 
 SKIP_DEVICE=false
+SKIP_PARITY=false
+FORCE_PARITY=false
 WITH_HEAVY=false
 
 while [[ $# -gt 0 ]]; do
   case "$1" in
     --skip-device) SKIP_DEVICE=true; shift ;;
+    --skip-parity) SKIP_PARITY=true; shift ;;
+    --force-parity) FORCE_PARITY=true; shift ;;
     --with-heavy-bench) WITH_HEAVY=true; shift ;;
-    *) echo "Usage: $0 [--skip-device] [--with-heavy-bench]" >&2; exit 2 ;;
+    *) echo "Usage: $0 [--skip-device] [--skip-parity] [--force-parity] [--with-heavy-bench]" >&2; exit 2 ;;
   esac
 done
+
+needs_brush_parity() {
+  if [[ "$FORCE_PARITY" == "true" ]]; then return 0; fi
+  if [[ "$SKIP_PARITY" == "true" ]]; then return 1; fi
+  local changed
+  changed=$(git status --porcelain 2>/dev/null | awk '{print $NF}' || true)
+  if [[ -z "$changed" ]]; then
+    # Clean tree (e.g. explicit verification run): run full parity gate.
+    return 0
+  fi
+  echo "$changed" | grep -qE '^(core/|platform/|gradle/|app/build\.gradle\.kts|app/proguard-rules\.pro|app/src/(boox|generic)/|scripts/verify-brush-parity|app/src/main/kotlin/org/sketchfield/app/(SketchCanvasView|CanvasRenderPipeline|CanvasFillRunner|CanvasGuidesOverlay|FastInkCoordinator|DebugHarnessController)\.kt)'
+}
 
 echo "==> [1/4] Static invariants & Python unit tests"
 python3 -m unittest discover -s scripts -p 'test_*.py'
@@ -36,8 +56,12 @@ if ! adb get-state >/dev/null 2>&1; then
   exit 0
 fi
 
-echo "==> [3/4] On-device 6-brush render & canvas-move parity gate"
-./scripts/verify-brush-parity --build --out captures/brush_parity.png
+if needs_brush_parity; then
+  echo "==> [3/4] On-device 6-brush render & canvas-move parity gate"
+  ./scripts/verify-brush-parity --build --out captures/brush_parity.png
+else
+  echo "==> [3/4] Skipping brush parity gate (no ink/canvas/platform changes; pass --force-parity to override)"
+fi
 
 if [[ "$WITH_HEAVY" == "true" ]]; then
   echo "==> [3b/4] On-device heavy latency benchmark"

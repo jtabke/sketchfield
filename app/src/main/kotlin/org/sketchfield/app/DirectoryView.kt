@@ -304,41 +304,6 @@ class DirectoryView(
             }
         }
 
-        // Inline "+ New folder" action right at the bottom of the folder list for effortless discovery.
-        val newFolderRow = LinearLayout(context).apply {
-            orientation = HORIZONTAL
-            gravity = Gravity.CENTER_VERTICAL
-            background = GradientDrawable().apply {
-                shape = GradientDrawable.RECTANGLE
-                cornerRadius = context.dp(8).toFloat()
-                setColor(Color.WHITE)
-                setStroke(
-                    context.dp(1.5f).coerceAtLeast(2),
-                    context.getColor(R.color.editor_divider),
-                    context.dp(5).toFloat(),
-                    context.dp(3.5f).toFloat(),
-                )
-            }
-            setPadding(context.dp(10), context.dp(6), context.dp(10), context.dp(6))
-            isClickable = true
-            setOnClickListener { callbacks.onCreateFolder(activeTargetFolder()) }
-        }
-        newFolderRow.addView(ImageView(context).apply {
-            setImageResource(R.drawable.ic_add)
-            setColorFilter(context.getColor(R.color.editor_ink))
-            scaleType = ImageView.ScaleType.CENTER_INSIDE
-        }, LayoutParams(context.dp(15), context.dp(15)).apply { marginEnd = context.dp(8) })
-        newFolderRow.addView(TextView(context).apply {
-            text = "New folder"
-            textSize = 12.5f
-            typeface = Typeface.DEFAULT_BOLD
-            setTextColor(context.getColor(R.color.editor_ink))
-        })
-        folderTreeContainer.addView(
-            newFolderRow,
-            LayoutParams(LayoutParams.MATCH_PARENT, context.dp(36)).apply { topMargin = context.dp(8) },
-        )
-
         // ── Build Sketches Gallery Grid (Right Pane) ──────────────────────────
         galleryContainer.removeAllViews()
         if (visible.isEmpty()) {
@@ -368,58 +333,17 @@ class DirectoryView(
         }
 
         val cols = if (resources.displayMetrics.widthPixels / resources.displayMetrics.density >= 560f) 3 else 2
-        // First tile is an immediate visual "+ New sketch" card right beside the user's sketches.
-        val totalTiles = visible.size + 1
         var i = 0
-        while (i < totalTiles) {
+        while (i < visible.size) {
             val row = LinearLayout(context).apply { orientation = HORIZONTAL }
             for (c in 0 until cols) {
                 val idx = i + c
-                val child: View = when {
-                    idx == 0 -> buildNewSketchCard()
-                    idx < totalTiles -> buildSketchCard(visible[idx - 1])
-                    else -> View(context)
-                }
-                val height = if (idx < totalTiles) LayoutParams.MATCH_PARENT else 1
+                val child = if (idx < visible.size) buildSketchCard(visible[idx]) else View(context)
+                val height = if (idx < visible.size) LayoutParams.WRAP_CONTENT else 1
                 row.addView(child, LayoutParams(0, height, 1f).apply { if (c > 0) marginStart = context.dp(12) })
             }
             galleryContainer.addView(row, LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT).apply { bottomMargin = context.dp(12) })
             i += cols
-        }
-    }
-
-    private fun buildNewSketchCard(): View {
-        val strokePx = context.dp(1.8f).coerceAtLeast(2)
-        return LinearLayout(context).apply {
-            orientation = VERTICAL
-            gravity = Gravity.CENTER
-            minimumHeight = context.dp(CARD_THUMB_HEIGHT_DP + 52)
-            background = GradientDrawable().apply {
-                shape = GradientDrawable.RECTANGLE
-                cornerRadius = context.dp(10).toFloat()
-                setColor(Color.WHITE)
-                setStroke(
-                    strokePx,
-                    context.getColor(R.color.editor_ink),
-                    context.dp(7).toFloat(),
-                    context.dp(5).toFloat(),
-                )
-            }
-            setPadding(context.dp(12), context.dp(16), context.dp(12), context.dp(16))
-            isClickable = true
-            setOnClickListener { callbacks.onCreateNotebook(activeTargetFolder()) }
-
-            addView(ImageView(context).apply {
-                setImageResource(R.drawable.ic_add)
-                setColorFilter(context.getColor(R.color.editor_ink))
-                scaleType = ImageView.ScaleType.FIT_CENTER
-            }, LayoutParams(context.dp(32), context.dp(32)).apply { bottomMargin = context.dp(8) })
-            addView(TextView(context).apply {
-                text = "New sketch"
-                textSize = 14f
-                typeface = Typeface.DEFAULT_BOLD
-                setTextColor(context.getColor(R.color.editor_ink))
-            })
         }
     }
 
